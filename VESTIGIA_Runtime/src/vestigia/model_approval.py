@@ -83,8 +83,8 @@ class ModelApprovalGate:
             return
         normalized = route.strip().lower() or "default"
         approved = self.routes.get(normalized)
-        identity_fn = getattr(provider, "admission_identity", None)
         try:
+            identity_fn = getattr(provider, "admission_identity", None)
             observed = identity_fn(normalized) if callable(identity_fn) else None
         except Exception:
             observed = None
@@ -101,8 +101,8 @@ class ModelApprovalGate:
         endpoint_evidence = None
         if allowed and self.endpoint_pins:
             expected = self.endpoint_pins.get(normalized)
-            endpoint_fn = getattr(provider, "admission_endpoint", None)
             try:
+                endpoint_fn = getattr(provider, "admission_endpoint", None)
                 actual = endpoint_fingerprint(endpoint_fn(normalized)) if callable(endpoint_fn) else None
             except Exception:
                 actual = None

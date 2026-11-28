@@ -231,3 +231,20 @@ def test_anthropic_observes_client_base_url_and_unknown_stays_unknown():
     assert endpoint_fingerprint(provider.admission_endpoint("default")) == endpoint_fingerprint(APPROVED)
     provider.client = SimpleNamespace()
     assert provider.admission_endpoint("default") is None
+
+
+def test_raising_endpoint_property_refuses_without_echoing_error(tmp_path):
+    home = configured(tmp_path)
+
+    class Broken(Provider):
+        @property
+        def admission_endpoint(self):
+            raise RuntimeError("synthetic-secret")
+
+    provider = Broken()
+    runtime = CoreRuntime.from_home(home, provider=provider)
+    result = runtime.chat(NormalizedMessage(content="synthetic"))
+    evidence = refusal(runtime, result)
+    assert evidence["reason"] == "endpoint_identity_unknown"
+    assert "synthetic-secret" not in result.text + json.dumps(evidence)
+    assert not provider.requests
