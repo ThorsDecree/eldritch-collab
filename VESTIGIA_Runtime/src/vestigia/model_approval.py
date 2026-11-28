@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .models import ProviderReply
+from .endpoint_identity import endpoint_fingerprint
 
 if TYPE_CHECKING:
     from .legible import LegibleLedger
@@ -30,8 +31,8 @@ class ModelApprovalGate:
     """Check observable response identity before handing output to effectful consumers."""
 
     def __init__(self, policy: object, ledger: LegibleLedger) -> None:
-        if not isinstance(policy, dict) or set(policy) - {"enabled", "routes", "pre_dispatch"}:
-            raise ValueError("model_approval must contain only enabled, pre_dispatch and routes")
+        if not isinstance(policy, dict) or set(policy) - {"enabled", "routes", "pre_dispatch", "endpoints"}:
+            raise ValueError("model_approval must contain only enabled, pre_dispatch, routes and endpoints")
         enabled = policy.get("enabled", False)
         pre_dispatch = policy.get("pre_dispatch", False)
         routes = policy.get("routes", {})
@@ -43,6 +44,7 @@ class ModelApprovalGate:
         self.pre_dispatch = pre_dispatch
         self.ledger = ledger
         self.routes: dict[str, dict[str, Any]] = {}
+        self.endpoint_pins: dict[str, str] = {}
         for route, identity in routes.items():
             if not isinstance(route, str) or not route or route != route.strip().lower():
                 raise ValueError("model_approval routes must be lowercase route names")
@@ -56,12 +58,22 @@ class ModelApprovalGate:
             if reported is not None and not self._identifier(reported):
                 raise ValueError("Approved reported_model must be a nonempty string or null")
             self.routes[route] = dict(identity)
+        endpoints = policy.get("endpoints", {})
+        if not isinstance(endpoints, dict):
+            raise ValueError("model_approval.endpoints must be a mapping")
+        if endpoints and not self.pre_dispatch:
+            raise ValueError("model_approval.endpoints requires pre_dispatch admission")
+        for route, endpoint in endpoints.items():
+            if not isinstance(route, str) or not route or route != route.strip().lower():
+                raise ValueError("Endpoint approval routes must be lowercase route names")
+            self.endpoint_pins[route] = endpoint_fingerprint(endpoint)
 
     @staticmethod
     def _identifier(value: object) -> bool:
         return isinstance(value, str) and bool(value.strip()) and value == value.strip()
 
-    def admit(self, provider: Any, *, route: str, turn_id: str, phase: str) -> None:
+    def admit(self, provider: Any, *, route: str, turn_id: str, phase: str,
+              earlier_tool_attempts: int = 0) -> None:
         """Check requested identity before private context or provider dispatch.
 
         This is an adapter's declared request identity, not a provider attestation.
@@ -86,16 +98,37 @@ class ModelApprovalGate:
             "route_not_approved" if approved is None else
             "request_identity_unknown" if not valid else "request_identity_mismatch"
         )
+        endpoint_evidence = None
+        if allowed and self.endpoint_pins:
+            expected = self.endpoint_pins.get(normalized)
+            endpoint_fn = getattr(provider, "admission_endpoint", None)
+            try:
+                actual = endpoint_fingerprint(endpoint_fn(normalized)) if callable(endpoint_fn) else None
+            except Exception:
+                actual = None
+            endpoint_reason = (
+                "endpoint_not_approved" if expected is None else
+                "endpoint_identity_unknown" if actual is None else
+                "endpoint_mismatch" if expected != actual else "approved_endpoint"
+            )
+            endpoint_evidence = {"approved_sha256": expected, "observed_sha256": actual,
+                                 "reason": endpoint_reason, "scope": "adapter_declared_base_url"}
+            allowed = endpoint_reason == "approved_endpoint"
+            if not allowed:
+                reason = endpoint_reason
+        result = {"route": normalized, "phase": phase, "reason": reason,
+                  "approved": approved, "requested": observed if valid else None,
+                  "reported_model": None, "earlier_tool_attempts": earlier_tool_attempts}
+        if endpoint_evidence is not None:
+            result["endpoint"] = endpoint_evidence
         receipt_id = self.ledger.record_receipt(
             action="model.admission", status="succeeded" if allowed else "refused",
             turn_id=turn_id, source_envelope="RUNTIME_MODEL_ADMISSION",
-            result={"route": normalized, "phase": phase, "reason": reason,
-                    "approved": approved, "requested": observed if valid else None,
-                    "reported_model": None},
+            result=result,
         )
         if not allowed:
             raise ModelApprovalRequired(turn_id=turn_id, receipt_id=receipt_id,
-                                        earlier_tool_attempts=0, pre_dispatch=True)
+                                        earlier_tool_attempts=earlier_tool_attempts, pre_dispatch=True)
 
     def check(
         self,

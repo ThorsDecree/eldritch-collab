@@ -15,7 +15,8 @@ class ReceiptProvider:
     def complete(self, request):
         if self.approval is not None:
             self.approval.admit(self.provider, route=request.model_route,
-                                turn_id=request.turn_id, phase="before_dispatch")
+                                turn_id=request.turn_id, phase="before_dispatch",
+                                earlier_tool_attempts=request.metadata.get("runtime_earlier_tool_attempts", 0))
         call_id = new_id('pcall')
         path = self.home / 'traces' / 'provider-calls' / f'{call_id}.json'
         record = {
