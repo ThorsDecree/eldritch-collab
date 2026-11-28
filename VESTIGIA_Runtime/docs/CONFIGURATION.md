@@ -200,6 +200,55 @@ separate image/vision providers, implement first-statement ordering, or establis
 an append-only or power-loss-proof audit log. It is not Vex's complete protocol.
 Existing behavior remains post-response only unless `pre_dispatch` is enabled.
 
+### Optional client endpoint admission
+
+To also compare the text adapter's effective SDK base URL, add an `endpoints`
+mapping alongside the existing route pins:
+
+```yaml
+model_approval:
+  enabled: true
+  pre_dispatch: true
+  routes:
+    default:
+      provider: openai
+      model: your-requested-model-id
+      reported_model: your-provider-reported-model-id
+  endpoints:
+    default: https://api.openai.com/v1
+```
+
+An empty or omitted `endpoints` mapping keeps the existing behavior. Once a
+nonempty mapping is configured, every used route needs an endpoint pin as well
+as a model pin. Missing route pins, unknown adapter endpoint information, and
+mismatches stop the request with a `model.admission` receipt. The same check
+runs before context assembly and before every text request through the receipt
+provider, including later private rounds. If earlier approved rounds have
+already attempted tools, their count is retained in the refusal receipt and
+the visible notice says they may have acted. Approved effects are not rolled back.
+
+OpenAI (Responses and chat completions) and Anthropic adapters read their
+client's current `base_url`; this observes SDK environment overrides and later
+client base-URL changes rather than relying on a possibly stale config value.
+Other adapters, including Gemini, need an explicit endpoint-observation contract
+before they can pass a configured endpoint policy. No default endpoint is
+invented for an unknown adapter.
+
+Pins must be absolute HTTP(S) base URLs without user credentials, queries,
+fragments, backslashes, or control/space characters. Host case, default ports,
+and the SDK trailing slash are normalized; other path differences remain
+distinct. Receipts store approved and observed SHA-256 fingerprints only, and
+invalid values and adapter errors are not echoed. Keep secrets out of base-URL
+paths and configuration. Fingerprints are evidence for comparison, not secret
+storage or proof of a network peer.
+
+This checks adapter-declared client configuration at admission. It does not
+enforce the final HTTP request, disable redirects or SDK retries, attest DNS,
+TLS peers, proxies or the served model, or protect against concurrent client
+mutation after the check. Separate image/vision adapters, startup reads and
+per-file scopes remain outside this boundary. Review these limits before relying
+on it for a deployment; Vex's complete protocol remains unverified.
+
 ### Experimental pre-context first statement
 
 For a resident who has chosen an opening, the operator can add:
