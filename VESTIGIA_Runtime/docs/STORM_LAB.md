@@ -15,6 +15,17 @@ python tests/storm_lab.py kill_after_receive
 
 The second command prints a JSON evidence bundle. Scenarios:
 
+To view exported results, open `docs/storm-lab-dashboard.html` locally in a
+browser and choose one or more JSON reports. For example, in PowerShell:
+
+```powershell
+python tests/storm_lab.py control | Set-Content -Encoding UTF8 evidence.json
+```
+
+The viewer does not run tests or upload files. Only open evidence you are
+authorized to inspect. It displays the Runtime's recorded status without
+automatically marking the scenario as a pass or a pilot acceptance.
+
 | Scenario | Checkpoint | Expected observation |
 |---|---|---|
 | `control` | Fake receiver returns an acknowledgement | One observed message; completed delivery with matching acknowledgement. |

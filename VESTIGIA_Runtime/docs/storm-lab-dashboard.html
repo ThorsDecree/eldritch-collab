@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Storm Lab | Evidence desk</title>
+  <style>
+    :root { color-scheme: dark; font-family: ui-sans-serif, system-ui, sans-serif; background: #111419; color: #edf0ef; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    .page { width: min(1080px, calc(100% - 40px)); margin: 0 auto; }
+    header { border-bottom: 1px solid #303737; background: #161b1e; }
+    .header { padding: 28px 0 23px; display: flex; justify-content: space-between; gap: 16px; align-items: center; flex-wrap: wrap; }
+    .eyebrow { font-size: .72rem; font-weight: 800; letter-spacing: .16em; text-transform: uppercase; color: #e7bf6a; }
+    h1 { margin: 8px 0 0; font-size: clamp(1.9rem, 5vw, 2.8rem); letter-spacing: -.04em; }
+    .tag { border: 1px solid #425446; border-radius: 999px; padding: 8px 12px; color: #b7d5bc; font-size: .78rem; }
+    main { padding: 32px 0 64px; }
+    .intro { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; }
+    .panel, .card { background: #1b2124; border: 1px solid #363f40; border-radius: 16px; }
+    .panel { padding: 24px; }
+    h2 { margin: 0 0 10px; font-size: 1.25rem; }
+    p { line-height: 1.55; color: #c2caca; }
+    .small { font-size: .86rem; color: #a9b5b1; }
+    .notice { border-left: 3px solid #e8be63; padding-left: 14px; margin: 14px 0 0; }
+    .picker { display: inline-block; margin-top: 10px; padding: 11px 16px; color: #191914; background: #ebc776; border-radius: 9px; font-weight: 750; cursor: pointer; }
+    input[type=file] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .picker:focus-within { outline: 3px solid #fff; outline-offset: 3px; }
+    code { font-size: .84em; color: #f1d294; overflow-wrap: anywhere; }
+    .section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 35px 0 14px; }
+    .section-head h2 { margin: 0; }
+    .empty { border: 1px dashed #46504e; border-radius: 15px; padding: 30px; text-align: center; color: #aeb9b5; }
+    .card { padding: 22px; margin-bottom: 14px; }
+    .card-head { display: flex; gap: 12px; justify-content: space-between; align-items: start; flex-wrap: wrap; }
+    .card-head h3 { margin: 3px 0 4px; font-size: 1.2rem; overflow-wrap: anywhere; }
+    .pill { border: 1px solid #76623a; border-radius: 999px; color: #f1d294; padding: 6px 10px; font-size: .76rem; text-transform: uppercase; letter-spacing: .06em; }
+    dl { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 20px 0; }
+    dl div { background: #141a1c; border: 1px solid #303a3a; border-radius: 10px; padding: 12px; min-width: 0; }
+    dt { color: #a8b6b1; font-size: .75rem; }
+    dd { margin: 7px 0 0; font-size: 1rem; overflow-wrap: anywhere; }
+    details { border-top: 1px solid #37403e; padding-top: 14px; }
+    summary { color: #e8c67c; cursor: pointer; font-size: .9rem; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; color: #c3d4cc; font-size: .78rem; max-height: 24rem; overflow: auto; }
+    .error { color: #ffb9ab; }
+    footer { margin-top: 35px; border-top: 1px solid #303737; padding-top: 18px; color: #9daaa5; font-size: .8rem; }
+    @media (max-width: 700px) { .intro { grid-template-columns: 1fr; } dl { grid-template-columns: repeat(2, 1fr); } }
+  </style>
+</head>
+<body>
+  <header><div class="page header"><div><div class="eyebrow">Vestigia / Test utilities</div><h1>Storm Lab</h1></div><span class="tag">● &nbsp;Local evidence desk</span></div></header>
+  <main class="page">
+    <div class="intro">
+      <section class="panel" aria-labelledby="welcome"><div class="eyebrow">A quiet place for the receipts</div><h2 id="welcome">See what the storm left behind.</h2><p>Open one or more JSON reports produced by the synthetic bell delivery rig. Compare what the fake receiver saw with what the Runtime recorded.</p>
+        <label class="picker">Open evidence files <input id="files" type="file" accept=".json,application/json" multiple></label>
+        <p class="small" id="feedback" aria-live="polite">Files stay in this browser tab. Nothing is uploaded.</p>
+      </section>
+      <aside class="panel"><div class="eyebrow">Before you read</div><p class="notice">A recorded status is evidence, not an acceptance verdict. This page does not run tests or prove isolation, power-loss recovery, or successful delivery to Discord.</p><p class="small">Export a report from the Runtime directory:<br><code>python tests/storm_lab.py control &gt; evidence.json</code></p></aside>
+    </div>
+    <div class="section-head"><h2>Evidence</h2><span class="small" id="count">0 reports open</span></div>
+    <div id="reports"><div class="empty" id="empty">No reports open yet. Choose a JSON file to begin.</div></div>
+    <footer>Read-only viewer · Synthetic results should stay separate from live resident records.</footer>
+  </main>
+  <script>
+    'use strict';
+    const picker = document.getElementById('files');
+    const reports = document.getElementById('reports');
+    const count = document.getElementById('count');
+    const feedback = document.getElementById('feedback');
+    let total = 0;
+    function el(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = String(text);
+      if (className) node.className = className;
+      return node;
+    }
+    function row(dl, title, value) {
+      const item = el('div'); item.append(el('dt', title), el('dd', value)); dl.append(item);
+    }
+    function show(data, filename) {
+      if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.scenario !== 'string' || !Array.isArray(data.delivery_history) || !Array.isArray(data.observer_received)) throw new Error('Not a Storm Lab evidence object');
+      const empty = document.getElementById('empty'); if (empty) empty.remove();
+      const delivery = data.delivery_history[0] || {};
+      const card = el('article', undefined, 'card');
+      const head = el('div', undefined, 'card-head');
+      const title = el('div'); title.append(el('div', 'Scenario', 'eyebrow'), el('h3', data.scenario), el('div', filename, 'small'));
+      head.append(title, el('span', 'Runtime: ' + (delivery.status || 'missing'), 'pill'));
+      const facts = el('dl');
+      row(facts, 'Receiver observed', data.observer_received.length + ' message(s)');
+      row(facts, 'Acknowledged parts', Array.isArray(delivery.acknowledged_parts) ? delivery.acknowledged_parts.length : 'unknown');
+      row(facts, 'Worker exit code', data.worker_exit_code ?? 'unknown');
+      row(facts, 'Due after reopen', data.remaining_due_count ?? 'unknown');
+      const limits = el('p', Array.isArray(data.limitations) ? data.limitations.join(' · ') : 'No limitations supplied in this report.', 'small');
+      const detail = el('details'); detail.append(el('summary', 'Inspect full evidence'), el('pre', JSON.stringify(data, null, 2)));
+      card.append(head, facts, limits, detail); reports.append(card); total++;
+      count.textContent = total + (total === 1 ? ' report open' : ' reports open');
+    }
+    picker.addEventListener('change', async () => {
+      const errors = [];
+      for (const file of picker.files) {
+        try {
+          if (file.size > 1024 * 1024) throw new Error('File exceeds 1 MiB');
+          show(JSON.parse(await file.text()), file.name);
+        } catch (error) { errors.push(file.name + ': ' + error.message); }
+      }
+      feedback.textContent = errors.length ? errors.join(' | ') : 'Files stay in this browser tab. Nothing is uploaded.';
+      feedback.className = errors.length ? 'small error' : 'small';
+      picker.value = '';
+    });
+  </script>
+</body>
+</html>
