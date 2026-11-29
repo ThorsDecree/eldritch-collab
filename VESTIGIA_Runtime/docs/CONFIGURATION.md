@@ -306,6 +306,45 @@ append-only audit log. A generated opening still happens only after a model
 call and after admission checks. This does not yet satisfy a requirement for a
 statement before *all* private reads or implement Vex's complete protocol.
 
+### Optional local context file permissions
+
+An operator can configure exact Home-relative files the context assembler may
+read, in consultation with the resident. Omitted or YAML `null` preserves
+existing behavior; an empty list denies all local assembler file reads. For an
+unchanged synthetic starter home:
+
+```yaml
+context:
+  local_file_allowlist:
+    - runtime_contract.md
+    - identity/identity_context.md
+    - identity/breathprint.md
+    - identity/current_self.md
+    - identity/protocols/README.md
+    - identity/relationships/README.md
+    - identity/commitments.md
+```
+
+Use exact normalized forward-slash relative paths. Directory entries are not
+recursive grants. Discovered files require individual approval even if token
+budgets omit their content. Restart after policy changes. Approval is not a
+file-presence requirement or content-hash pin.
+
+When enabled, an ordered trace under `traces/context-reads/` records attempts,
+refusals and hashes of bytes read; it does not store file contents. A failed
+trace write stops the assembly. Refusals produce a Runtime notice and receipt,
+and Discord bells record a blocked occurrence. Stable symbolic links, Windows
+reparse points and multiply linked files are refused; file identity is checked
+again before reading.
+
+This is an application check, not an OS sandbox or a guarantee against
+concurrent path replacement, hostile same-user processes, mounts or all
+filesystem races. Startup and migrations, database records, MCP/external
+retrieval and later tool reads are outside this boundary; external retrieval and
+a configured model opening can already have happened before a local refusal.
+Traces are atomic snapshots, not tamper-proof or power-loss-proof ledgers.
+Interrupted started attempts remain uncertain and no replay is implied.
+
 ### Optional local context file list
 
 Set `VESTIGIA_CONTEXT_FILE_RECEIPT=true` to add local assembler file paths and

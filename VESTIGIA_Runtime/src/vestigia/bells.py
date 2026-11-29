@@ -772,7 +772,7 @@ class BellService:
                 status = "completed"
             elif last_event == "runtime_suppressed":
                 status = "suppressed"
-            elif last_event == "model_approval_required":
+            elif last_event in {"model_approval_required", "context_scope_refused"}:
                 status = "blocked"
             elif last_event == "delivery_failed":
                 status = str(stage["status"])
