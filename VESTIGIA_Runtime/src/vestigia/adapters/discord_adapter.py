@@ -586,6 +586,13 @@ def run_discord(
                     },
                 )
                 return
+            if getattr(result, "context_scope_receipt_id", None):
+                bell_service.event(
+                    bell.id, "context_scope_refused", "blocked",
+                    payload={"turn_id": result.turn_id, "receipt_id": result.context_scope_receipt_id},
+                    firing_event_id=firing.event_id,
+                )
+                return
             if result.suppressed:
                 bell_service.event(
                     bell.id, "runtime_suppressed", "deferred",
@@ -1182,7 +1189,7 @@ def run_discord(
                 status="runtime_suppressed",
             )
             return
-        if result.model_approval_receipt_id:
+        if result.model_approval_receipt_id or getattr(result, "context_scope_receipt_id", None):
             await message.reply(result.text, mention_author=False)
             return
         visible, controls = apply_resident_controls(

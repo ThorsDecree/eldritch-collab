@@ -170,6 +170,7 @@ class RuntimeResult:
     model_change_notice: str | None = None
     context_file_notice: str | None = None
     model_approval_receipt_id: str | None = None
+    context_scope_receipt_id: str | None = None
 
 
 @dataclass(frozen=True)

@@ -7,6 +7,7 @@ from typing import Any
 
 from .config import ResolvedConfig, load_config
 from .context import ContextAssembler
+from .context_file_scope import ContextFileScopeRefused
 from .curation import Curator
 from .db import ContinuityDB
 from .bell_observatory import BellObservatory
@@ -280,12 +281,37 @@ class CoreRuntime:
             return self._pause_for_model_approval(
                 exc, None, message, state=state, bell_run_id=None, turn_id=turn_id
             )
-        assembly = self.assembler.assemble(
-            message,
-            state=state,
-            model_route=model_route,
-            turn_id=turn_id,
-        )
+        try:
+            assembly = self.assembler.assemble(
+                message, state=state, model_route=model_route, turn_id=turn_id,
+            )
+        except ContextFileScopeRefused as exc:
+            evidence = {"reason": exc.reason, "read_trace": str(exc.receipt_path) if exc.receipt_path else None,
+                        "read_scope": exc.receipt_data}
+            receipt_id = self.house.legible.record_receipt(
+                action="context.file_scope", status="refused", turn_id=turn_id,
+                source_envelope="RUNTIME_CONTEXT_FILE_SCOPE", result=evidence,
+            )
+            notice = f"⚠️ Local context file read refused. Inspect receipt {receipt_id} for turn {turn_id}."
+            if message.interface in {"cli", "web", "discord"} and not message.metadata.get("contextual_listening"):
+                self.db.add_turn(resident_id=self.resident_id, room_id=self.room_id,
+                                 speaker_role="system", speaker_id="runtime", content=notice,
+                                 interface=message.interface, parent_turn_id=turn_id,
+                                 metadata={"context_scope_receipt_id": receipt_id})
+            atomic_write_json(self.home / "traces" / f"{turn_id}.result.json", {
+                "schema_version": "vestigia.turn-result.v0.1", "turn_id": turn_id,
+                "created_at": utc_now_iso(), "status": "context_scope_refused",
+                "assistant_turn_id": None, "context_scope_receipt_id": receipt_id,
+                "context_scope": evidence,
+            })
+            return RuntimeResult(turn_id=turn_id, text=notice, state=state, receipt_path=None,
+                                 suppressed=True, context_scope_receipt_id=receipt_id)
+        if "local_file_read_scope" in assembly.receipt:
+            self.house.legible.record_receipt(
+                action="context.file_scope", status="succeeded", turn_id=turn_id,
+                source_envelope="RUNTIME_CONTEXT_FILE_SCOPE",
+                result=assembly.receipt["local_file_read_scope"],
+            )
         bell_observatory_run_id: str | None = None
         if message.interface == "bell":
             bell_id = str(message.metadata.get("bell_id") or "").strip()
