@@ -13,7 +13,7 @@ python -m pytest -q tests/test_storm_lab.py
 python tests/storm_lab.py kill_after_receive
 ```
 
-The second command prints a JSON evidence bundle. Scenarios:
+The second command prints a JSON evidence bundle.
 
 To view exported results, open `docs/storm-lab-dashboard.html` locally in a
 browser and choose one or more JSON reports. For example, in PowerShell:
@@ -22,9 +22,13 @@ browser and choose one or more JSON reports. For example, in PowerShell:
 python tests/storm_lab.py control | Set-Content -Encoding UTF8 evidence.json
 ```
 
-The viewer does not run tests or upload files. Only open evidence you are
-authorized to inspect. It displays the Runtime's recorded status without
-automatically marking the scenario as a pass or a pilot acceptance.
+Keep the HTML file beside its `storm-lab-assets` directory so the portraits
+load offline. Open multiple reports to compare receiver counts, Runtime
+acknowledgements, and canary hashes. Each report also has an expandable JSON
+record. **Show two examples** adds illustrative control and dropped-acknowledgement
+reports. **Clear reports** empties the page. Evidence stays in the browser tab.
+
+The rig supports these scenarios:
 
 | Scenario | Checkpoint | Expected observation |
 |---|---|---|
