@@ -41,6 +41,9 @@ pair-porchlight = "vestigia_mcp.cli:porchlight_pair_main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+vestigia_mcp = ["dashboard_assets/*.html", "dashboard_assets/*.css", "dashboard_assets/*.js", "dashboard_assets/*.png"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

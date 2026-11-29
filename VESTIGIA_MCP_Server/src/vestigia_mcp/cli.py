@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import sys
 from pathlib import Path
 
 from .config import Settings, load_deployment_env
@@ -18,6 +19,7 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Run the VESTIGIA MCP stdio server")
     parser.add_argument("--deployment-env", type=Path, help="Read MCP settings from this deployment file")
+    parser.add_argument("--dashboard-port", help="Enable the localhost metrics dashboard (0 chooses a port)")
     arguments = parser.parse_args()
     if arguments.deployment_env is not None:
         environment = load_deployment_env(arguments.deployment_env)
@@ -25,11 +27,38 @@ def main() -> None:
             if key.startswith("VESTIGIA_MCP_"):
                 del os.environ[key]
         os.environ.update(environment)
+    port_setting = arguments.dashboard_port
+    if port_setting is None:
+        port_setting = os.getenv("VESTIGIA_MCP_DASHBOARD_PORT", "").strip() or None
+    if port_setting is not None:
+        try:
+            dashboard_port = int(port_setting)
+        except ValueError:
+            parser.error("dashboard port must be an integer from 0 to 65535")
+        if not 0 <= dashboard_port <= 65535:
+            parser.error("dashboard port must be an integer from 0 to 65535")
     logging.basicConfig(level=logging.INFO)
     # The stdio server is constructed at import time. Apply the selected settings first.
     from .server import mcp
 
-    mcp.run()
+    if port_setting is None:
+        mcp.run()
+        return
+
+    from .dashboard import serve_dashboard
+    from .dashboard_metrics import DashboardMetrics
+
+    if not hasattr(mcp, "middleware"):
+        parser.error("the dashboard requires an MCP SDK with server middleware (tested with 2.3)")
+    metrics = DashboardMetrics(Settings.from_env().deployment_id)
+    observe = metrics.observe
+    with serve_dashboard(metrics, dashboard_port) as url:
+        mcp.middleware.append(observe)
+        try:
+            print(f"VESTIGIA MCP dashboard: {url}", file=sys.stderr, flush=True)
+            mcp.run()
+        finally:
+            mcp.middleware.remove(observe)
 
 
 def porchlight_bridge_main() -> None:
