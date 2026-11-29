@@ -7,6 +7,7 @@ import math
 from typing import Any
 
 from .capabilities import CapabilitySpec, object_schema
+from .gramophone_comparison import passage_level, render_comparison
 from .mcp_deployment_tools import _save_images, require_private_mcp_turn
 from .utils import new_id, utc_now_iso
 
@@ -306,25 +307,81 @@ def register_gramophone_tools(house: Any, client: Any) -> None:
             ).fetchone()
             return {"session": session_snapshot(connection, row), "resumed": False}
 
+    def overlapping_notes(
+        connection: Any, key: tuple[str, str, str], passage: dict[str, Any], limit: int, offset: int = 0,
+    ) -> dict[str, Any]:
+        rows = connection.execute(
+            """SELECT * FROM gramophone_notes WHERE resident_id=? AND track_id=? AND source_sha256=?
+            AND start_ms < ? AND end_ms > ? ORDER BY start_ms, created_at, note_id LIMIT ? OFFSET ?""",
+            (*key, passage["end_ms"], passage["start_ms"], limit + 1, offset),
+        ).fetchall()
+        return {"notes": [dict(note) for note in rows[:limit]],
+                "next_offset": offset + limit if len(rows) > limit else None}
+
+    def read_session(connection: Any, key: tuple[str, str, str]) -> dict[str, Any]:
+        row = connection.execute(
+            "SELECT * FROM gramophone_sessions WHERE resident_id=? AND track_id=? AND source_sha256=?", key,
+        ).fetchone()
+        if not row:
+            raise ValueError("No listening session exists for this track version")
+        return session_snapshot(connection, row)
+
     def view_session(payload: dict[str, Any], _context: dict[str, Any]) -> dict[str, Any]:
         key = session_key(payload)
         limit, offset = payload.get("limit", 20), payload.get("offset", 0)
         with house.db.connect() as connection:
             connection.execute("BEGIN")
-            row = connection.execute(
-                "SELECT * FROM gramophone_sessions WHERE resident_id=? AND track_id=? AND source_sha256=?", key,
-            ).fetchone()
-            if not row:
-                raise ValueError("No listening session exists for this track version")
-            session = session_snapshot(connection, row)
-            notes = connection.execute(
-                """SELECT * FROM gramophone_notes WHERE resident_id=? AND track_id=? AND source_sha256=?
-                AND start_ms < ? AND end_ms > ? ORDER BY start_ms, created_at, note_id LIMIT ? OFFSET ?""",
-                (*key, session["end_ms"], session["start_ms"], limit + 1, offset),
-            ).fetchall()
-        return {"session": session, "notes": [dict(note) for note in notes[:limit]],
-                "next_offset": offset + limit if len(notes) > limit else None,
-                "source_verified": False}
+            session = read_session(connection, key)
+            notes = overlapping_notes(connection, key, session, limit, offset)
+        return {"session": session, **notes, "source_verified": False}
+
+    def compare_session(payload: dict[str, Any], _context: dict[str, Any]) -> dict[str, Any]:
+        key = session_key(payload)
+        with house.db.connect() as connection:
+            connection.execute("BEGIN")
+            session = read_session(connection, key)
+            bookmarks = session["bookmarks"]
+            if set(bookmarks) != {"A", "B"}:
+                raise ValueError("Pin both A and B before comparing passages")
+            notes = {slot: overlapping_notes(connection, key, mark, 3) for slot, mark in bookmarks.items()}
+
+        def checked(measurement: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
+            if (measurement.get("sha256") != arguments["expected_sha256"]
+                or any(measurement.get(field) != arguments[field] for field in ("track_id", "start_ms", "end_ms"))):
+                raise RuntimeError("Gramophone comparison measurement does not match the bookmarked passage")
+            return measurement
+
+        passages = {}
+        for slot, mark in bookmarks.items():
+            start, end = mark["start_ms"], mark["end_ms"]
+            duration = end - start
+            arguments = {"track_id": key[1], "expected_sha256": key[2], "start_ms": start, "end_ms": end}
+            level = passage_level(checked(inspect(arguments, {}), arguments), duration)
+            rhythm_data = stereo_data = None
+            if duration >= 250:
+                measured = checked(rhythm(arguments, {}), arguments)
+                rhythm_data = {"attack_count": measured["attack_count"],
+                               "attacks_per_second": round(1000 * measured["attack_count"] / duration, 3),
+                               "attack_threshold": measured["attack_threshold"]}
+                channels = checked(stereo(arguments, {}), arguments)
+                stereo_data = channels["summary"]
+            passages[slot] = {**mark, "duration_ms": duration, "level": level, "rhythm": rhythm_data,
+                              "stereo": stereo_data, **notes[slot]}
+
+        max_rms = max((sample["rms"] for p in passages.values() for sample in p["level"]["bins"]), default=0)
+        scale = {"relative_time_max_ms": max(p["duration_ms"] for p in passages.values()),
+                 "rms_min": 0, "rms_max": max(0.05, math.ceil(20 * max_rms) / 20)}
+        image_bytes = render_comparison(passages, scale)
+        provenance = {"track_id": key[1], "source_sha256": key[2],
+                      "session_revision": session["revision"], "bookmarks": bookmarks}
+        images = _save_images(house, "gramophone.session.compare", [{
+            "mime_type": "image/png", "data": base64.b64encode(image_bytes).decode("ascii"),
+        }], provenance)
+        return {**provenance, "passages": passages, "plot_scale": scale, "images": images,
+                "source_verified": True,
+                "limitations": ("Energy attack counts use a threshold determined separately for each passage. "
+                                "Stereo balance can be unavailable for mono or silent audio. "
+                                "Rhythm and stereo need at least 250 ms of requested passage.")}
 
     def move_session(payload: dict[str, Any], _context: dict[str, Any]) -> dict[str, Any]:
         request_id = payload["request_id"].strip()
@@ -468,6 +525,9 @@ def register_gramophone_tools(house: Any, client: Any) -> None:
         ("gramophone.session.view", "View your current passage, A/B bookmarks, and overlapping private notes.",
          {"track_id": track, "source_sha256": digest, **pagination},
          ("track_id", "source_sha256"), view_session, ("database:read",)),
+        ("gramophone.session.compare", "Measure A and B, return private passage notes, and save a shared-scale RMS plot.",
+         {"track_id": track, "source_sha256": digest}, ("track_id", "source_sha256"),
+         compare_session, ("database:read", "process:spawn_local", "filesystem:write_private_image_cache")),
         ("gramophone.session.move", "Move the listening cursor, pin its current passage, or jump to A/B; use a revision and retry key.",
          {"track_id": track, "source_sha256": digest,
           "expected_revision": {"type": "integer", "minimum": 1},
@@ -525,6 +585,7 @@ def register_gramophone_tools(house: Any, client: Any) -> None:
         },
         "gramophone.session.open": {"track_id": example_track, "source_sha256": example_hash, "window_ms": 15000},
         "gramophone.session.view": {"track_id": example_track, "source_sha256": example_hash},
+        "gramophone.session.compare": {"track_id": example_track, "source_sha256": example_hash},
         "gramophone.session.move": {"track_id": example_track, "source_sha256": example_hash,
                                      "expected_revision": 1, "mode": "next", "request_id": "my-move-1"},
         "gramophone.note.add": {
