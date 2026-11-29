@@ -7,19 +7,21 @@ import pytest
 from vestigia_mcp.gramophone_pitch import measure_pitch
 
 
-def tone(hz, duration=1, amplitude=12000):
-    return b"".join(struct.pack("<h", int(amplitude * math.sin(2 * math.pi * hz * i / 8000)))
+def tone(hz, duration=1, amplitude=12000, phase=0):
+    return b"".join(struct.pack("<h", int(amplitude * math.sin(2 * math.pi * hz * i / 8000 + phase)))
                     for i in range(int(8000 * duration)))
 
 
-@pytest.mark.parametrize("frequency", [80, 110, 220, 440, 880])
-def test_monophonic_sines_return_nearby_period_candidates(frequency):
-    result = measure_pitch(tone(frequency), 10000, "caller_asserted_monophonic", 0, 5)
+@pytest.mark.parametrize("frequency", [55, 80, 110, 220, 440, 880, 1000])
+@pytest.mark.parametrize("phase", [0, 1.2])
+def test_monophonic_sines_return_nearby_period_candidates(frequency, phase):
+    result = measure_pitch(tone(frequency, phase=phase), 10000, "caller_asserted_monophonic", 0, 5)
     assert result["total_frames"] == 19 and result["next_offset"] == 5
     assert result["frames"][0]["start_ms"] == 10000
     assert result["frames"][0]["end_ms"] == 10080
     assert all(f["status"] == "periodic_candidate" for f in result["frames"])
     assert all(f["candidate_hz"] == pytest.approx(frequency, rel=0.015) for f in result["frames"])
+    assert all(55 <= f["candidate_hz"] <= 1000 for f in result["frames"])
     assert "not evidence of a human voice" in result["limitations"]
     assert result["source_context_provenance"] == "caller_declared_unverified"
 

@@ -40,7 +40,7 @@ into that directory through your existing provisioning workflow.
   do not identify instruments, swing, or intentional groove. The initial frame
   has no preceding audio for comparison. Request another grid to compare readings.
 - `gramophone.stereo(track_id, expected_sha256, start_ms, end_ms)` measures a
-  250 ms–60 s passage in one-second windows plus a passage-wide summary. For a
+  250 ms-60 s passage in one-second windows plus a passage-wide summary. For a
   stereo source, it returns left/right RMS, uncentered channel correlation,
   mid/side RMS, side-energy fraction, and balance `(R_RMS - L_RMS) / (R_RMS +
   L_RMS)`. RMS values are normalized to full scale; mid is `(L + R) / 2`, side
@@ -53,8 +53,8 @@ into that directory through your existing provisioning workflow.
   not identify instrument locations or establish perceived width or motion;
   side energy can also reflect phase differences. The source remains unchanged.
 - `gramophone.harmony(track_id, expected_sha256, start_ms, end_ms)` explores
-  pitch-class energy in a 250 ms–60 s passage. It divides mono 8 kHz PCM into
-  one-second windows, applies a Hann-windowed 2048-point FFT, and maps 80–3000 Hz
+  pitch-class energy in a 250 ms-60 s passage. It divides mono 8 kHz PCM into
+  one-second windows, applies a Hann-windowed 2048-point FFT, and maps 80-3000 Hz
   bins to twelve equal-tempered pitch classes at A4=440 Hz. The normalized energy
   describes the spectrum; it is not a list of played notes. Quiet windows below
   0.001 RMS, or with less than 0.001 of spectral energy in the analyzed band,
@@ -71,13 +71,15 @@ into that directory through your existing provisioning workflow.
   accompany the result.
 - `gramophone.pitch(track_id, expected_sha256, start_ms, end_ms, source_context,
   offset, limit)` estimates at most one periodicity-based pitch candidate per
-  80 ms frame, with a 50 ms hop, from a 250 ms–15 s passage. The source is
-  downmixed to 8 kHz mono. Candidate frequency is limited to 55–1000 Hz; quiet
+  80 ms frame, with a 50 ms hop, from a 250 ms-15 s passage. The source is
+  downmixed to 8 kHz mono. Candidate frequency is limited to 55-1000 Hz; quiet
   frames and frames below the 0.75 normalized autocorrelation floor report no
   candidate. RMS, periodicity, status and track-relative frame times are returned.
   `offset` is a frame index, `limit` is at most 50, and `next_offset` supports
   paging. Each page verifies the source hash again. Incomplete final frames are
-  omitted; decoded duration and total frame count make coverage visible.
+  omitted; decoded duration and total frame count make coverage visible. Tiny
+  interpolation overshoots (within 0.002 sample in the estimated period) are
+  clamped to the nearest frequency endpoint.
 
   This is a simple single-period estimator, not a vocal detector, source separator,
   or a calibrated confidence model. The default `source_context` is
@@ -88,7 +90,7 @@ into that directory through your existing provisioning workflow.
   multiple sources and mono downmix cancellation can all mislead. The score is
   not a probability. No person, emotion, lyrics or vocal identity is inferred.
 - `gramophone.pitch_chart(track_id, expected_sha256, start_ms, end_ms,
-  source_context)` renders every complete pitch frame in a 250 ms–15 s passage
+  source_context)` renders every complete pitch frame in a 250 ms-15 s passage
   as a PNG. Dots are placed at frame midpoints on absolute track-time and
   logarithmic frequency axes. There are no lines across missing candidates;
   an all-empty passage is labeled accordingly. The result includes the source
@@ -133,7 +135,7 @@ Runtime prompt-capture settings and provider processing still apply.
 
 Set `VESTIGIA_GRAMOPHONE_BELLS_ENABLED=true` in the Runtime environment to
 allow the focused capabilities during scheduled bell turns. Private conversations
-may use them without that setting. The spectrogram enters the Runtime resident’s
+may use them without that setting. The spectrogram enters the Runtime resident's
 private image shelf. Use `image.inspect` and a configured vision route to interpret
 it; producing the image alone does not send it to a model. Vision may incur provider
 costs. The broader `mcp.call` capability retains its
@@ -171,3 +173,25 @@ Use the returned track ID, digest, start and end with `gramophone.inspect`,
 or `gramophone.note.add`. Notes remain private to the
 resident and attached to their own ranges and track version. These tools do not
 deliver actual audio to a model or provide a graphical playback interface.
+
+## Synthetic soundcheck
+
+From `VESTIGIA_MCP_Server`, install the package with
+`python -m pip install -e .` and run the soundcheck.
+
+```sh
+python benchmarks/gramophone_soundcheck.py
+```
+
+The soundcheck generates signed 16-bit PCM in memory. It reports expected and
+observed values as JSON and exits with status 1 when a check fails. It exercises
+attack and tempo estimates on a click track, signed offsets on a supplied grid,
+three stereo channel arrangements, and monophonic pitch across the supported
+range with different starting phases. It runs without FFmpeg, network access,
+or catalog entries. It measures the PCM algorithms independently of decoding
+and Runtime transport.
+
+For music listening checks, record the track ID, source digest, time range,
+and listener's marker alongside measured observations. Keep authorized private
+track checks in private notes. A click track supplies known onsets and tempo;
+a listener's chorus marker supplies a comparison point for a specific mix.

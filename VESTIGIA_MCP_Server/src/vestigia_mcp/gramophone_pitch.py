@@ -9,8 +9,13 @@ from typing import Any
 SAMPLE_RATE = 8000
 FRAME_SAMPLES = 640  # 80 ms
 HOP_SAMPLES = 400  # 50 ms
-MIN_LAG = 8  # 1000 Hz
-MAX_LAG = 145  # approximately 55 Hz
+MIN_FREQUENCY_HZ = 55
+MAX_FREQUENCY_HZ = 1000
+MIN_PERIOD_SAMPLES = SAMPLE_RATE / MAX_FREQUENCY_HZ
+MAX_PERIOD_SAMPLES = SAMPLE_RATE / MIN_FREQUENCY_HZ
+MIN_LAG = int(MIN_PERIOD_SAMPLES)
+MAX_LAG = int(MAX_PERIOD_SAMPLES)
+EDGE_TOLERANCE_SAMPLES = 0.002
 RMS_FLOOR = 0.001
 PERIODICITY_FLOOR = 0.75
 
@@ -47,10 +52,13 @@ def _estimate(frame: tuple[int, ...]) -> dict[str, Any]:
     left, center, right = scores[lag - 1], scores[lag], scores[lag + 1]
     curvature = left - 2 * center + right
     adjustment = max(-0.5, min(0.5, 0.5 * (left - right) / curvature)) if curvature else 0.0
-    frequency = SAMPLE_RATE / (lag + adjustment)
-    if not 55 <= frequency <= 1000:
+    period = lag + adjustment
+    bounded_period = max(MIN_PERIOD_SAMPLES, min(MAX_PERIOD_SAMPLES, period))
+    # Interpolation can land a fraction of a sample beyond an endpoint.
+    if abs(period - bounded_period) > EDGE_TOLERANCE_SAMPLES:
         return {"status": "outside_frequency_range", "rms": round(rms, 6),
                 "candidate_hz": None, "periodicity": round(center, 4)}
+    frequency = SAMPLE_RATE / bounded_period
     return {"status": "periodic_candidate", "rms": round(rms, 6),
             "candidate_hz": round(frequency, 2), "periodicity": round(center, 4)}
 
@@ -67,7 +75,7 @@ def measure_pitch(raw: bytes, start_ms: int, source_context: str, offset: int, l
     return {
         "method": "mean-centered normalized autocorrelation; shortest strong local period; parabolic interpolation",
         "analysis_sample_rate_hz": SAMPLE_RATE, "frame_ms": 80, "hop_ms": 50,
-        "frequency_min_hz": 55, "frequency_max_hz": 1000,
+        "frequency_min_hz": MIN_FREQUENCY_HZ, "frequency_max_hz": MAX_FREQUENCY_HZ,
         "rms_floor": RMS_FLOOR, "periodicity_floor": PERIODICITY_FLOOR,
         "source_context": source_context, "source_context_provenance": "caller_declared_unverified",
         "decoded_duration_ms": round(len(samples) * 1000 / SAMPLE_RATE),
