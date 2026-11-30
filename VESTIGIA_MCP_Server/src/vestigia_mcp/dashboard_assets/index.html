@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VESTIGIA MCP · Local dashboard</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script defer src="/dashboard.js"></script>
+</head>
+<body>
+  <header>
+    <div class="page masthead">
+      <div>
+        <p class="eyebrow">VESTIGIA / MCP Server</p>
+        <h1>Archive activity</h1>
+        <p class="subtitle" id="deployment">Local dashboard</p>
+      </div>
+      <ul class="crew" aria-label="Dashboard hosts">
+        <li><img src="/vesti.png" width="208" height="208" alt="">Vesti</li>
+        <li><img src="/chloe.png" width="208" height="208" alt="">Chloe</li>
+        <li><img src="/liora.png" width="208" height="208" alt="">Liora</li>
+      </ul>
+    </div>
+  </header>
+  <main class="page">
+    <div class="toolbar">
+      <div><strong id="status" role="status">Connecting…</strong><p class="small" id="updated"></p></div>
+      <button type="button" id="refresh">Refresh</button>
+    </div>
+    <dl class="stats" aria-label="Activity since server start">
+      <div><dt>Tool calls</dt><dd id="calls">—</dd><small id="errors"></small></div>
+      <div><dt>File read replies</dt><dd id="reads">—</dd><small>Archive and named mounts</small></div>
+      <div><dt>Search replies</dt><dd id="searches">—</dd><small id="search-detail"></small></div>
+      <div><dt>MCP payload in</dt><dd id="inbound">—</dd><small>Estimated JSON bytes</small></div>
+      <div><dt>MCP payload out</dt><dd id="outbound">—</dd><small>Estimated JSON bytes</small></div>
+    </dl>
+    <section class="panel" aria-labelledby="traffic-title">
+      <div class="panel-top">
+        <h2 id="traffic-title">MCP payload traffic</h2>
+        <p class="small" id="traffic-window">Last 60 minutes</p>
+      </div>
+      <canvas id="traffic" width="1000" height="160" role="img" aria-label="MCP payload traffic for the last 60 minutes"></canvas>
+      <div class="chart-caption"><span>60 min ago</span><span>Now</span></div>
+      <div class="chart-caption traffic-legend"><span class="in">Incoming</span><span class="out">Outgoing</span></div>
+      <p class="small">Traffic estimates cover handled MCP messages and replies. Tunnel, socket and OS traffic are outside this measurement.</p>
+    </section>
+    <div class="columns">
+      <section class="panel" aria-labelledby="folders-title">
+        <h2 id="folders-title">Most retrieved folders</h2>
+        <p class="small">One hit for each parent folder represented in a successful read or search page.</p>
+        <div class="table-wrap">
+          <table aria-labelledby="folders-title">
+            <thead><tr><th scope="col">Source and folder</th><th scope="col">Hits</th></tr></thead>
+            <tbody id="folder-rows"></tbody>
+          </table>
+        </div>
+        <p class="small" id="folders-note">Waiting for retrievals.</p>
+      </section>
+      <section class="panel" aria-labelledby="tools-title">
+        <h2 id="tools-title">Tool activity</h2>
+        <p class="small">Calls, errors and mean time spent handling each tool.</p>
+        <div class="table-wrap">
+          <table aria-labelledby="tools-title">
+            <thead><tr><th scope="col">Tool</th><th scope="col">Calls</th><th scope="col">Errors</th><th scope="col">Mean ms</th></tr></thead>
+            <tbody id="tool-rows"></tbody>
+          </table>
+        </div>
+        <p class="small" id="tools-note">Waiting for tool calls.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -397,6 +397,34 @@ search the filesystem for `.env` files. The checked-in `dev_server.py` developme
 loads the project-local `.env` before importing the MCP server so Inspector-launched stdio
 processes receive the intended configuration.
 
+### Local activity dashboard
+
+Start the same MCP process you want to observe with `vestigia-mcp --dashboard-port 0`.
+You can also set `VESTIGIA_MCP_DASHBOARD_PORT=0` in its launcher environment or
+`--deployment-env` file. Leave the setting empty to keep the dashboard off.
+Use a specific port if you prefer a fixed address and only one MCP process
+will use it. The dashboard uses the server middleware API, tested with MCP SDK 2.3.
+
+Open the full dashboard URL printed to stderr at startup. The part after
+`#` is the current run's access token, so keep that URL and console output
+private. The dashboard binds to `127.0.0.1` and refreshes every five seconds.
+Each MCP process has its own dashboard and counters, which reset on exit.
+
+- **Retrieval:** counts successful Archive and named mount text, byte and
+  media read replies where available, as well as search replies and lines
+  returned. Search file scans count repeated work across query pages.
+- **Folder hits:** each successful file read or returned search page adds one hit
+  per distinct parent folder represented in the response. The dashboard shows
+  up to 30 of the 512 tracked folders and reports hits outside the tracking
+  limit. It keeps Archive live, Archive snapshot and named mounts separate.
+  Folder names are visible to dashboard viewers. Query text, file contents,
+  filenames, and absolute file paths are excluded from the counters.
+- **Traffic:** estimated compact UTF-8 JSON-RPC bytes for parsed inbound
+  messages and outbound replies returned by the handler, with one-minute
+  buckets covering the last hour. Transport framing, rejected messages that
+  never reach middleware, generated protocol errors, tunnel overhead, and
+  OS network traffic are outside this measurement.
+
 ### Optional canonical Archive text promotion
 
 Grant only the relative live-Archive prefixes this deployment may change:
