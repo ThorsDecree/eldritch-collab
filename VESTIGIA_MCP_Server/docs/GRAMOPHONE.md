@@ -187,9 +187,32 @@ ranges when a slot is re-pinned. For example, pin one second before a transition
 to A and one second after it to B, then compare the same two ranges with
 `gramophone.inspect`. Jumps position the analysis cursor.
 
+`gramophone.session.compare` measures both bookmarks without moving the cursor.
+It returns the source digest and cursor revision, level and energy attack
+summaries, stereo measurements, and up to three overlapping notes for each
+slot. Use `gramophone.session.view` at a slot to page through its notes. The
+comparison saves a private PNG on the Runtime image shelf with common relative
+time and RMS scales. A shorter passage leaves the rest of its plot unfilled.
+Both bookmarks must exist, and measurements verify the track version. A
+shortened end-of-track window below 250 ms includes level measurements only.
+Attack rates use each passage's own detection threshold and can miss quiet
+events. Note text stays in the private response and is excluded from the PNG,
+general receipts, and house events.
+
 Use the returned track ID, digest, start and end with `gramophone.inspect`,
 `gramophone.rhythm`, `gramophone.pocket`, `gramophone.stereo`, `gramophone.harmony`, `gramophone.pitch`, `gramophone.pitch_chart`,
 `gramophone.spectrogram`,
 or `gramophone.note.add`. Notes remain private to the
 resident and attached to their own ranges and track version. These tools do not
 deliver actual audio to a model or provide a graphical playback interface.
+
+## Direct audio probe
+
+From `VESTIGIA_Runtime`, run `python tools/gramophone_audio_probe.py` to generate
+and check two ten-second WAV clips with reversed tone order. The local run
+reports their hashes. Use `--send` with a configured OpenAI API key and the
+Runtime's OpenAI SDK to make two audio requests and one text-only control.
+The prompt is identical for all three cases. Both audio answers must identify
+the right order, and the text-only control must return `UNKNOWN`. This probe
+generates every clip in memory and sends no catalog audio. The probe is an
+operator experiment, separate from the Runtime's Gramophone capabilities.
