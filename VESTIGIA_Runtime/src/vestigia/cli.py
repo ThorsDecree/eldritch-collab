@@ -143,7 +143,7 @@ def command_chat(args: argparse.Namespace) -> int:
             print(f"\n{result.model_change_notice}")
         if result.context_file_notice:
             print(f"\n{result.context_file_notice}")
-        if result.model_approval_receipt_id:
+        if result.model_approval_receipt_id or result.context_scope_receipt_id:
             print(f"\n{result.text}\n")
             continue
         print(f"\n{name}: {result.text}\n")

@@ -118,6 +118,33 @@ asyncio.run(deliver_bell_output(
     assert restarted.due(datetime.now(UTC) + timedelta(hours=1)) == []
 
 
+def test_context_scope_block_is_retained_with_its_bell_occurrence(tmp_path):
+    import yaml
+    from vestigia.providers.fake import FakeProvider
+    home, service, bell = make_bell(tmp_path)
+    path = home / "home.yaml"
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    config["context"]["local_file_allowlist"] = []
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    firing = service.claim_due(bell, fired_at=datetime.fromisoformat(bell.next_fire_at))
+    message = build_bell_runtime_message(service, bell, firing.bell,
+        room_id="hearth", firing_event_id=firing.event_id)
+    provider = FakeProvider()
+    runtime = CoreRuntime.from_home(home, provider=provider)
+    result = runtime.chat(message)
+    assert result.suppressed and result.context_scope_receipt_id
+    assert not provider.requests
+    service.event(bell.id, "context_scope_refused", "blocked",
+        payload={"turn_id": result.turn_id, "receipt_id": result.context_scope_receipt_id},
+        firing_event_id=firing.event_id)
+    restarted = BellService(ContinuityDB(home / "memory/continuity.db"),
+                            service.resident_id, service.room_id)
+    [entry] = restarted.delivery_history(bell.id)
+    assert entry["status"] == "blocked" and entry["last_event"] == "context_scope_refused"
+    assert entry["turn_id"] == result.turn_id
+    assert entry["acknowledged_parts"] == []
+
+
 def test_network_exception_is_uncertain_after_send_intent(tmp_path):
     _, service, bell = make_bell(tmp_path)
     firing = service.claim_due(bell, fired_at=datetime.fromisoformat(bell.next_fire_at))
