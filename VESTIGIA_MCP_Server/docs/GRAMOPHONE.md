@@ -167,6 +167,28 @@ same revision cannot both change the cursor. A boundary move reports `boundary`
 without advancing the revision. A successful retry returns the original result,
 which may be older than the current session; use `session.view` for current state.
 
+### A/B bookmarks and passage notes
+
+Each listening session has a private A/B pair for its exact track ID and source
+digest. Open the cursor, then seek and resize it to the passage you want. Call
+`gramophone.session.move` with `mode: "pin"` and `slot: "A"` or `"B"` to save
+the cursor's current position and window. Pinning a different passage to a slot
+replaces that bookmark. The session's `bookmarks` map lists the saved ranges.
+
+To switch passages, move with `mode: "jump"` and the desired slot. Each pin or
+jump takes the current `expected_revision` and a `request_id`, just like other
+moves. A changed bookmark advances the revision even when the cursor stays
+put. A jump checks the current track digest and restores both the position and
+window size, including a short window at the end of the track.
+
+Read `gramophone.session.view` for the active range and its overlapping notes.
+To annotate it, pass that range to `gramophone.note.add` with the same track ID
+and digest. Record a listener's marker separately from a measurement so a later
+reader can tell where each came from. Notes remain attached to their exact
+ranges when a slot is re-pinned. For example, pin one second before a transition
+to A and one second after it to B, then compare the same two ranges with
+`gramophone.inspect`. Jumps position the analysis cursor.
+
 Use the returned track ID, digest, start and end with `gramophone.inspect`,
 `gramophone.rhythm`, `gramophone.pocket`, `gramophone.stereo`, `gramophone.harmony`, `gramophone.pitch`, `gramophone.pitch_chart`,
 `gramophone.spectrogram`,

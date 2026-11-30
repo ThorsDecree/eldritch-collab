@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS gramophone_session_moves (
     result_json TEXT NOT NULL, created_at TEXT NOT NULL,
     PRIMARY KEY(resident_id, request_id)
 );
+CREATE TABLE IF NOT EXISTS gramophone_session_bookmarks (
+    resident_id TEXT NOT NULL, track_id TEXT NOT NULL, source_sha256 TEXT NOT NULL,
+    slot TEXT NOT NULL CHECK (slot IN ('A', 'B')), start_ms INTEGER NOT NULL, window_ms INTEGER NOT NULL,
+    PRIMARY KEY (resident_id, track_id, source_sha256, slot)
+);
 """
 
 
@@ -251,11 +256,24 @@ def register_gramophone_tools(house: Any, client: Any) -> None:
     def session_key(payload: dict[str, Any]) -> tuple[str, str, str]:
         return resident_id, payload["track_id"], payload["source_sha256"]
 
-    def session_snapshot(row: Any) -> dict[str, Any]:
+    def session_snapshot(connection: Any, row: Any) -> dict[str, Any]:
         item = dict(row)
         item["end_ms"] = min(item["start_ms"] + item["window_ms"], item["duration_ms"])
         item["previous_start_ms"] = max(0, item["start_ms"] - item["window_ms"]) if item["start_ms"] else None
         item["next_start_ms"] = item["end_ms"] if item["end_ms"] < item["duration_ms"] else None
+        bookmarks = connection.execute(
+            """SELECT slot, start_ms, window_ms FROM gramophone_session_bookmarks
+            WHERE resident_id=? AND track_id=? AND source_sha256=? ORDER BY slot""",
+            (item["resident_id"], item["track_id"], item["source_sha256"]),
+        ).fetchall()
+        item["bookmarks"] = {
+            mark["slot"]: {
+                "start_ms": mark["start_ms"],
+                "window_ms": mark["window_ms"],
+                "end_ms": min(mark["start_ms"] + mark["window_ms"], item["duration_ms"]),
+            }
+            for mark in bookmarks
+        }
         return item
 
     def verify_track(payload: dict[str, Any]) -> dict[str, Any]:
@@ -278,7 +296,7 @@ def register_gramophone_tools(house: Any, client: Any) -> None:
                 "SELECT * FROM gramophone_sessions WHERE resident_id=? AND track_id=? AND source_sha256=?", key,
             ).fetchone()
             if existing:
-                return {"session": session_snapshot(existing), "resumed": True}
+                return {"session": session_snapshot(connection, existing), "resumed": True}
             connection.execute(
                 "INSERT INTO gramophone_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (*key, duration, window, start, 1, utc_now_iso()),
@@ -286,18 +304,19 @@ def register_gramophone_tools(house: Any, client: Any) -> None:
             row = connection.execute(
                 "SELECT * FROM gramophone_sessions WHERE resident_id=? AND track_id=? AND source_sha256=?", key,
             ).fetchone()
-        return {"session": session_snapshot(row), "resumed": False}
+            return {"session": session_snapshot(connection, row), "resumed": False}
 
     def view_session(payload: dict[str, Any], _context: dict[str, Any]) -> dict[str, Any]:
         key = session_key(payload)
         limit, offset = payload.get("limit", 20), payload.get("offset", 0)
         with house.db.connect() as connection:
+            connection.execute("BEGIN")
             row = connection.execute(
                 "SELECT * FROM gramophone_sessions WHERE resident_id=? AND track_id=? AND source_sha256=?", key,
             ).fetchone()
             if not row:
                 raise ValueError("No listening session exists for this track version")
-            session = session_snapshot(row)
+            session = session_snapshot(connection, row)
             notes = connection.execute(
                 """SELECT * FROM gramophone_notes WHERE resident_id=? AND track_id=? AND source_sha256=?
                 AND start_ms < ? AND end_ms > ? ORDER BY start_ms, created_at, note_id LIMIT ? OFFSET ?""",
@@ -316,11 +335,15 @@ def register_gramophone_tools(house: Any, client: Any) -> None:
             raise ValueError("Supply start_ms only when seeking")
         if (mode == "resize") != ("window_ms" in payload):
             raise ValueError("Supply window_ms only when resizing")
+        if (mode in {"pin", "jump"}) != ("slot" in payload):
+            raise ValueError("Supply slot only when pinning or jumping to a bookmark")
         request = {key: payload[key] for key in ("track_id", "source_sha256", "expected_revision", "mode")}
         if mode == "seek":
             request["start_ms"] = payload["start_ms"]
         if mode == "resize":
             request["window_ms"] = payload["window_ms"]
+        if "slot" in payload:
+            request["slot"] = payload["slot"]
         encoded = json.dumps(request, sort_keys=True, separators=(",", ":"))
 
         def replay(connection: Any) -> dict[str, Any] | None:
@@ -350,22 +373,40 @@ def register_gramophone_tools(house: Any, client: Any) -> None:
             ).fetchone()
             if not row:
                 raise ValueError("No listening session exists for this track version")
-            current = session_snapshot(row)
+            current = session_snapshot(connection, row)
             if current["revision"] != payload["expected_revision"]:
                 raise ValueError("Listening session revision changed; view it before moving")
             if int(track["duration_ms"]) != current["duration_ms"]:
                 raise ValueError("Catalog duration differs from the listening session")
-            window = current["window_ms"]
+            start, window = current["start_ms"], current["window_ms"]
+            bookmark_changed = False
             if mode == "seek":
                 start = payload["start_ms"]
                 if start >= current["duration_ms"]:
                     raise ValueError("The requested position must be inside the track")
             elif mode == "resize":
-                start, window = current["start_ms"], payload["window_ms"]
+                window = payload["window_ms"]
+            elif mode in {"pin", "jump"}:
+                slot = payload["slot"]
+                bookmark = current["bookmarks"].get(slot)
+                if mode == "jump":
+                    if bookmark is None:
+                        raise ValueError(f"Bookmark {slot} has no saved passage")
+                    start, window = bookmark["start_ms"], bookmark["window_ms"]
+                elif bookmark is None or (bookmark["start_ms"], bookmark["window_ms"]) != (start, window):
+                    connection.execute(
+                        """INSERT INTO gramophone_session_bookmarks
+                        (resident_id, track_id, source_sha256, slot, start_ms, window_ms) VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT (resident_id, track_id, source_sha256, slot) DO UPDATE
+                        SET start_ms=excluded.start_ms, window_ms=excluded.window_ms""",
+                        (*key, slot, start, window),
+                    )
+                    bookmark_changed = True
             else:
                 start = current["next_start_ms" if mode == "next" else "previous_start_ms"]
             boundary = start is None
-            if not boundary and (start != current["start_ms"] or window != current["window_ms"]):
+            cursor_changed = (start, window) != (current["start_ms"], current["window_ms"])
+            if not boundary and (bookmark_changed or cursor_changed):
                 connection.execute(
                     """UPDATE gramophone_sessions SET start_ms=?, window_ms=?, revision=revision+1, updated_at=?
                     WHERE resident_id=? AND track_id=? AND source_sha256=?""",
@@ -374,7 +415,7 @@ def register_gramophone_tools(house: Any, client: Any) -> None:
             row = connection.execute(
                 "SELECT * FROM gramophone_sessions WHERE resident_id=? AND track_id=? AND source_sha256=?", key,
             ).fetchone()
-            result = {"session": session_snapshot(row), "boundary": boundary}
+            result = {"session": session_snapshot(connection, row), "boundary": boundary}
             connection.execute(
                 "INSERT INTO gramophone_session_moves VALUES (?, ?, ?, ?, ?)",
                 (resident_id, request_id, encoded, json.dumps(result, sort_keys=True), utc_now_iso()),
@@ -424,13 +465,14 @@ def register_gramophone_tools(house: Any, client: Any) -> None:
          {"track_id": track, "source_sha256": digest, "start_ms": millis,
           "window_ms": {"type": "integer", "minimum": 250, "maximum": 60000}},
          ("track_id", "source_sha256"), open_session, ("database:write", "process:spawn_local")),
-        ("gramophone.session.view", "View your current passage and overlapping private notes.",
+        ("gramophone.session.view", "View your current passage, A/B bookmarks, and overlapping private notes.",
          {"track_id": track, "source_sha256": digest, **pagination},
          ("track_id", "source_sha256"), view_session, ("database:read",)),
-        ("gramophone.session.move", "Move, seek, or resize the listening window; use the current revision and a retry key.",
+        ("gramophone.session.move", "Move the listening cursor, pin its current passage, or jump to A/B; use a revision and retry key.",
          {"track_id": track, "source_sha256": digest,
           "expected_revision": {"type": "integer", "minimum": 1},
-          "mode": {"type": "string", "enum": ["next", "previous", "seek", "resize"]}, "start_ms": millis,
+          "mode": {"type": "string", "enum": ["next", "previous", "seek", "resize", "pin", "jump"]}, "start_ms": millis,
+          "slot": {"type": "string", "enum": ["A", "B"]},
           "window_ms": {"type": "integer", "minimum": 250, "maximum": 60000},
           "request_id": {"type": "string", "minLength": 1, "maxLength": 120}},
          ("track_id", "source_sha256", "expected_revision", "mode", "request_id"),
