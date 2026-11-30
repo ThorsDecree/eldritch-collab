@@ -46,6 +46,11 @@ class OpenAIProvider:
         return {"provider": "openai-compatible" if style == "chat_completions" else "openai",
                 "model": self.model_for(route)}
 
+    def admission_endpoint(self, route: str) -> str | None:
+        # Observe the effective SDK client, including environment overrides.
+        value = getattr(self.client, "base_url", None)
+        return str(value) if value is not None else None
+
     def complete(self, request: ProviderRequest) -> ProviderReply:
         model = self.model_for(request.model_route)
         api_style = str(self.config.get("provider.api_style", "responses")).strip().lower()

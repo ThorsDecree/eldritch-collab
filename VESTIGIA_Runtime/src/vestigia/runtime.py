@@ -858,7 +858,8 @@ class CoreRuntime:
                         turn_id=turn_id,
                         model_route=model_route,
                         messages=tuple(working),
-                        metadata={**metadata, "house_tool_round": round_index},
+                        metadata={**metadata, "house_tool_round": round_index,
+                                  "runtime_earlier_tool_attempts": calls_used},
                     )
                 )
                 self.model_approval.check(
