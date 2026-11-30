@@ -77,7 +77,9 @@ into that directory through your existing provisioning workflow.
   candidate. RMS, periodicity, status and track-relative frame times are returned.
   `offset` is a frame index, `limit` is at most 50, and `next_offset` supports
   paging. Each page verifies the source hash again. Incomplete final frames are
-  omitted; decoded duration and total frame count make coverage visible.
+  omitted; decoded duration and total frame count make coverage visible. Tiny
+  interpolation overshoots (within 0.002 sample in the estimated period) are
+  clamped to the nearest frequency endpoint.
 
   This is a simple single-period estimator, not a vocal detector, source separator,
   or a calibrated confidence model. The default `source_context` is
@@ -171,3 +173,25 @@ Use the returned track ID, digest, start and end with `gramophone.inspect`,
 or `gramophone.note.add`. Notes remain private to the
 resident and attached to their own ranges and track version. These tools do not
 deliver actual audio to a model or provide a graphical playback interface.
+
+## Synthetic soundcheck
+
+From `VESTIGIA_MCP_Server`, install the package with
+`python -m pip install -e .` and run the soundcheck.
+
+```sh
+python benchmarks/gramophone_soundcheck.py
+```
+
+The soundcheck generates signed 16-bit PCM in memory. It reports expected and
+observed values as JSON and exits with status 1 when a check fails. It exercises
+attack and tempo estimates on a click track, signed offsets on a supplied grid,
+three stereo channel arrangements, and monophonic pitch across the supported
+range with different starting phases. It runs without FFmpeg, network access,
+or catalog entries. It measures the PCM algorithms independently of decoding
+and Runtime transport.
+
+For music listening checks, record the track ID, source digest, time range,
+and listener's marker alongside measured observations. Keep authorized private
+track checks in private notes. A click track supplies known onsets and tempo;
+a listener's chorus marker supplies a comparison point for a specific mix.
