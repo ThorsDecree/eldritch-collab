@@ -11,6 +11,7 @@ from importlib.resources import files
 from threading import Thread
 
 from .dashboard_metrics import DashboardMetrics
+from .lanternslide import LanternslideError, LanternslideService
 
 _ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -30,7 +31,11 @@ class _DashboardServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def serve_dashboard(metrics: DashboardMetrics, port: int) -> Iterator[str]:
+def serve_dashboard(
+    metrics: DashboardMetrics,
+    port: int,
+    gallery: LanternslideService | None = None,
+) -> Iterator[str]:
     token = secrets.token_urlsafe(32)
     static = files("vestigia_mcp").joinpath("dashboard_assets")
 
@@ -47,10 +52,21 @@ def serve_dashboard(metrics: DashboardMetrics, port: int) -> Iterator[str]:
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; script-src 'self'; style-src 'self'; "
-                             "img-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
+                             "img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; "
                              "base-uri 'none'; form-action 'none'")
             self.end_headers()
             self.wfile.write(body)
+
+        def authorized(self) -> bool:
+            auth = self.headers.get("Authorization", "").encode("latin-1")
+            return hmac.compare_digest(auth, f"Bearer {token}".encode("ascii"))
+
+        def gallery_unavailable(self) -> None:
+            self.send(
+                503,
+                "application/json; charset=utf-8",
+                b'{"error":"gallery_unavailable"}',
+            )
 
         def do_GET(self) -> None:
             authority = f"127.0.0.1:{self.server.server_port}"
@@ -59,11 +75,58 @@ def serve_dashboard(metrics: DashboardMetrics, port: int) -> Iterator[str]:
                 self.send(403, "text/plain", b"Forbidden")
                 return
             if self.path == "/api/metrics":
-                auth = self.headers.get("Authorization", "").encode("latin-1")
-                if not hmac.compare_digest(auth, f"Bearer {token}".encode("ascii")):
+                if not self.authorized():
                     self.send(401, "text/plain", b"Open the dashboard URL from the server console.")
                     return
                 self.send(200, "application/json", json.dumps(metrics.snapshot()).encode("utf-8"))
+                return
+            if self.path == "/api/gallery/surprise":
+                if not self.authorized():
+                    self.send(401, "text/plain", b"Open the dashboard URL from the server console.")
+                    return
+                if gallery is None:
+                    self.gallery_unavailable()
+                    return
+                try:
+                    deal = gallery.deal(1, secrets.token_urlsafe(24), unique_only=True)
+                    image_id = deal["image_ids"][0]
+                except (LanternslideError, IndexError, KeyError, TypeError):
+                    self.gallery_unavailable()
+                    return
+                body = json.dumps(
+                    {"image_id": image_id}, separators=(",", ":")
+                ).encode("utf-8")
+                self.send(200, "application/json; charset=utf-8", body)
+                return
+            image_prefix = "/api/gallery/image/"
+            if self.path.startswith(image_prefix):
+                if not self.authorized():
+                    self.send(401, "text/plain", b"Open the dashboard URL from the server console.")
+                    return
+                image_id = self.path[len(image_prefix):]
+                if gallery is None:
+                    self.gallery_unavailable()
+                    return
+                if len(image_id) != 64 or any(
+                    character not in "0123456789abcdef" for character in image_id
+                ):
+                    self.send(400, "text/plain", b"Invalid Lanternslide image ID.")
+                    return
+                try:
+                    image = gallery.image(image_id)
+                except (LanternslideError, KeyError, TypeError, ValueError):
+                    self.send(404, "text/plain", b"Lanternslide image unavailable.")
+                    return
+                mime_type = image.get("mime_type")
+                data = image.get("data")
+                if (
+                    not isinstance(mime_type, str)
+                    or mime_type not in {"image/png", "image/jpeg", "image/gif", "image/webp"}
+                    or not isinstance(data, bytes)
+                ):
+                    self.send(404, "text/plain", b"Lanternslide image unavailable.")
+                    return
+                self.send(200, mime_type, data)
                 return
             if self.path in _ASSETS:
                 name, media_type = _ASSETS[self.path]

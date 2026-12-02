@@ -44,6 +44,41 @@
       <div class="chart-caption traffic-legend"><span class="in">Incoming</span><span class="out">Outgoing</span></div>
       <p class="small">Traffic estimates cover handled MCP messages and replies. Tunnel, socket and OS traffic are outside this measurement.</p>
     </section>
+    <section class="panel pocket-gallery" aria-labelledby="gallery-title">
+      <div class="panel-top">
+        <div>
+          <h2 id="gallery-title">The Frog’s Pocket Gallery</h2>
+          <p class="small">One little surprise from the Lanternslide picture shelf.</p>
+        </div>
+      </div>
+      <div class="gallery-layout">
+        <div class="gallery-controls">
+          <button class="frog-present" id="gallery-surprise" type="button" aria-label="Ask the frog for a surprise picture">
+            <span class="frog-face" aria-hidden="true">
+              <span class="frog-eyes"><span></span><span></span></span>
+              <span class="frog-gift">🎁</span>
+            </span>
+            <span class="frog-label">Open a surprise</span>
+          </button>
+          <p class="small" id="gallery-status" role="status" aria-live="polite">The frog has a picture tucked away. Tap the present when you want one.</p>
+        </div>
+        <figure class="gallery-frame" id="gallery-frame" hidden>
+          <button class="gallery-image-button" id="gallery-open" type="button" aria-label="Open the selected picture larger">
+            <img id="gallery-image" alt="A picture chosen from the Lanternslide catalog">
+          </button>
+          <figcaption class="small" id="gallery-caption">A picture from Lanternslide.</figcaption>
+          <div class="gallery-history" aria-label="Picture history controls">
+            <button type="button" id="gallery-back" disabled>Back</button>
+            <span class="small" id="gallery-position"></span>
+            <button type="button" id="gallery-forward" disabled>Forward</button>
+          </div>
+        </figure>
+      </div>
+    </section>
+    <dialog class="gallery-dialog" id="gallery-dialog" aria-label="Selected Lanternslide picture">
+      <button type="button" id="gallery-close">Close</button>
+      <img id="gallery-large" alt="The selected Lanternslide picture, shown larger">
+    </dialog>
     <div class="columns">
       <section class="panel" aria-labelledby="folders-title">
         <h2 id="folders-title">Most retrieved folders</h2>

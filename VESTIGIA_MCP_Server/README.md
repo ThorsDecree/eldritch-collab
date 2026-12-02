@@ -410,6 +410,12 @@ Open the full dashboard URL printed to stderr at startup. The part after
 private. The dashboard binds to `127.0.0.1` and refreshes every five seconds.
 Each MCP process has its own dashboard and counters, which reset on exit.
 
+The dashboard also includes the Frog’s Pocket Gallery when a live Archive is
+configured. Selecting the frog asks Lanternslide for one unique catalog image;
+the dashboard serves only that signature-checked image through the same local,
+token-protected sidecar. Pictures load after a click, and the six-image back
+trail lives only in the current page session.
+
 - **Retrieval:** counts successful Archive and named mount text, byte and
   media read replies where available, as well as search replies and lines
   returned. Search file scans count repeated work across query pages.

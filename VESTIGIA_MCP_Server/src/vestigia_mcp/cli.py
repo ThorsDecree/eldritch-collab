@@ -52,7 +52,11 @@ def main() -> None:
         parser.error("the dashboard requires an MCP SDK with server middleware (tested with 2.3)")
     metrics = DashboardMetrics(Settings.from_env().deployment_id)
     observe = metrics.observe
-    with serve_dashboard(metrics, dashboard_port) as url:
+    with serve_dashboard(
+        metrics,
+        dashboard_port,
+        gallery=getattr(mcp, "dashboard_gallery", None),
+    ) as url:
         mcp.middleware.append(observe)
         try:
             print(f"VESTIGIA MCP dashboard: {url}", file=sys.stderr, flush=True)

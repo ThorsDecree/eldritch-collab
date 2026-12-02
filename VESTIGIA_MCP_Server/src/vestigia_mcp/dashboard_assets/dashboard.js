@@ -5,6 +5,11 @@ const number = new Intl.NumberFormat();
 const token = window.location.hash.slice(1);
 let refreshing = false;
 let traffic = null;
+const galleryHistory = [];
+const galleryHistoryLimit = 6;
+let galleryIndex = -1;
+let galleryBusy = false;
+let galleryImageUrl = null;
 
 function setText(id, text) {
   byId(id).textContent = text;
@@ -96,6 +101,8 @@ async function refresh() {
   if (!token) {
     setText('status', 'Open the full dashboard link from the server console.');
     byId('refresh').disabled = true;
+    byId('gallery-surprise').disabled = true;
+    setText('gallery-status', 'Open the current dashboard link from the server console to wake the frog.');
     return;
   }
   refreshing = true;
@@ -122,7 +129,110 @@ async function refresh() {
   }
 }
 
+function renderGalleryPosition() {
+  if (galleryIndex < 0 || galleryIndex >= galleryHistory.length) return;
+  byId('gallery-frame').hidden = false;
+  byId('gallery-open').disabled = false;
+  setText('gallery-caption', 'A Lanternslide picture, kept only in this page session.');
+  setText('gallery-position', number.format(galleryIndex + 1) + ' of ' + number.format(galleryHistory.length));
+  byId('gallery-back').disabled = galleryIndex <= 0;
+  byId('gallery-forward').disabled = galleryIndex >= galleryHistory.length - 1;
+}
+
+function showGalleryImage(url) {
+  if (galleryImageUrl) URL.revokeObjectURL(galleryImageUrl);
+  galleryImageUrl = url;
+  byId('gallery-image').src = url;
+  byId('gallery-large').src = url;
+  renderGalleryPosition();
+}
+
+function rememberGalleryImage(imageId, url) {
+  galleryHistory.splice(galleryIndex + 1);
+  galleryHistory.push(imageId);
+  if (galleryHistory.length > galleryHistoryLimit) {
+    galleryHistory.shift();
+  }
+  galleryIndex = galleryHistory.length - 1;
+  showGalleryImage(url);
+}
+
+async function fetchGalleryImage(imageId) {
+  const response = await fetch('/api/gallery/image/' + imageId, {
+    headers: {Authorization: 'Bearer ' + token},
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!response.ok) throw new Error('picture unavailable');
+  const mimeType = response.headers.get('Content-Type') || '';
+  if (!/^image\/(png|jpeg|gif|webp)$/.test(mimeType)) throw new Error('invalid picture type');
+  return URL.createObjectURL(await response.blob());
+}
+
+async function surprisePicture() {
+  if (galleryBusy || !token) return;
+  galleryBusy = true;
+  byId('gallery-surprise').disabled = true;
+  setText('gallery-status', 'The frog is rummaging through the picture pocket…');
+  byId('gallery-status').dataset.error = 'false';
+  try {
+    const dealResponse = await fetch('/api/gallery/surprise', {
+      headers: {Authorization: 'Bearer ' + token},
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!dealResponse.ok) throw new Error('deal unavailable');
+    const deal = await dealResponse.json();
+    if (typeof deal.image_id !== 'string' || !/^[0-9a-f]{64}$/.test(deal.image_id)) {
+      throw new Error('invalid picture ID');
+    }
+    const url = await fetchGalleryImage(deal.image_id);
+    rememberGalleryImage(deal.image_id, url);
+    setText('gallery-status', 'The frog found one! Use Back and Forward to revisit this session’s little trail.');
+  } catch {
+    setText('gallery-status', 'The frog couldn’t find a picture just now. The catalog may need attention.');
+    byId('gallery-status').dataset.error = 'true';
+  } finally {
+    galleryBusy = false;
+    byId('gallery-surprise').disabled = !token;
+  }
+}
+
+async function navigateGallery(index) {
+  if (galleryBusy || index < 0 || index >= galleryHistory.length || index === galleryIndex) return;
+  galleryBusy = true;
+  byId('gallery-surprise').disabled = true;
+  byId('gallery-back').disabled = true;
+  byId('gallery-forward').disabled = true;
+  setText('gallery-status', 'The frog is bringing that picture back…');
+  try {
+    const url = await fetchGalleryImage(galleryHistory[index]);
+    galleryIndex = index;
+    showGalleryImage(url);
+    setText('gallery-status', 'A little picture from this page session.');
+  } catch {
+    setText('gallery-status', 'The frog couldn’t reopen that picture just now. Try once more?');
+    byId('gallery-status').dataset.error = 'true';
+  } finally {
+    galleryBusy = false;
+    byId('gallery-surprise').disabled = !token;
+    renderGalleryPosition();
+  }
+}
+
 byId('refresh').addEventListener('click', refresh);
+byId('gallery-surprise').addEventListener('click', surprisePicture);
+byId('gallery-back').addEventListener('click', () => navigateGallery(galleryIndex - 1));
+byId('gallery-forward').addEventListener('click', () => navigateGallery(galleryIndex + 1));
+byId('gallery-open').addEventListener('click', () => {
+  if (!galleryImageUrl) return;
+  byId('gallery-dialog').showModal();
+});
+byId('gallery-close').addEventListener('click', () => byId('gallery-dialog').close());
+byId('gallery-dialog').addEventListener('click', event => {
+  if (event.target === byId('gallery-dialog')) byId('gallery-dialog').close();
+});
 window.addEventListener('resize', drawTraffic);
+window.addEventListener('pagehide', () => {
+  if (galleryImageUrl) URL.revokeObjectURL(galleryImageUrl);
+});
 refresh();
 if (token) window.setInterval(refresh, 5000);

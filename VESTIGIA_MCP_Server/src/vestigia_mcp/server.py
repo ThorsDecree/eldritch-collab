@@ -213,6 +213,8 @@ def create_server(settings: Settings | None = None) -> MCPServer:
         if settings.live_archive_root is not None
         else None
     )
+    # The optional local dashboard shares this server's existing, bounded catalog service.
+    setattr(server, "dashboard_gallery", lanternslide)
 
     def lanternslide_service() -> LanternslideService:
         if lanternslide is None:

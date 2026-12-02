@@ -540,6 +540,51 @@ class LanternslideService:
         )
         return deal.public()
 
+    def image(self, image_id: str) -> dict[str, object]:
+        """Return one cataloged image after rechecking its bounded source bytes."""
+        if not isinstance(image_id, str) or len(image_id) != 64 or any(
+            character not in "0123456789abcdef" for character in image_id
+        ):
+            raise LanternslideError("Invalid image ID")
+        state = self._complete_state()
+        entry = next(
+            (
+                item
+                for item in state.get("entries", [])
+                if item.get("image_id") == image_id
+            ),
+            None,
+        )
+        if entry is None:
+            raise LanternslideError("Unknown catalog image ID")
+        try:
+            media = self._source.read_media(str(entry["path"]), self._image_max_bytes)
+        except ArchiveError as exc:
+            raise LanternslideError("Lanternslide source image is unavailable") from exc
+        if media.sha256 != image_id:
+            raise LanternslideError("Lanternslide source changed since catalog scan")
+        try:
+            with Image.open(io.BytesIO(media.data)) as image:
+                width, height = image.size
+                if width * height > _CONTACT_SHEET_MAX_PIXELS:
+                    raise LanternslideError("Lanternslide source image exceeds the pixel ceiling")
+                image.load()
+        except LanternslideError:
+            raise
+        except (
+            OSError,
+            SyntaxError,
+            UnidentifiedImageError,
+            Image.DecompressionBombError,
+        ):
+            raise LanternslideError("Lanternslide source image is invalid") from None
+        return {
+            "image_id": image_id,
+            "mime_type": media.mime_type,
+            "size": media.size,
+            "data": media.data,
+        }
+
     def contact_sheet(self, image_ids: list[str] | tuple[str, ...]) -> dict[str, object]:
         if not image_ids or len(image_ids) > _CONTACT_SHEET_MAX_IMAGES:
             raise LanternslideError("Lanternslide contact sheet must contain 1 to 16 images")
