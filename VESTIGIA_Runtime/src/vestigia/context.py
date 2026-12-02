@@ -122,6 +122,7 @@ class ContextAssembler:
                 )
             )
         )
+        required_layer = self._required_identity_layer() if self.required_identity_files is not None else None
         retrieval_request = resolve_retrieval_request(message)
         source_results = self._retrieve_context_sources(
             retrieval_request,
@@ -137,7 +138,6 @@ class ContextAssembler:
             for result in source_results
             if result.available
         ]
-        required_layer = self._required_identity_layer() if self.required_identity_files is not None else None
         layers = [
             self._file_layer(
                 "runtime_contract",
@@ -814,7 +814,7 @@ class ContextAssembler:
             hashes.append((name, hashlib.sha256(raw).hexdigest()))
             blocks.append(f"# Required identity file: {name}\n\n{content}")
         text = "\n\n".join(blocks)
-        budget = int(self.config.get("context.identity_core_tokens"))
+        budget = int(self.config.get("context.required_identity_tokens", 24000))
         used = self.counter.count(text)
         if used > budget:
             raise RequiredIdentityRefused("required_identity_budget_exceeded", None)

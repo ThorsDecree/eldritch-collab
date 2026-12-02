@@ -154,7 +154,9 @@ conversation, configure `home.yaml`:
 ```yaml
 context:
   total_tokens: 40000
-  identity_core_tokens: 24000
+  resident_max_total_tokens: 40000
+  required_identity_tokens: 24000
+  identity_core_tokens: 800
   required_identity_files:
     - identity/breathprint.md
     - identity/identity_context.md
@@ -172,7 +174,9 @@ The Runtime reads the files in order on each conversation, adds their full UTF-8
 contents to the first developer message, and keeps that layer out of total-budget
 trimming. Missing, empty, unreadable, invalid UTF-8 or over-budget required
 files suppress the conversation with a reason in the local refusal receipt.
-The normal identity layer still uses `identity_core_tokens` separately, so
+The required layer uses `required_identity_tokens`; the normal identity layer
+uses `identity_core_tokens` separately. Effective total budget is capped by
+`resident_max_total_tokens` and any resident context controls, so
 allow space for both, other context, capability material, and model output.
 The Runtime's token counter may be an estimate and is not a guarantee that a
 provider will accept a request; verify the selected provider's context limits.

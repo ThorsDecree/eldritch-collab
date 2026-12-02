@@ -57,6 +57,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "runtime_contract_tokens": 1000,
         "identity_core_tokens": 800,
         "required_identity_files": None,
+        "required_identity_tokens": 24000,
         "relationship_tokens": 1200,
         "tension_tokens": 1200,
         "retrieval_tokens": 3800,
@@ -544,6 +545,8 @@ def load_config(home_path: str | Path, env_file: str | Path | None = None) -> Re
 
     if int(data["context"]["total_tokens"]) < 1000:
         raise ValueError("context.total_tokens must be at least 1000")
+    if int(data["context"]["required_identity_tokens"]) < 1:
+        raise ValueError("context.required_identity_tokens must be positive")
     if int(data["context"].get("external_source_tokens", 2400)) < 0:
         raise ValueError("context.external_source_tokens must not be negative")
     if int(data["context"].get("external_source_max_items", 8)) < 1:
