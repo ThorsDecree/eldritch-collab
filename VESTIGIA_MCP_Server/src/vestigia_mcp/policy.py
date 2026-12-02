@@ -476,6 +476,12 @@ DEFAULT_CAPABILITIES: tuple[Capability, ...] = (
         "Return a compact descriptive house-state digest for bells and autonomous orientation.",
     ),
     Capability(
+        "house.activity_map",
+        EffectClass.PERCEIVE,
+        Decision.ALLOW,
+        "Inspect opt-in, process-local aggregate folder retrieval counts.",
+    ),
+    Capability(
         "vestigia.status",
         EffectClass.PERCEIVE,
         Decision.ALLOW,

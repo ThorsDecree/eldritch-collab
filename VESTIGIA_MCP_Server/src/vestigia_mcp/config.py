@@ -197,6 +197,7 @@ class Settings:
     )
     mounts_file: Path | None = None
     runtimes_file: Path | None = None
+    activity_map_enabled: bool = False
     gametable_enabled: bool = False
     gametable_state_dir: Path | None = None
     gramophone_prefix: str = "Music"
@@ -303,6 +304,7 @@ class Settings:
             ),
             mounts_file=_optional_path("VESTIGIA_MCP_MOUNTS_FILE"),
             runtimes_file=_optional_path("VESTIGIA_MCP_RUNTIMES_FILE"),
+            activity_map_enabled=_bool_env("VESTIGIA_MCP_ACTIVITY_MAP_ENABLED"),
             gametable_enabled=_bool_env("VESTIGIA_MCP_GAMETABLE_ENABLED"),
             gametable_state_dir=_optional_path("VESTIGIA_MCP_GAMETABLE_STATE_DIR"),
             gramophone_prefix=normalize_relative_path(os.getenv("VESTIGIA_MCP_GRAMOPHONE_PREFIX", "Music")),
