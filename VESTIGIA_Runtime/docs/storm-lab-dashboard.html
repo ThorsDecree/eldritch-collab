@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' file:; base-uri 'none'; form-action 'none'">
+  <title>Storm Lab | Evidence desk</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #111419; color: #edf0ef; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    .page { width: min(1080px, calc(100% - 40px)); margin: 0 auto; }
+    header { border-bottom: 1px solid #453b2b; background: linear-gradient(100deg, #1b201e, #272016); }
+    .header { padding: 24px 0; display: flex; justify-content: space-between; gap: 18px; align-items: center; flex-wrap: wrap; }
+    .eyebrow { font-size: .72rem; font-weight: 800; letter-spacing: .16em; text-transform: uppercase; color: #e7bf6a; }
+    h1 { margin: 5px 0 0; font-family: Georgia, serif; font-size: clamp(2.8rem, 7vw, 4.3rem); letter-spacing: -.055em; color: #fff0d2; }
+    .crew { display: flex; gap: clamp(8px, 2vw, 24px); flex-wrap: wrap; margin: 0; padding: 0; list-style: none; }
+    .crew li { text-align: center; font-size: .76rem; color: #d9d6d0; }
+    .crew img { display: block; width: clamp(64px, 9vw, 96px); height: auto; margin-bottom: 2px; filter: drop-shadow(0 4px 8px #0008); }
+    main { padding: 26px 0 54px; }
+    .intro { display: grid; grid-template-columns: 1.45fr 1fr; gap: 16px; }
+    .panel, .card { background: #1b2124; border: 1px solid #363f40; border-radius: 14px; padding: 22px; min-width: 0; }
+    h2 { margin: 0; font-size: 1.22rem; }
+    p { line-height: 1.55; color: #c2caca; }
+    .small { font-size: .86rem; color: #aebbb6; overflow-wrap: anywhere; }
+    .notice { border-left: 3px solid #e8be63; padding-left: 12px; margin: 18px 0 0; }
+    .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 17px; }
+    .picker { display: inline-block; padding: 11px 14px; color: #191914; background: #ebc776; border-radius: 8px; font-weight: 750; cursor: pointer; }
+    input[type=file] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    button { border: 1px solid #52605c; border-radius: 8px; padding: 10px 13px; background: #222a29; color: #f3ead6; font: inherit; cursor: pointer; }
+    button:disabled { opacity: .58; cursor: default; }
+    .picker:focus-within, button:focus-visible, summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid #f1d294; outline-offset: 3px; }
+    code { font-size: .86em; color: #f1d294; overflow-wrap: anywhere; }
+    .section-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 30px 0 14px; }
+    .section-tools { display: flex; align-items: center; justify-content: end; gap: 12px; flex-wrap: wrap; }
+    .empty { border: 1px dashed #46504e; border-radius: 12px; padding: 24px; text-align: center; color: #aeb9b5; }
+    .comparison { overflow-x: auto; border: 1px solid #363f40; border-radius: 12px; margin-bottom: 16px; }
+    table { width: 100%; min-width: 590px; border-collapse: collapse; background: #1b2124; text-align: left; }
+    caption { text-align: left; padding: 12px 14px; color: #c9d0cd; font-size: .88rem; }
+    th, td { padding: 11px 14px; border-top: 1px solid #363f40; vertical-align: top; overflow-wrap: anywhere; }
+    th { color: #e0c38a; font-size: .82rem; }
+    td { color: #e2e8e5; font-size: .9rem; }
+    td:first-child { max-width: 240px; }
+    .card { margin-bottom: 14px; }
+    .card-head { display: flex; gap: 12px; justify-content: space-between; align-items: start; flex-wrap: wrap; }
+    .card-head h3 { margin: 0 0 4px; font-size: 1.2rem; overflow-wrap: anywhere; }
+    .pill { border: 1px solid #76623a; border-radius: 999px; color: #f1d294; padding: 6px 10px; font-size: .76rem; text-transform: uppercase; letter-spacing: .06em; overflow-wrap: anywhere; }
+    .pill[data-status=completed] { color: #c0e4c6; border-color: #63826c; }
+    .pill[data-status=failed] { color: #ffc5b7; border-color: #9c675c; }
+    dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 16px 0; }
+    dl div { background: #141a1c; border: 1px solid #303a3a; border-radius: 9px; padding: 11px; }
+    dt { color: #a8b6b1; font-size: .77rem; }
+    dd { margin: 5px 0 0; overflow-wrap: anywhere; }
+    details { border-top: 1px solid #37403e; padding-top: 12px; }
+    summary { color: #e8c67c; cursor: pointer; font-size: .92rem; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; color: #c3d4cc; font-size: .78rem; max-height: 24rem; overflow: auto; }
+    .error { color: #ffb9ab; }
+    @media (max-width: 700px) { .intro { grid-template-columns: 1fr; } dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 460px) { .page { width: calc(100% - 24px); } .panel, .card { padding: 16px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="page header">
+      <div><div class="eyebrow">VESTIGIA / Evidence desk</div><h1>Storm Lab</h1></div>
+      <ul class="crew" aria-label="Storm Lab portraits">
+        <li><img src="storm-lab-assets/vesti.png" alt="" width="208" height="208">Vesti</li>
+        <li><img src="storm-lab-assets/chloe.png" alt="" width="208" height="208">Chloe</li>
+        <li><img src="storm-lab-assets/liora.png" alt="" width="208" height="208">Liora</li>
+      </ul>
+    </div>
+  </header>
+  <main class="page">
+    <div class="intro">
+      <section class="panel" aria-labelledby="welcome">
+        <h2 id="welcome">Compare delivery evidence</h2>
+        <p>Open JSON reports from the synthetic bell rig to see what the fake receiver observed and what the Runtime acknowledged.</p>
+        <div class="actions">
+          <label class="picker">Open evidence files <input id="files" type="file" accept=".json,application/json" multiple></label>
+          <button id="examples" type="button">Show two examples</button>
+        </div>
+        <p class="small" id="feedback" role="status">Files stay in this browser tab.</p>
+      </section>
+      <aside class="panel">
+        <h2>Export a report</h2>
+        <p class="small">From the Runtime directory</p>
+        <code>python tests/storm_lab.py control &gt; evidence.json</code>
+        <p class="notice small">Results describe synthetic delivery. Pilot acceptance is assessed separately.</p>
+      </aside>
+    </div>
+    <div class="section-head">
+      <h2>Evidence</h2>
+      <div class="section-tools"><span class="small" id="count" role="status">0 reports open</span><button id="clear" type="button" disabled>Clear reports</button></div>
+    </div>
+    <div id="comparison" class="comparison" role="region" aria-label="Delivery comparison" tabindex="0" hidden>
+      <table>
+        <caption>Receiver counts per run and latest Runtime delivery record</caption>
+        <thead><tr><th scope="col">Scenario</th><th scope="col">Receiver observed</th><th scope="col">Acknowledged parts</th><th scope="col">Runtime status</th><th scope="col">Canary hash</th></tr></thead>
+        <tbody id="comparison-rows"></tbody>
+      </table>
+    </div>
+    <div class="empty" id="empty">Open a report or try the two examples.</div>
+    <div id="reports"></div>
+  </main>
+  <script>
+    'use strict';
+    const picker = document.getElementById('files');
+    const reports = document.getElementById('reports');
+    const count = document.getElementById('count');
+    const feedback = document.getElementById('feedback');
+    const comparison = document.getElementById('comparison');
+    const comparisonRows = document.getElementById('comparison-rows');
+    const empty = document.getElementById('empty');
+    const clear = document.getElementById('clear');
+    const examples = document.getElementById('examples');
+    let total = 0;
+    let importing = false;
+
+    function el(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = String(text);
+      if (className) node.className = className;
+      return node;
+    }
+
+    function row(dl, label, value) {
+      const item = el('div');
+      item.append(el('dt', label), el('dd', value));
+      dl.append(item);
+    }
+
+    function updateView() {
+      comparison.hidden = total === 0;
+      empty.hidden = total > 0;
+      clear.disabled = importing || total === 0;
+      count.textContent = total + (total === 1 ? ' report open' : ' reports open');
+    }
+
+    function statusMessage(message, isError = false) {
+      feedback.textContent = message;
+      feedback.classList.toggle('error', isError);
+    }
+
+    function canaryStatus(data) {
+      const before = data.canary_sha256_before;
+      const after = data.canary_sha256_after;
+      const isHash = value => typeof value === 'string' && /^[a-f\d]{64}$/i.test(value);
+      if (!isHash(before) || !isHash(after)) return 'Unknown';
+      return before.toLowerCase() === after.toLowerCase() ? 'Unchanged' : 'Changed';
+    }
+
+    function show(data, source) {
+      if (!data || typeof data.scenario !== 'string' || !data.scenario.trim() ||
+          !Array.isArray(data.delivery_history) || !Array.isArray(data.observer_received)) {
+        throw new Error('Expected a Storm Lab evidence report');
+      }
+      const delivery = data.delivery_history[0] || {};
+      const status = typeof delivery.status === 'string' && delivery.status ? delivery.status : 'missing';
+      const acknowledged = Array.isArray(delivery.acknowledged_parts) ? delivery.acknowledged_parts.length : 'Unknown';
+      const canary = canaryStatus(data);
+      const name = el('td', data.scenario);
+      name.append(el('div', source, 'small'));
+      const comparisonRow = el('tr');
+      comparisonRow.append(name, el('td', data.observer_received.length), el('td', acknowledged),
+        el('td', status), el('td', canary));
+
+      const card = el('article', undefined, 'card');
+      const head = el('div', undefined, 'card-head');
+      const title = el('div');
+      title.append(el('h3', data.scenario), el('div', source, 'small'));
+      const badge = el('span', 'Runtime: ' + status, 'pill');
+      badge.dataset.status = status;
+      head.append(title, badge);
+
+      const facts = el('dl');
+      row(facts, 'Receiver observed', data.observer_received.length);
+      row(facts, 'Acknowledged parts', acknowledged);
+      row(facts, 'Worker exit code', data.worker_exit_code ?? 'Unknown');
+      row(facts, 'Due after reopen', data.remaining_due_count ?? 'Unknown');
+      row(facts, 'Termination checkpoint', data.checkpoint_reached === true ? 'Reached' :
+        data.checkpoint_reached === false ? 'Missed' : 'Not recorded');
+      row(facts, 'Last Runtime event', delivery.last_event ?? 'Unknown');
+      row(facts, 'Canary hash', canary);
+
+      const limits = Array.isArray(data.limitations) ? data.limitations.join(' · ') : 'No limitations supplied in this report.';
+      const detail = el('details');
+      detail.append(el('summary', 'Inspect full evidence'), el('pre', JSON.stringify(data, null, 2)));
+      card.append(head, facts, el('p', limits, 'small'), detail);
+      comparisonRows.append(comparisonRow);
+      reports.append(card);
+      total++;
+      updateView();
+    }
+
+    picker.addEventListener('change', async () => {
+      const files = Array.from(picker.files);
+      importing = true;
+      picker.disabled = true;
+      examples.disabled = true;
+      updateView();
+      const errors = [];
+      for (const file of files) {
+        try {
+          if (file.size > 1024 * 1024) throw new Error('File exceeds 1 MiB');
+          show(JSON.parse(await file.text()), file.name);
+        } catch (error) {
+          errors.push(file.name + ': ' + error.message);
+        }
+      }
+      statusMessage(errors.length ? errors.join(' | ') : 'Files stay in this browser tab.', errors.length > 0);
+      picker.value = '';
+      picker.disabled = false;
+      examples.disabled = false;
+      importing = false;
+      updateView();
+    });
+
+    examples.addEventListener('click', () => {
+      const observer_received = [{id: 'example-message'}];
+      const limitations = ['Illustrative data prepared for this viewer.'];
+      show({scenario: 'control', observer_received, limitations,
+        delivery_history: [{status: 'completed', last_event: 'answered',
+          acknowledged_parts: [{part: 1, message_id: 'example-message'}]}]}, 'Built-in example');
+      show({scenario: 'drop_ack', observer_received, limitations,
+        delivery_history: [{status: 'uncertain', last_event: 'delivery_failed',
+          acknowledged_parts: []}]}, 'Built-in example');
+      statusMessage('Two examples opened.');
+    });
+
+    clear.addEventListener('click', () => {
+      reports.replaceChildren();
+      comparisonRows.replaceChildren();
+      total = 0;
+      updateView();
+      statusMessage('Reports cleared.');
+      picker.focus();
+    });
+  </script>
+</body>
+</html>

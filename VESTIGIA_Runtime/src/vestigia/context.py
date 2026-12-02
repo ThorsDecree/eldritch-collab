@@ -13,6 +13,7 @@ from .bell_retrieval import RetrievalRequest, resolve_retrieval_request
 from .composition import build_context_sources
 from .config import ResolvedConfig
 from .context_controls import load_context_controls_verbose
+from .context_file_scope import ContextFileScope
 from .connection_controls import load_disabled_context_sources
 from .context_sources import (
     ContextSource,
@@ -47,6 +48,7 @@ class ContextAssembler:
         self.config = config
         self.db = db
         self.home = config.home_path
+        self.file_scope = ContextFileScope(self.home, config.get("context.local_file_allowlist"))
         self.resident_id = str(config.get("resident.id"))
         self.room_id = str(config.get("room.id"))
         self.counter = TokenCounter(str(config.get("models.default")))
@@ -82,6 +84,20 @@ class ContextAssembler:
         persist_receipt: bool = True,
     ) -> ContextAssembly:
         actual_turn_id = turn_id or new_id("turn")
+        with self.file_scope.session(actual_turn_id) as scope:
+            assembly = self._assemble(message, state=state, model_route=model_route,
+                                      turn_id=actual_turn_id, persist_receipt=persist_receipt)
+        if scope is not None:
+            assembly.receipt["local_file_read_scope"] = {"receipt_path": str(scope[0]), **scope[1]}
+            if assembly.receipt_path is not None:
+                atomic_write_json(assembly.receipt_path, assembly.receipt)
+        return assembly
+
+    def _assemble(
+        self, message: NormalizedMessage, *, state: str, model_route: str,
+        turn_id: str, persist_receipt: bool,
+    ) -> ContextAssembly:
+        actual_turn_id = turn_id
         report = load_context_controls_verbose(self.config, self.db, self.resident_id)
         controls = report["effective"]
         include_full_identity_files = state == RuntimeState.ORIENTATION.value
@@ -1002,7 +1018,7 @@ class ContextAssembler:
         hashes: list[tuple[str, str]] = []
 
         def read(path: Path) -> None:
-            raw = path.read_bytes()
+            raw = self.file_scope.read_bytes(path) if self.file_scope.enabled else path.read_bytes()
             # Match Path.read_text's universal-newline behavior while hashing
             # the exact bytes read, without a second race-prone disk read.
             with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8") as stream:
@@ -1010,6 +1026,11 @@ class ContextAssembler:
             relative = str(path.relative_to(self.home))
             items.append((relative, text))
             hashes.append((relative, hashlib.sha256(raw).hexdigest()))
+
+        if self.file_scope.enabled:
+            for path in self.file_scope.candidates(list(paths)):
+                read(path)
+            return items, tuple(hashes)
 
         for path in paths:
             if path.is_dir():

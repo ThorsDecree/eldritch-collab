@@ -48,8 +48,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "auto_route_thinking": False,
     },
     "model_approval": {"enabled": False, "routes": {}},
-    "first_statement": {"enabled": False, "switch_phrase": None},
+    "first_statement": {"enabled": False, "switch_phrase": None,
+                        "pre_inference_record": None},
     "context": {
+        "local_file_allowlist": None,
         "show_file_receipt": False,
         "total_tokens": 20000,
         "runtime_contract_tokens": 1000,

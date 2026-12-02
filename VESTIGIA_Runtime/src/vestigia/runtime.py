@@ -7,6 +7,7 @@ from typing import Any
 
 from .config import ResolvedConfig, load_config
 from .context import ContextAssembler
+from .context_file_scope import ContextFileScopeRefused
 from .curation import Curator
 from .db import ContinuityDB
 from .bell_observatory import BellObservatory
@@ -120,14 +121,24 @@ class CoreRuntime:
         self.counter = TokenCounter(str(config.get("models.default")))
         self.model_approval = ModelApprovalGate(config.get("model_approval", {}), self.house.legible)
         opening = config.get("first_statement", {})
-        if not isinstance(opening, dict) or set(opening) - {"enabled", "switch_phrase"}:
-            raise ValueError("first_statement must contain only enabled and switch_phrase")
+        if not isinstance(opening, dict) or set(opening) - {"enabled", "switch_phrase", "pre_inference_record"}:
+            raise ValueError("first_statement contains unsupported configuration")
         self.first_statement_enabled = opening.get("enabled", False)
         self.first_statement_switch_phrase = opening.get("switch_phrase")
+        self.pre_inference_record = opening.get("pre_inference_record")
         if not isinstance(self.first_statement_enabled, bool):
             raise ValueError("first_statement.enabled must be a boolean")
         if self.first_statement_enabled and not self.model_approval.pre_dispatch:
             raise ValueError("first_statement requires pre-dispatch admission")
+        if self.pre_inference_record is not None:
+            if not self.first_statement_enabled:
+                raise ValueError("pre_inference_record requires first_statement.enabled")
+            if (not isinstance(self.pre_inference_record, str)
+                    or not self.pre_inference_record.strip()
+                    or self.pre_inference_record != self.pre_inference_record.strip()
+                    or "\n" in self.pre_inference_record or "\r" in self.pre_inference_record
+                    or len(self.pre_inference_record) > 1000):
+                raise ValueError("pre_inference_record must be a single nonempty line or null")
         if self.first_statement_switch_phrase is not None and (
             not isinstance(self.first_statement_switch_phrase, str)
             or not self.first_statement_switch_phrase.strip()
@@ -216,12 +227,25 @@ class CoreRuntime:
     def _chat_unlocked(self, message: NormalizedMessage, *, model_route: str = "default") -> RuntimeResult:
         from .composition import run_chat_middleware
 
+        turn_id = new_id("turn")
+        if self.pre_inference_record is not None:
+            from .pre_inference_record import write_pre_inference_record
+
+            route = model_route.strip().lower() or "default"
+            write_pre_inference_record(self.home, turn_id=turn_id, route=route,
+                                       statement=self.pre_inference_record,
+                                       approved=self.model_approval.routes.get(route))
+
+        def core(current_message: NormalizedMessage, *, model_route: str) -> RuntimeResult:
+            return self._chat_core_unlocked(current_message, model_route=model_route,
+                                            turn_id=turn_id)
+
         return run_chat_middleware(
-            self, message, model_route, self._chat_core_unlocked
+            self, message, model_route, core
         )
 
-    def _chat_core_unlocked(self, message: NormalizedMessage, *, model_route: str = "default") -> RuntimeResult:
-        turn_id = new_id("turn")
+    def _chat_core_unlocked(self, message: NormalizedMessage, *, model_route: str = "default", turn_id: str | None = None) -> RuntimeResult:
+        turn_id = turn_id or new_id("turn")
         self.db.add_turn(
             resident_id=self.resident_id,
             room_id=self.room_id,
@@ -257,12 +281,37 @@ class CoreRuntime:
             return self._pause_for_model_approval(
                 exc, None, message, state=state, bell_run_id=None, turn_id=turn_id
             )
-        assembly = self.assembler.assemble(
-            message,
-            state=state,
-            model_route=model_route,
-            turn_id=turn_id,
-        )
+        try:
+            assembly = self.assembler.assemble(
+                message, state=state, model_route=model_route, turn_id=turn_id,
+            )
+        except ContextFileScopeRefused as exc:
+            evidence = {"reason": exc.reason, "read_trace": str(exc.receipt_path) if exc.receipt_path else None,
+                        "read_scope": exc.receipt_data}
+            receipt_id = self.house.legible.record_receipt(
+                action="context.file_scope", status="refused", turn_id=turn_id,
+                source_envelope="RUNTIME_CONTEXT_FILE_SCOPE", result=evidence,
+            )
+            notice = f"⚠️ Local context file read refused. Inspect receipt {receipt_id} for turn {turn_id}."
+            if message.interface in {"cli", "web", "discord"} and not message.metadata.get("contextual_listening"):
+                self.db.add_turn(resident_id=self.resident_id, room_id=self.room_id,
+                                 speaker_role="system", speaker_id="runtime", content=notice,
+                                 interface=message.interface, parent_turn_id=turn_id,
+                                 metadata={"context_scope_receipt_id": receipt_id})
+            atomic_write_json(self.home / "traces" / f"{turn_id}.result.json", {
+                "schema_version": "vestigia.turn-result.v0.1", "turn_id": turn_id,
+                "created_at": utc_now_iso(), "status": "context_scope_refused",
+                "assistant_turn_id": None, "context_scope_receipt_id": receipt_id,
+                "context_scope": evidence,
+            })
+            return RuntimeResult(turn_id=turn_id, text=notice, state=state, receipt_path=None,
+                                 suppressed=True, context_scope_receipt_id=receipt_id)
+        if "local_file_read_scope" in assembly.receipt:
+            self.house.legible.record_receipt(
+                action="context.file_scope", status="succeeded", turn_id=turn_id,
+                source_envelope="RUNTIME_CONTEXT_FILE_SCOPE",
+                result=assembly.receipt["local_file_read_scope"],
+            )
         bell_observatory_run_id: str | None = None
         if message.interface == "bell":
             bell_id = str(message.metadata.get("bell_id") or "").strip()
@@ -835,7 +884,8 @@ class CoreRuntime:
                         turn_id=turn_id,
                         model_route=model_route,
                         messages=tuple(working),
-                        metadata={**metadata, "house_tool_round": round_index},
+                        metadata={**metadata, "house_tool_round": round_index,
+                                  "runtime_earlier_tool_attempts": calls_used},
                     )
                 )
                 self.model_approval.check(
