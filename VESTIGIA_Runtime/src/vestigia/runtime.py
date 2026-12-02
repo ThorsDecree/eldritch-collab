@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import ResolvedConfig, load_config
-from .context import ContextAssembler
+from .context import ContextAssembler, RequiredIdentityRefused
 from .context_file_scope import ContextFileScopeRefused
 from .curation import Curator
 from .db import ContinuityDB
@@ -293,6 +293,8 @@ class CoreRuntime:
                 source_envelope="RUNTIME_CONTEXT_FILE_SCOPE", result=evidence,
             )
             notice = f"⚠️ Local context file read refused. Inspect receipt {receipt_id} for turn {turn_id}."
+            if isinstance(exc, RequiredIdentityRefused):
+                notice = f"Required identity context unavailable ({exc.reason}). Inspect receipt {receipt_id} for turn {turn_id}."
             if message.interface in {"cli", "web", "discord"} and not message.metadata.get("contextual_listening"):
                 self.db.add_turn(resident_id=self.resident_id, room_id=self.room_id,
                                  speaker_role="system", speaker_id="runtime", content=notice,
