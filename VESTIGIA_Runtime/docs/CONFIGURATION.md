@@ -146,6 +146,46 @@ Copy-Item .env.example .env
 
 Then edit `.env` locally. Never commit the populated file.
 
+## Required identity prefix
+
+To include an explicitly chosen set of complete Home files in every assembled
+conversation, configure `home.yaml`:
+
+```yaml
+context:
+  total_tokens: 40000
+  identity_core_tokens: 24000
+  required_identity_files:
+    - identity/breathprint.md
+    - identity/identity_context.md
+    - identity/carry-on.md
+```
+
+These are example paths and budgets; select the resident's actual files and
+measure their size for the chosen model. Each entry must be a unique, exact,
+normalized Home-relative file path. The list must be nonempty. Omit it or set
+it to `null` to keep the usual identity behavior. If `local_file_allowlist` is
+enabled, it must also permit every required file, as well as the other files the
+assembler reads.
+
+The Runtime reads the files in order on each conversation, adds their full UTF-8
+contents to the first developer message, and keeps that layer out of total-budget
+trimming. Missing, empty, unreadable, invalid UTF-8 or over-budget required
+files suppress the conversation with a reason in the local refusal receipt.
+The normal identity layer still uses `identity_core_tokens` separately, so
+allow space for both, other context, capability material, and model output.
+The Runtime's token counter may be an estimate and is not a guarantee that a
+provider will accept a request; verify the selected provider's context limits.
+Edits are picked up on the next turn. Changes to the file list require a restart.
+
+The stable first message can improve prefix cache reuse on compatible providers,
+but caching, retention and prices are provider/model dependent; inspect actual
+usage. A configured first-statement call happens before context assembly and
+does not include these files. Other auxiliary calls and startup reads are outside
+this conversation-prefix guarantee. Receipts document host-side assembly, not
+provider-side delivery or comprehension. Do not treat this feature as a complete
+pilot acceptance or an OS security boundary.
+
 ## Model approval for text turns
 
 Model approval is off by default. To opt in, edit the Home's `home.yaml` as the

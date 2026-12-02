@@ -212,7 +212,7 @@ class SequenceProvider:
 def _experiment_context(config, db):
     assembly = _assemble(config, db)
     messages = (
-        assembly.messages[0],
+        *assembly.messages[:-1],
         {"role": "developer", "content": "frozen capability plaque"},
         assembly.messages[-1],
     )
@@ -245,6 +245,19 @@ def test_unapproved_experiment_reply_is_discarded_before_the_other_arm(tmp_path)
     receipt = runtime.house.legible.inspect_receipt(error.value.receipt_id)
     assert receipt["result"]["invocation"] == "memory_experiment"
     assert "withheld experiment text" not in json.dumps(receipt)
+
+
+def test_experiment_keeps_required_prefix_and_changes_memory_context(tmp_path):
+    home, config, db = _home(tmp_path)
+    config.data["context"]["required_identity_files"] = ["identity/breathprint.md"]
+    target_id = _add_memory(db, "Aurora recalls a copper lamp beside the window.")
+    provider = SequenceProvider(["baseline", "variant"])
+    service = MemoryExperimentService(ContextAssembler(config, db), db, provider, home)
+    assembly, context = _experiment_context(config, db)
+    service.dispatch({"mode": "run", "memory_id": target_id, "intervention": "exclude"}, context)
+    assert provider.requests[0].messages[0] == provider.requests[1].messages[0] == assembly.messages[0]
+    assert provider.requests[0].messages[1] != provider.requests[1].messages[1]
+    assert provider.requests[0].messages[2:] == provider.requests[1].messages[2:]
 
 
 def test_run_makes_alternating_paired_provider_calls_without_tool_dispatch(tmp_path):

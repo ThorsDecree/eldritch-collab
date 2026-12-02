@@ -68,7 +68,9 @@ class MemoryExperimentService:
         )
         if len(frozen_messages) != len(base_messages):
             raise ValueError("frozen provider prompt contains an invalid message")
-        if frozen_messages[0] != assembly.messages[0] or frozen_messages[-1] != assembly.messages[-1]:
+        context_count = len(assembly.messages) - 1
+        if (frozen_messages[:context_count] != assembly.messages[:context_count]
+                or frozen_messages[-1] != assembly.messages[-1]):
             raise ValueError("frozen provider prompt does not match the captured context assembly")
 
         target_id = str(payload.get("memory_id") or "").strip()
@@ -93,7 +95,7 @@ class MemoryExperimentService:
             replacement_memory_id=replacement_id,
         )
         variant_messages = list(frozen_messages)
-        variant_messages[0] = variant_assembly.messages[0]
+        variant_messages[context_count - 1] = variant_assembly.messages[context_count - 1]
         experiment_id = new_id("experiment")
         model_route = str(context.get("model_route") or assembly.model_route)
         intervention_detail = {

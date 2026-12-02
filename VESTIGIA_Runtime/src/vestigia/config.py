@@ -56,6 +56,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "total_tokens": 20000,
         "runtime_contract_tokens": 1000,
         "identity_core_tokens": 800,
+        "required_identity_files": None,
         "relationship_tokens": 1200,
         "tension_tokens": 1200,
         "retrieval_tokens": 3800,

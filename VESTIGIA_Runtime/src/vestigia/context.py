@@ -13,7 +13,7 @@ from .bell_retrieval import RetrievalRequest, resolve_retrieval_request
 from .composition import build_context_sources
 from .config import ResolvedConfig
 from .context_controls import load_context_controls_verbose
-from .context_file_scope import ContextFileScope
+from .context_file_scope import ContextFileScope, ContextFileScopeRefused
 from .connection_controls import load_disabled_context_sources
 from .context_sources import (
     ContextSource,
@@ -36,6 +36,10 @@ from .utils import (
 )
 
 
+class RequiredIdentityRefused(ContextFileScopeRefused):
+    """Required identity material could not be included completely."""
+
+
 class ContextAssembler:
     def __init__(
         self,
@@ -49,6 +53,14 @@ class ContextAssembler:
         self.db = db
         self.home = config.home_path
         self.file_scope = ContextFileScope(self.home, config.get("context.local_file_allowlist"))
+        required = config.get("context.required_identity_files")
+        if required is not None:
+            if (not isinstance(required, list) or not required
+                    or any(not isinstance(value, str) for value in required)
+                    or len(set(required)) != len(required)):
+                raise ValueError("context.required_identity_files must be a nonempty list of unique paths or null")
+            ContextFileScope(self.home, required)  # Reuse the Home-relative path validation.
+        self.required_identity_files = required
         self.resident_id = str(config.get("resident.id"))
         self.room_id = str(config.get("room.id"))
         self.counter = TokenCounter(str(config.get("models.default")))
@@ -125,6 +137,7 @@ class ContextAssembler:
             for result in source_results
             if result.available
         ]
+        required_layer = self._required_identity_layer() if self.required_identity_files is not None else None
         layers = [
             self._file_layer(
                 "runtime_contract",
@@ -170,6 +183,8 @@ class ContextAssembler:
                 limit=int(controls["verbatim_turns"]),
             ),
         ]
+        if required_layer is not None:
+            layers.insert(0, required_layer)
         current = self.counter.trim(
             message.content,
             int(self.config.get("context.current_message_tokens", 2000)),
@@ -194,7 +209,7 @@ class ContextAssembler:
         total = sum(layer.used_tokens for layer in layers) + self.counter.count(current)
 
         developer_text = self._developer_text(layers, state)
-        messages = (
+        messages = (({"role": "developer", "content": required_layer.text},) if required_layer else ()) + (
             {"role": "developer", "content": developer_text},
             {"role": "user", "content": current},
         )
@@ -472,7 +487,7 @@ class ContextAssembler:
         layers = list(assembly.layers)
         layers[memory_layer_index] = variant_layer
         developer_text = self._developer_text(layers, assembly.state)
-        messages = (
+        messages = tuple(assembly.messages[:-2]) + (
             {"role": "developer", "content": developer_text},
             {"role": "user", "content": assembly.current_message},
         )
@@ -778,6 +793,35 @@ class ContextAssembler:
                 for item in result.items
             ],
         }
+
+    def _required_identity_layer(self) -> ContextLayer:
+        blocks = []
+        hashes = []
+        for name in self.required_identity_files:
+            path = self.home / name
+            try:
+                # Reject traversal through symlinks outside the configured Home.
+                if not path.resolve(strict=True).is_relative_to(self.home.resolve()) or not path.is_file():
+                    raise OSError("invalid required file")
+                raw = self.file_scope.read_bytes(path) if self.file_scope.enabled else path.read_bytes()
+                content = raw.decode("utf-8")
+                if not content.strip():
+                    raise ValueError("empty required file")
+            except ContextFileScopeRefused:
+                raise
+            except (OSError, UnicodeError, ValueError):
+                raise RequiredIdentityRefused("required_identity_unavailable", None) from None
+            hashes.append((name, hashlib.sha256(raw).hexdigest()))
+            blocks.append(f"# Required identity file: {name}\n\n{content}")
+        text = "\n\n".join(blocks)
+        budget = int(self.config.get("context.identity_core_tokens"))
+        used = self.counter.count(text)
+        if used > budget:
+            raise RequiredIdentityRefused("required_identity_budget_exceeded", None)
+        return ContextLayer(name="required_identity", budget_tokens=budget, used_tokens=used,
+                            text=text, item_ids=tuple(self.required_identity_files),
+                            content_hash=sha256_text(text), source_file_ids=tuple(self.required_identity_files),
+                            source_file_hashes=tuple(hashes))
 
     def _identity_layer(
         self,
@@ -1127,6 +1171,8 @@ class ContextAssembler:
                 )
                 total -= layer.used_tokens - new_layer.used_tokens
                 result[index] = new_layer
+        if total > maximum and self.required_identity_files is not None:
+            raise RequiredIdentityRefused("required_identity_total_budget_exceeded", None)
         if total > maximum:
             raise RuntimeError(
                 "Protected runtime/core/current layers exceed context.total_tokens; "
@@ -1151,6 +1197,6 @@ class ContextAssembler:
         )
         blocks = [header]
         for layer in layers:
-            if layer.text:
+            if layer.text and layer.name != "required_identity":
                 blocks.append(f"# Layer: {layer.name}\n\n{layer.text}")
         return "\n\n".join(blocks)
