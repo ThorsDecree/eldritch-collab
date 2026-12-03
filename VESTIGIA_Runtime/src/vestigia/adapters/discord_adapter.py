@@ -565,8 +565,10 @@ def run_discord(
         before_turn = True
         outcome = "Firing was interrupted before an outcome was recorded."
         try:
-            record = BellRunRecord(runtime.home, bell_id=bell.id,
-                                   firing_event_id=firing.event_id, intended=bell.prompt)
+            record = await asyncio.to_thread(
+                BellRunRecord, runtime.home, bell_id=bell.id,
+                firing_event_id=firing.event_id, intended=bell.prompt,
+            )
         except Exception as exc:
             print(f"VESTIGIA bell record could not start: error_type={type(exc).__name__}")
         try:
@@ -660,8 +662,10 @@ def run_discord(
         finally:
             if record is not None:
                 try:
-                    record.finish(outcome=outcome, turn_id=turn_id,
-                                  pre_inference_failure=before_turn)
+                    await asyncio.to_thread(
+                        record.finish, outcome=outcome, turn_id=turn_id,
+                        pre_inference_failure=before_turn,
+                    )
                 except Exception as exc:
                     print(f"VESTIGIA bell record could not finish: error_type={type(exc).__name__}")
 
