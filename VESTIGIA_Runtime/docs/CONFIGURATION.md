@@ -6,9 +6,9 @@ The short version:
 
 ```text
 built-in defaults
- home.yaml
- explicit --env-file OR cwd/.env then cwd/.env.local
- process environment
+→ home.yaml
+→ explicit --env-file OR cwd/.env then cwd/.env.local
+→ process environment
 ```
 
 Later layers win over earlier ones.

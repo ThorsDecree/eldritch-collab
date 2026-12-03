@@ -304,8 +304,8 @@ EXAMPLES: dict[str, tuple[dict[str, Any], ...]] = {
         },
     ),
     "discord.react": (
-        {"action": "discord.react", "mode": "add", "message_id": "1234567890", "emoji": "??", "after": "finish"},
-        {"action": "discord.react", "mode": "remove", "message_id": "1234567890", "emoji": "??", "after": "finish"},
+        {"action": "discord.react", "mode": "add", "message_id": "1234567890", "emoji": "💋", "after": "finish"},
+        {"action": "discord.react", "mode": "remove", "message_id": "1234567890", "emoji": "💋", "after": "finish"},
     ),
     "bookmark.add": ({"action": "bookmark.add", "reference": "doc_...", "label": "Return here", "after": "continue"},),
     "bookmark.open": ({"action": "bookmark.open", "bookmark_id": "bookmark_...", "after": "continue"},),

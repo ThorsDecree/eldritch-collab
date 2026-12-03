@@ -16,7 +16,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "resident": {
         "id": "resident",
         "name": "Resident",
-        "glyph": "??",
+        "glyph": "🏮",
     },
     "room": {
         "id": "hearth",
