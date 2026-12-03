@@ -150,7 +150,10 @@ class CoreRuntime:
             raise ValueError("first_statement.switch_phrase must be a single nonempty line or null")
         if provider is None:
             provider = build_provider(config, fake=fake)
-        self.provider = ReceiptProvider(provider, self.home, self.model_approval)
+        self.provider = ReceiptProvider(
+            provider, self.home, self.model_approval,
+            capture_requests=bool(config.get("traces.capture_provider_requests", False)),
+        )
         self.house.memory_experiments = MemoryExperimentService(
             self.assembler,
             self.db,
@@ -292,7 +295,7 @@ class CoreRuntime:
                 action="context.file_scope", status="refused", turn_id=turn_id,
                 source_envelope="RUNTIME_CONTEXT_FILE_SCOPE", result=evidence,
             )
-            notice = f"⚠️ Local context file read refused. Inspect receipt {receipt_id} for turn {turn_id}."
+            notice = f"?? Local context file read refused. Inspect receipt {receipt_id} for turn {turn_id}."
             if isinstance(exc, RequiredIdentityRefused):
                 notice = f"Required identity context unavailable ({exc.reason}). Inspect receipt {receipt_id} for turn {turn_id}."
             if message.interface in {"cli", "web", "discord"} and not message.metadata.get("contextual_listening"):
@@ -338,7 +341,7 @@ class CoreRuntime:
         queued_reflections = self.curator.queued_reflections()
         if queued_reflections:
             reflection_text = "\n\n".join(
-                f"[resident reflection {item['id']} · offered, not compulsory]\n{item['content']}"
+                f"[resident reflection {item['id']} � offered, not compulsory]\n{item['content']}"
                 for item in queued_reflections
             )
             messages.insert(
@@ -627,7 +630,7 @@ class CoreRuntime:
             )
             raise ModelApprovalRequired(
                 turn_id=turn_id, receipt_id=receipt_id, earlier_tool_attempts=0,
-                notice=f"⚠️ First statement unavailable. The Runtime stopped before assembling context. Inspect turn {turn_id}.",
+                notice=f"?? First statement unavailable. The Runtime stopped before assembling context. Inspect turn {turn_id}.",
             ) from None
         self.house.legible.record_receipt(
             action="model.first_statement", status="succeeded", turn_id=turn_id,
@@ -639,7 +642,10 @@ class CoreRuntime:
                     "prior_exposure": "unknown",
                     "context_assembled": False, "detected_switch": switched},
         )
-        return statement
+        # The opening is auxiliary, not resident speech. Preserve only the
+        # explicitly configured switch notice in the outward response; the full
+        # opening is retained in its first-statement receipt.
+        return phrase
 
     def _pause_for_model_approval(
         self,
@@ -718,23 +724,23 @@ class CoreRuntime:
                 parts = item.split(":", 3)
                 action = parts[2] if len(parts) > 2 else "tool action"
                 receipt_id = parts[3] if len(parts) > 3 else ""
-                handle = f" · receipt `{receipt_id}`" if receipt_id else ""
-                lines.append(f"-# ⚙ `{action}` · succeeded{handle}")
+                handle = f" � receipt `{receipt_id}`" if receipt_id else ""
+                lines.append(f"-# ? `{action}` � succeeded{handle}")
             elif item.startswith("tool_action:rejected:"):
                 parts = item.split(":", 3)
                 action = parts[2] if len(parts) > 2 else "tool action"
                 reason = parts[3] if len(parts) > 3 else "rejected"
-                lines.append(f"-# ⚠ `{action}` · rejected · {reason[:240]}")
+                lines.append(f"-# ? `{action}` � rejected � {reason[:240]}")
             elif item.startswith("tool_action:stopped:"):
                 lines.append(
-                    f"-# ⏹ private work stopped · {item.split(':', 2)[2][:240]}"
+                    f"-# ? private work stopped � {item.split(':', 2)[2][:240]}"
                 )
             elif item.startswith("tool_action:bounded:"):
                 lines.append(
-                    f"-# ↳ tool batch bounded · {item.split(':', 2)[2][:240]}"
+                    f"-# ? tool batch bounded � {item.split(':', 2)[2][:240]}"
                 )
             else:
-                lines.append(f"-# ◇ runtime receipt · {item[:300]}")
+                lines.append(f"-# ? runtime receipt � {item[:300]}")
         return "\n".join(lines)
 
     def _live_capability_plaque(self) -> str:
@@ -753,20 +759,20 @@ class CoreRuntime:
         carry = ""
         if pinned:
             carry += "\n\nPinned rollover receipts:\n" + "\n".join(
-                f"- {item['id']} · {item['action']} · {item['status']} · "
+                f"- {item['id']} � {item['action']} � {item['status']} � "
                 f"{item['completed_at']}"
                 for item in pinned
             )
         if bookmarks:
             carry += "\n\nActive bookmarks:\n" + "\n".join(
-                f"- {item['id']} · {item['object_id']} · "
+                f"- {item['id']} � {item['object_id']} � "
                 f"{item.get('label') or item.get('locator')}"
                 for item in bookmarks
             )
         if breadcrumbs:
             carry += "\n\nUnresolved action breadcrumbs:\n" + "\n".join(
-                f"- {item['receipt_id']} · {item['action']} · "
-                f"target={item['unresolved_target'] or 'none'} · "
+                f"- {item['receipt_id']} � {item['action']} � "
+                f"target={item['unresolved_target'] or 'none'} � "
                 f"expires={item['expires_at']}"
                 for item in breadcrumbs
             )
@@ -788,7 +794,7 @@ class CoreRuntime:
             "`curation.list`, `curation.inspect`, and `curation.history`.\n\n"
             "Resident-owned attention controls are `context.control` and "
             "`source.visibility`. Emoji reactions use the compact "
-            '`[[REACT {"message_id":"...","emoji":"💋"}]]` envelope.\n\n'
+            '`[[REACT {"message_id":"...","emoji":"??"}]]` envelope.\n\n'
             "`house://workspace/` is the immediate low-authority writable shelf. "
             "Identity changes remain proposals until a later hash-bound claim.\n\n"
             "Call an action privately with exactly one envelope on its own line:\n"
@@ -1021,7 +1027,7 @@ class CoreRuntime:
                         results.append(failure_result)
                         should_continue = True
                         receipts.append(
-                            f"tool_action:rejected:{action_name}:{refusal_receipt} · remote content quarantine"
+                            f"tool_action:rejected:{action_name}:{refusal_receipt} � remote content quarantine"
                         )
                         continue
                     self.house.legible.update_activity(
@@ -1115,7 +1121,7 @@ class CoreRuntime:
                         should_continue = True
                         receipts.append(
                             f"tool_action:rejected:{result['action']}:"
-                            f"{failure_receipt_id or type(exc).__name__} · {exc}"
+                            f"{failure_receipt_id or type(exc).__name__} � {exc}"
                         )
                 if not should_continue:
                     self.house.legible.update_activity(
@@ -1268,14 +1274,14 @@ class CoreRuntime:
                 )
                 working.append({"role": "assistant", "content": reply.text})
                 plaque = (
-                    "╔══════════════════════════════════════════╗\n"
-                    "║ INTERNAL ACTION COMPLETED               ║\n"
-                    f"║ EXTRA RESIDENT TURN: {next_round} OF {maximum_private_turns:<12}║\n"
-                    f"║ Remaining calls: {remaining_calls:<22}║\n"
-                    f"║ Remaining result tokens: {remaining_result_tokens:<14}║\n"
-                    "║ No outward message has been posted      ║\n"
-                    "║ Review the receipt, then act or finish. ║\n"
-                    "╚══════════════════════════════════════════╝\n\n"
+                    "������������������������������������������ͻ\n"
+                    "� INTERNAL ACTION COMPLETED               �\n"
+                    f"� EXTRA RESIDENT TURN: {next_round} OF {maximum_private_turns:<12}�\n"
+                    f"� Remaining calls: {remaining_calls:<22}�\n"
+                    f"� Remaining result tokens: {remaining_result_tokens:<14}�\n"
+                    "� No outward message has been posted      �\n"
+                    "� Review the receipt, then act or finish. �\n"
+                    "������������������������������������������ͼ\n\n"
                 )
                 working.append(
                     {
@@ -1449,7 +1455,7 @@ class CoreRuntime:
         for turn in turns:
             excerpt = " ".join(str(turn["content"]).split())
             if len(excerpt) > 240:
-                excerpt = excerpt[:239] + "…"
+                excerpt = excerpt[:239] + "."
             lines.append(f"- [{turn['speaker_role']}] {excerpt} (`{turn['id']}`)")
         lines.extend(
             [

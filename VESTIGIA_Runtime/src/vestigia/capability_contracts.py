@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .bells import PURPOSES, RETRIEVAL_POLICIES, SCHEDULE_KINDS, STRENGTHS
 from .capabilities import object_schema
 
 
@@ -303,8 +304,8 @@ EXAMPLES: dict[str, tuple[dict[str, Any], ...]] = {
         },
     ),
     "discord.react": (
-        {"action": "discord.react", "mode": "add", "message_id": "1234567890", "emoji": "💋", "after": "finish"},
-        {"action": "discord.react", "mode": "remove", "message_id": "1234567890", "emoji": "💋", "after": "finish"},
+        {"action": "discord.react", "mode": "add", "message_id": "1234567890", "emoji": "??", "after": "finish"},
+        {"action": "discord.react", "mode": "remove", "message_id": "1234567890", "emoji": "??", "after": "finish"},
     ),
     "bookmark.add": ({"action": "bookmark.add", "reference": "doc_...", "label": "Return here", "after": "continue"},),
     "bookmark.open": ({"action": "bookmark.open", "bookmark_id": "bookmark_...", "after": "continue"},),
@@ -415,23 +416,50 @@ def contract_for(name: str) -> dict[str, Any]:
 
 
 def bell_contracts() -> tuple[dict[str, Any], dict[str, Any]]:
+    schedule_description = (
+        "Match schedule_kind: once uses {at: ISO-8601 timestamp with offset}; "
+        "interval uses {seconds: integer >= 3600, anchor?: ISO-8601 timestamp}; "
+        "daily uses {time: HH:MM}; weekly uses {time: HH:MM, weekdays: [0..6]}, "
+        "where 0 is Monday. One-shot bells use at, not in_seconds."
+    )
+    schedule_fields = {
+        "at": S(minLength=1), "seconds": I(minimum=3600),
+        "anchor": S(minLength=1), "time": S(minLength=1),
+        "weekdays": A(I(minimum=0, maximum=6), minItems=1),
+    }
+    schedule_schema = O(properties=schedule_fields, additionalProperties=True,
+                        description=schedule_description)
+    schedule_conditions = []
+    for kind, required_fields in (
+        ("once", ["at"]), ("interval", ["seconds"]),
+        ("daily", ["time"]), ("weekly", ["time", "weekdays"]),
+    ):
+        schedule_conditions.append({
+            "if": {"properties": {"schedule_kind": {"const": kind}}, "required": ["schedule_kind"]},
+            "then": {"type": "object", "properties": {
+                "schedule": {"type": "object", "required": required_fields}
+            }},
+        })
     draft_schema = object_schema(
         {
             "title": S(minLength=1),
-            "purpose": S(minLength=1),
+            "purpose": S(enum=sorted(PURPOSES)),
             "prompt": S(minLength=1),
-            "schedule_kind": S(enum=["once", "interval", "daily", "weekly"]),
-            "schedule": O(additionalProperties=True),
+            "schedule_kind": S(enum=sorted(SCHEDULE_KINDS)),
+            "schedule": schedule_schema,
             "timezone": S(),
-            "strength": S(),
+            "strength": S(enum=sorted(STRENGTHS)),
             "quiet_start": S(),
             "quiet_end": S(),
             "no_response_required": B(),
             "choose_nothing": B(),
             "expires_at": S(),
+            "retrieval_policy": S(enum=sorted(RETRIEVAL_POLICIES)),
+            "reason": S(),
         },
-        required=("title", "purpose", "prompt", "schedule_kind", "schedule", "timezone"),
+        required=("title", "purpose", "prompt", "schedule_kind", "schedule"),
         additional=False,
+        all_of=schedule_conditions,
         description="Resident-authored bell preview. It does not activate until claimed.",
     )
     control_schema = object_schema(
@@ -443,14 +471,14 @@ def bell_contracts() -> tuple[dict[str, Any], dict[str, Any]]:
             "until": S(),
             "reason": S(),
             "title": S(),
-            "purpose": S(),
+            "purpose": S(enum=sorted(PURPOSES)),
             "prompt": S(),
-            "schedule_kind": S(enum=["once", "interval", "daily", "weekly"]),
-            "schedule": O(additionalProperties=True),
+            "schedule_kind": S(enum=sorted(SCHEDULE_KINDS)),
+            "schedule": schedule_schema,
             "timezone": S(),
             "quiet_start": S(),
             "quiet_end": S(),
-            "strength": S(),
+            "strength": S(enum=sorted(STRENGTHS)),
             "no_response_required": B(),
             "choose_nothing": B(),
             "expires_at": S(),
@@ -469,6 +497,14 @@ def bell_contracts() -> tuple[dict[str, Any], dict[str, Any]]:
                     "prompt": "Notice what wants attention, or choose nothing.",
                     "schedule_kind": "interval",
                     "schedule": {"seconds": 10800},
+                    "timezone": "America/Chicago",
+                },
+                {
+                    "title": "One-shot example (choose a future time)",
+                    "purpose": "look_around",
+                    "prompt": "Notice what wants attention, or choose nothing.",
+                    "schedule_kind": "once",
+                    "schedule": {"at": "2099-12-02T18:00:00-06:00"},
                     "timezone": "America/Chicago",
                 },
             ),

@@ -16,7 +16,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "resident": {
         "id": "resident",
         "name": "Resident",
-        "glyph": "🏮",
+        "glyph": "??",
     },
     "room": {
         "id": "hearth",
@@ -155,6 +155,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "traces": {
         "save_full_context": False,
         "save_prompt_hashes": True,
+        "capture_provider_requests": False,
     },
     "images": {
         "enabled": True,
@@ -357,6 +358,7 @@ ENV_MAP: dict[str, tuple[str, Callable[[str], Any]]] = {
     "VESTIGIA_FORGE_MAX_MANIFEST_STEPS": ("forge.max_steps", _as_int),
     "VESTIGIA_FORGE_MAX_STEPS": ("forge.max_steps", _as_int),
     "VESTIGIA_SAVE_FULL_CONTEXT": ("traces.save_full_context", _as_bool),
+    "VESTIGIA_CAPTURE_PROVIDER_REQUESTS": ("traces.capture_provider_requests", _as_bool),
     "VESTIGIA_IMAGES_ENABLED": ("images.enabled", _as_bool),
     "VESTIGIA_IMAGE_EDITS_ENABLED": ("images.edits_enabled", _as_bool),
     "VESTIGIA_IMAGE_DEFAULT_SIZE": ("images.default_size", str),
@@ -545,6 +547,8 @@ def load_config(home_path: str | Path, env_file: str | Path | None = None) -> Re
 
     if int(data["context"]["total_tokens"]) < 1000:
         raise ValueError("context.total_tokens must be at least 1000")
+    if not isinstance(data["traces"]["capture_provider_requests"], bool):
+        raise ValueError("traces.capture_provider_requests must be a boolean")
     if int(data["context"]["required_identity_tokens"]) < 1:
         raise ValueError("context.required_identity_tokens must be positive")
     if int(data["context"].get("external_source_tokens", 2400)) < 0:

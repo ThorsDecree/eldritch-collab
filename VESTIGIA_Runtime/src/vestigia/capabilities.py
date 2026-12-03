@@ -419,7 +419,10 @@ def _validate_node(value: Any, schema: dict[str, Any], path: str) -> None:
     for condition in schema.get("allOf", []):
         if_condition = condition.get("if", {})
         if _matches(value, if_condition):
-            _validate_node(value, {**schema, **condition.get("then", {}), "allOf": []}, path)
+            consequence = condition.get("then", {})
+            if isinstance(value, dict) and "type" not in consequence:
+                consequence = {"type": "object", **consequence}
+            _validate_node(value, consequence, path)
 
 
 def _matches(value: Any, schema: dict[str, Any]) -> bool:
