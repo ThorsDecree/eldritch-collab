@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import sys
+from contextlib import contextmanager
+from types import ModuleType, SimpleNamespace
+
 from vestigia_mcp import cli
 
 
@@ -30,3 +34,30 @@ def test_porchlight_bridge_cli_closes_without_same_thread_shutdown(monkeypatch) 
 
     assert bridge.closed is True
     assert bridge.shutdown_called is False
+
+
+def test_dashboard_cli_passes_server_gallery_to_sidecar(monkeypatch) -> None:
+    gallery = object()
+    metrics = SimpleNamespace(observe=object())
+    mcp = SimpleNamespace(
+        middleware=[],
+        dashboard_gallery=gallery,
+        run=lambda: None,
+    )
+    fake_server_module = ModuleType("vestigia_mcp.server")
+    fake_server_module.mcp = mcp
+    fake_server_module.process_metrics = metrics
+    captured = {}
+
+    @contextmanager
+    def fake_serve_dashboard(got_metrics, port, *, gallery=None):
+        captured.update(metrics=got_metrics, port=port, gallery=gallery)
+        yield "http://127.0.0.1:1234/test-token"
+
+    monkeypatch.setitem(sys.modules, "vestigia_mcp.server", fake_server_module)
+    monkeypatch.setattr("vestigia_mcp.dashboard.serve_dashboard", fake_serve_dashboard)
+    monkeypatch.setattr(sys, "argv", ["vestigia-mcp", "--dashboard-port", "0"])
+
+    cli.main()
+
+    assert captured == {"metrics": metrics, "port": 0, "gallery": gallery}
