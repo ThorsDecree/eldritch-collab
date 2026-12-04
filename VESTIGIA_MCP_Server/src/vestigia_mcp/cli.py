@@ -50,7 +50,11 @@ def main() -> None:
         parser.error("the dashboard requires an MCP SDK with server middleware (tested with 2.3)")
     observe = process_metrics.observe
     already_observing = observe in mcp.middleware
-    with serve_dashboard(process_metrics, dashboard_port) as url:
+    with serve_dashboard(
+        process_metrics,
+        dashboard_port,
+        gallery=getattr(mcp, "dashboard_gallery", None),
+    ) as url:
         if not already_observing:
             mcp.middleware.append(observe)
         try:
