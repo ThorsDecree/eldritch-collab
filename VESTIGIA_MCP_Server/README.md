@@ -419,17 +419,55 @@ trail lives only in the current page session.
 - **Retrieval:** counts successful Archive and named mount text, byte and
   media read replies where available, as well as search replies and lines
   returned. Search file scans count repeated work across query pages.
-- **Folder hits:** each successful file read or returned search page adds one hit
+- **Folder hits:** each successful file-read page or returned search page adds one hit
   per distinct parent folder represented in the response. The dashboard shows
   up to 30 of the 512 tracked folders and reports hits outside the tracking
   limit. It keeps Archive live, Archive snapshot and named mounts separate.
-  Folder names are visible to dashboard viewers. Query text, file contents,
+  File-read continuations invalidated by a changed file do not add hits. Folder names
+  are visible to dashboard viewers. Query text, file contents,
   filenames, and absolute file paths are excluded from the counters.
 - **Traffic:** estimated compact UTF-8 JSON-RPC bytes for parsed inbound
   messages and outbound replies returned by the handler, with one-minute
   buckets covering the last hour. Transport framing, rejected messages that
   never reach middleware, generated protocol errors, tunnel overhead, and
   OS network traffic are outside this measurement.
+
+### Optional MCP activity map
+
+To let connected MCP clients inspect a bounded version of the folder list, explicitly
+enable the map in the deployment environment and restart that MCP process:
+
+```text
+VESTIGIA_MCP_ACTIVITY_MAP_ENABLED=true
+```
+
+This registers the read-only `house.activity_map` tool. It returns this process's
+deployment ID, collection start time, and up to 30 folders with structured source
+kind (`archive` or `mount`), source ID (`live`, `snapshot`, or the mount ID), relative
+folder path, and hit count. It also reports the 512-folder tracking limit, tracked
+folders omitted from the display, and hits that could not be tracked. `.` means the
+source root. Measurement failures are reported separately as `measurement_errors`.
+Use a returned non-root Archive path as the `archive.list` prefix, or a
+mount ID and non-root path with `mount.list`. For `.`, omit the prefix or pass an empty
+string. The map does not retrieve files itself.
+
+The map and dashboard share one in-memory observer when both are enabled. The map can
+also collect counts without the dashboard. Each MCP server instance has separate counts,
+even if multiple servers run in one process. Counts disappear when the server is recreated
+or its process exits. Successful file-read responses and each
+distinct parent folder represented on a search response page contribute hits; search
+pagination can count the same folder more than once. An invalidated continuation page
+does not count as a read. Folder ranking is not a measure
+of people, preferences, significance, or complete Archive usage. Other calls, such as
+`archive.list` and Runtime reads, do not contribute folder hits.
+
+Folder paths and mount IDs can be sensitive even without file contents. **Enabling
+the map shares this server-instance aggregate with every client connected to that MCP
+deployment**, including activity from other clients; there is no per-client attribution
+or filtering. The counters do not retain query text, file names, file contents, absolute
+paths, or a history of individual events. The existing audit ledger is separate. Keep
+the flag off if clients should not see the shared folder metadata; a dashboard alone
+remains a local-only view and does not enable the MCP tool.
 
 ### Optional canonical Archive text promotion
 

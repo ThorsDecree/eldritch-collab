@@ -39,30 +39,26 @@ def main() -> None:
             parser.error("dashboard port must be an integer from 0 to 65535")
     logging.basicConfig(level=logging.INFO)
     # The stdio server is constructed at import time. Apply the selected settings first.
-    from .server import mcp
+    from .server import mcp, process_metrics
 
     if port_setting is None:
         mcp.run()
         return
 
     from .dashboard import serve_dashboard
-    from .dashboard_metrics import DashboardMetrics
-
     if not hasattr(mcp, "middleware"):
         parser.error("the dashboard requires an MCP SDK with server middleware (tested with 2.3)")
-    metrics = DashboardMetrics(Settings.from_env().deployment_id)
-    observe = metrics.observe
-    with serve_dashboard(
-        metrics,
-        dashboard_port,
-        gallery=getattr(mcp, "dashboard_gallery", None),
-    ) as url:
-        mcp.middleware.append(observe)
+    observe = process_metrics.observe
+    already_observing = observe in mcp.middleware
+    with serve_dashboard(process_metrics, dashboard_port) as url:
+        if not already_observing:
+            mcp.middleware.append(observe)
         try:
             print(f"VESTIGIA MCP dashboard: {url}", file=sys.stderr, flush=True)
             mcp.run()
         finally:
-            mcp.middleware.remove(observe)
+            if not already_observing:
+                mcp.middleware.remove(observe)
 
 
 def porchlight_bridge_main() -> None:

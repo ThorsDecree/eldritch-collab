@@ -21,6 +21,7 @@ from .audit import AuditError, AuditLedger
 from .browse import BrowseSessionStore
 from .config import Settings
 from .daemon_bridge import DaemonBridgeClient, DaemonBridgeError
+from .dashboard_metrics import DashboardMetrics
 from .house_mechanic import HouseMechanicClient, HouseMechanicClientError
 from .health import (
     archive_health as inspect_archive_health,
@@ -95,13 +96,21 @@ def _live_archive_exclusions(settings: Settings) -> tuple[str, ...]:
     return (relative.as_posix(),)
 
 
-def create_server(settings: Settings | None = None) -> MCPServer:
+def create_server(
+    settings: Settings | None = None,
+    *,
+    activity_metrics: DashboardMetrics | None = None,
+) -> MCPServer:
     settings = settings or Settings.from_env()
+    if activity_metrics is None:
+        activity_metrics = DashboardMetrics(settings.deployment_id)
+    activity_metrics.bind(settings.deployment_id)
     policy = PolicyEngine(
         tuple(
             capability
             for capability in DEFAULT_CAPABILITIES
-            if settings.gametable_enabled or not capability.name.startswith("game.")
+            if (settings.gametable_enabled or not capability.name.startswith("game."))
+            and (settings.activity_map_enabled or capability.name != "house.activity_map")
         )
     )
     ledger = AuditLedger(settings.state_dir, settings.deployment_id)
@@ -174,6 +183,10 @@ def create_server(settings: Settings | None = None) -> MCPServer:
             "similarity."
         ),
     )
+    if settings.activity_map_enabled:
+        if not hasattr(server, "middleware"):
+            raise RuntimeError("the activity map requires MCP server middleware (tested with MCP SDK 2.3)")
+        server.middleware.append(activity_metrics.observe)
 
     def source_for(name: str) -> ArchiveSource:
         if name == "live":
@@ -2720,6 +2733,23 @@ def create_server(settings: Settings | None = None) -> MCPServer:
             ),
         )
 
+    if settings.activity_map_enabled:
+        @server.tool(
+            name="house.activity_map",
+            title="Find frequently retrieved folders",
+            description=(
+                "Use this opt-in map to orient from bounded aggregate folder counts for this "
+                "MCP server instance since collection began. Counts combine its clients and reset "
+                "when the instance is recreated; "
+                "they do not identify readers, intentions, contents, or individual events. "
+                "Folder paths are metadata visible to every client of this deployment. "
+                "To browse a returned folder, use archive.list or mount.list; for '.', omit the prefix."
+            ),
+            annotations=READ_ONLY_ANNOTATIONS,
+        )
+        def house_activity_map() -> dict[str, object]:
+            return guarded("house.activity_map", {}, activity_metrics.activity_map)
+
     @server.tool(
         name="house.glance",
         title="Glance around the current house",
@@ -3033,7 +3063,9 @@ def create_server(settings: Settings | None = None) -> MCPServer:
     return server
 
 
-mcp = create_server()
+_default_settings = Settings.from_env()
+process_metrics = DashboardMetrics(_default_settings.deployment_id)
+mcp = create_server(_default_settings, activity_metrics=process_metrics)
 
 
 if __name__ == "__main__":
