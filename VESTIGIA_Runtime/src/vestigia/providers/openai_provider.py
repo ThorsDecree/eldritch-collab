@@ -1,9 +1,50 @@
 from __future__ import annotations
 
+import os
+import re
+import socket
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..config import ResolvedConfig
-from ..models import ProviderReply, ProviderRequest
+from ..models import PromptCacheBreakpoint, ProviderReply, ProviderRequest
+from ..utils import sha256_text
+
+
+def _supports_explicit_cache(model: str) -> bool:
+    """OpenAI documents explicit breakpoints for GPT-5.6 and later."""
+    match = re.fullmatch(r"gpt-(\d+)(?:\.(\d+))?(?:-[a-z0-9._-]+)?", model.strip().lower())
+    if not match:
+        return False
+    major, minor = int(match.group(1)), int(match.group(2) or 0)
+    return major > 5 or (major == 5 and minor >= 6)
+
+
+def _mark_cache_prefix(
+    messages: tuple[dict[str, str], ...], breakpoint: PromptCacheBreakpoint,
+) -> list[dict[str, Any]] | None:
+    """Add a provider-only marker while preserving the text and message order."""
+    index, offset = breakpoint.message_index, breakpoint.character_offset
+    if index < 0 or index >= len(messages):
+        return None
+    if any(item.get("role") not in {"developer", "system"} for item in messages[:index]):
+        return None
+    original = messages[index]
+    content = original.get("content")
+    if original.get("role") != "developer" or not isinstance(content, str):
+        return None
+    if offset <= 0 or offset > len(content) or sha256_text(content[:offset]) != breakpoint.prefix_hash:
+        return None
+    blocks: list[dict[str, Any]] = [{
+        "type": "input_text",
+        "text": content[:offset],
+        "prompt_cache_breakpoint": {"mode": "explicit"},
+    }]
+    if offset < len(content):
+        blocks.append({"type": "input_text", "text": content[offset:]})
+    marked = [dict(item) for item in messages]
+    marked[index] = {**original, "content": blocks}
+    return marked
 
 
 class OpenAIProvider:
@@ -51,6 +92,19 @@ class OpenAIProvider:
         value = getattr(self.client, "base_url", None)
         return str(value) if value is not None else None
 
+    def _prompt_cache_scope_key(self) -> str | None:
+        """Partition marked prefixes by local home without sending its path."""
+        if self.config.home_path is None:
+            return None
+        fields = (
+            socket.gethostname(),
+            os.path.normcase(os.path.abspath(str(self.config.home_path))),
+            str(self.config.get("resident.id", "")),
+            str(self.config.get("room.id", "")),
+            str(self.config.get("provider.prompt_cache_scope", "") or ""),
+        )
+        return "vestigia-" + sha256_text("\0".join(fields))[:48]
+
     def complete(self, request: ProviderRequest) -> ProviderReply:
         model = self.model_for(request.model_route)
         api_style = str(self.config.get("provider.api_style", "responses")).strip().lower()
@@ -80,6 +134,24 @@ class OpenAIProvider:
             "model": model,
             "input": list(request.messages),
         }
+        cache_mode = str(self.config.get("provider.prompt_cache_mode", "auto")).strip().lower()
+        if cache_mode not in {"auto", "prefix", "hybrid", "implicit"}:
+            raise ValueError("provider.prompt_cache_mode must be auto, prefix, hybrid, or implicit")
+        endpoint = urlsplit(str(getattr(self.client, "base_url", "")))
+        official_endpoint = endpoint.scheme == "https" and endpoint.hostname == "api.openai.com"
+        if (cache_mode != "implicit" and _supports_explicit_cache(model)
+                and request.cache_breakpoint is not None
+                and (cache_mode != "auto" or official_endpoint)):
+            marked = _mark_cache_prefix(request.messages, request.cache_breakpoint)
+            scope_key = self._prompt_cache_scope_key()
+            if marked is not None and scope_key is not None:
+                kwargs["input"] = marked
+                kwargs["prompt_cache_key"] = scope_key
+                # extra_body also supports SDK versions predating the typed option.
+                # No TTL is specified: retain the provider's 30-minute default.
+                kwargs["extra_body"] = {"prompt_cache_options": {
+                    "mode": "implicit" if cache_mode == "hybrid" else "explicit",
+                }}
         if request.model_route == "thinking":
             kwargs["reasoning"] = {"effort": str(self.config.get("models.reasoning_effort", "medium"))}
         response = self.client.responses.create(**kwargs)

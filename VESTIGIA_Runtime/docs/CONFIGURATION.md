@@ -115,6 +115,60 @@ Here `ollama` is a client placeholder, not a paid OpenAI credential.
 
 See [PROVIDERS.md](PROVIDERS.md) for provider examples and caveats.
 
+## OpenAI prompt caching
+
+The Runtime can mark a reusable prefix for GPT-5.6 and later when using OpenAI's
+Responses API. With the default `VESTIGIA_PROMPT_CACHE_MODE=auto`, it selects
+explicit-only caching for supported model names on `https://api.openai.com`.
+The marker ends after a sufficiently large required-identity message, or after
+the existing runtime-contract and core-identity layers. All context remains in
+the same order; changing identity files are read and reflected on the next turn.
+The changing remainder is sent as ordinary input. Cache entries remain scoped
+and retained according to the provider's policy; the Runtime does not request a
+longer lifetime or share resident files between homes. For marked requests it
+also supplies an opaque cache key derived from the host name, resolved home
+path, resident ID and room ID, so distinct homes do not intentionally share
+cache accounting. The raw path and identifiers are not sent as the cache key.
+This key is not an authorization or encryption boundary. Moving a home or
+changing its host, resident or room makes a new key and initially cold cache.
+If separate deployments have the same host name and home path, give each an
+additional non-secret `VESTIGIA_PROMPT_CACHE_SCOPE` (or
+`provider.prompt_cache_scope` in `home.yaml`) to distinguish them. Do not use a
+password or private content as the scope value.
+
+Available modes, configurable as `provider.prompt_cache_mode` in `home.yaml` or
+`VESTIGIA_PROMPT_CACHE_MODE` in an environment file:
+
+- `auto` (default): use the stable prefix for supported OpenAI models on the
+  official Responses endpoint. Custom endpoints keep their previous behavior.
+- `prefix`: use explicit-only caching, including at a compatible custom Responses
+  endpoint. Confirm that the endpoint supports OpenAI's breakpoint options.
+- `hybrid`: add the stable breakpoint while retaining the provider's implicit
+  breakpoint. This can reuse more of a multi-round tool conversation, but can
+  also write changing suffixes to the cache.
+- `implicit`: send no Runtime-selected breakpoint and leave caching to the
+  provider, restoring the previous request behavior.
+
+The new modes only affect compatible OpenAI Responses calls with a selected
+boundary. Older/unknown models, Chat Completions, other providers, and requests
+without an eligible boundary retain their existing behavior. A prefix must meet
+the provider's minimum cacheable length (currently 1,024 visible input tokens
+for GPT-5.6 and later); Runtime uses its normal token counter as an estimate and
+falls back to the previous behavior when the estimate is below that threshold.
+The server's actual token count, cache availability, request spacing, state
+changes and pricing determine whether a request hits or saves money. An identity
+edit correctly changes the cached prefix. For private curation and other calls
+without a normal context assembly, Runtime does not invent a breakpoint.
+
+Existing `traces/provider-calls/` receipts record provider usage when supplied,
+including `input_tokens_details.cached_tokens` and `cache_write_tokens` when the
+provider returns them. Compare reads, writes, ordinary input and costs by model
+before and after a change; a cache hit is not guaranteed. Changing modes can
+also initially miss an entry written under another boundary. Longer cache
+retention has different prices and privacy implications and is not enabled by
+this setting. See the [OpenAI prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching)
+for current provider behavior and rates.
+
 ## Useful operator checks
 
 Run `doctor` with the same environment file you intend to use for normal operation:

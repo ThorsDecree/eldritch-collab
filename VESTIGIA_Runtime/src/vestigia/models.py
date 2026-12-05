@@ -119,6 +119,19 @@ class ContextLayer:
 
 
 @dataclass(frozen=True)
+class PromptCacheBreakpoint:
+    """A byte-preserving boundary in an initial developer message.
+
+    Character offsets refer to the original Python string, not provider tokens.
+    The hash prevents applying a stale offset to a different message.
+    """
+
+    message_index: int
+    character_offset: int
+    prefix_hash: str
+
+
+@dataclass(frozen=True)
 class ContextAssembly:
     turn_id: str
     resident_id: str
@@ -135,6 +148,7 @@ class ContextAssembly:
     # In-memory only: experiment interventions need the exact source candidates
     # that produced this prompt, without re-running retrieval.
     source_results: tuple[Any, ...] = ()
+    cache_breakpoint: PromptCacheBreakpoint | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +157,7 @@ class ProviderRequest:
     model_route: str
     messages: tuple[dict[str, str], ...]
     metadata: dict[str, Any] = field(default_factory=dict)
+    cache_breakpoint: PromptCacheBreakpoint | None = None
 
 
 @dataclass(frozen=True)

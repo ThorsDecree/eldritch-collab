@@ -119,6 +119,8 @@ class MemoryExperimentService:
                     turn_id=assembly.turn_id,
                     model_route=model_route,
                     messages=tuple(prompt),
+                    cache_breakpoint=(assembly.cache_breakpoint if arm_name == "baseline"
+                                      else variant_assembly.cache_breakpoint),
                     metadata={
                         "memory_experiment_id": experiment_id,
                         "experimental_arm": arm_name,
