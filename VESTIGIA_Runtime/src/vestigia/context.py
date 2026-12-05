@@ -24,7 +24,10 @@ from .context_sources import (
     memory_evidence_block,
 )
 from .db import ContinuityDB
-from .models import ContextAssembly, ContextLayer, NormalizedMessage, RetrievedMemory, RuntimeState
+from .models import (
+    ContextAssembly, ContextLayer, NormalizedMessage, PromptCacheBreakpoint,
+    RetrievedMemory, RuntimeState,
+)
 from .utils import (
     TokenCounter,
     atomic_write_json,
@@ -344,6 +347,7 @@ class ContextAssembler:
             messages=messages,
             receipt=receipt,
             source_results=tuple(source_results),
+            cache_breakpoint=self._prompt_cache_breakpoint(layers, state, developer_text),
         )
 
     def intervene_memory(
@@ -584,6 +588,7 @@ class ContextAssembler:
             receipt=receipt,
             receipt_path=None,
             source_results=tuple(source_results),
+            cache_breakpoint=self._prompt_cache_breakpoint(layers, assembly.state, developer_text),
         )
 
     def _retrieve_context_sources(
@@ -1200,3 +1205,36 @@ class ContextAssembler:
             if layer.text and layer.name != "required_identity":
                 blocks.append(f"# Layer: {layer.name}\n\n{layer.text}")
         return "\n\n".join(blocks)
+
+    def _prompt_cache_breakpoint(
+        self, layers: list[ContextLayer], state: str, developer_text: str,
+    ) -> PromptCacheBreakpoint | None:
+        """Identify a reusable initial prefix without moving or editing context.
+
+        Required identity is already its own first developer message. Otherwise
+        the contract and core identity precede the more variable context layers.
+        Token counts can be estimates; the provider remains authoritative about
+        whether a prefix meets its minimum cacheable length.
+        """
+        required = next((layer for layer in layers if layer.name == "required_identity"), None)
+        if required is not None and required.used_tokens >= 1024:
+            return PromptCacheBreakpoint(0, len(required.text), sha256_text(required.text))
+
+        stable_layers: list[ContextLayer] = []
+        for layer in layers:
+            if layer.name == "required_identity":
+                continue
+            stable_layers.append(layer)
+            if layer.name == "identity_core":
+                break
+        if not any(layer.text and layer.name in {"runtime_contract", "identity_core"}
+                   for layer in stable_layers):
+            return None
+
+        prefix = self._developer_text(stable_layers, state)
+        estimated_tokens = self.counter.count(prefix) + (required.used_tokens if required else 0)
+        if estimated_tokens < 1024 or not developer_text.startswith(prefix):
+            return None
+        return PromptCacheBreakpoint(
+            1 if required else 0, len(prefix), sha256_text(prefix),
+        )

@@ -33,6 +33,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "kind": "openai",
         "api_style": "responses",
         "base_url": "",
+        "prompt_cache_mode": "auto",
+        "prompt_cache_scope": "",
         "max_output_tokens": 8192,
     },
     "models": {
@@ -269,6 +271,8 @@ ENV_MAP: dict[str, tuple[str, Callable[[str], Any]]] = {
     "VESTIGIA_CONTEXT_FILE_RECEIPT": ("context.show_file_receipt", _as_bool),
     "VESTIGIA_PROVIDER": ("provider.kind", str),
     "VESTIGIA_API_STYLE": ("provider.api_style", str),
+    "VESTIGIA_PROMPT_CACHE_MODE": ("provider.prompt_cache_mode", str),
+    "VESTIGIA_PROMPT_CACHE_SCOPE": ("provider.prompt_cache_scope", str),
     "VESTIGIA_PROVIDER_MAX_OUTPUT_TOKENS": ("provider.max_output_tokens", _as_int),
     "OPENAI_BASE_URL": ("provider.base_url", str),
     "VESTIGIA_MODEL_DEFAULT": ("models.default", str),
@@ -542,6 +546,10 @@ def load_config(home_path: str | Path, env_file: str | Path | None = None) -> Re
         raise ValueError("provider.kind must be openai, anthropic, gemini, or fake")
     if not 1 <= int(data["provider"].get("max_output_tokens", 8192)) <= 100000:
         raise ValueError("provider.max_output_tokens must be between 1 and 100000")
+    if str(data["provider"].get("prompt_cache_mode", "auto")).strip().lower() not in {
+        "auto", "prefix", "hybrid", "implicit",
+    }:
+        raise ValueError("provider.prompt_cache_mode must be auto, prefix, hybrid, or implicit")
 
     if int(data["context"]["total_tokens"]) < 1000:
         raise ValueError("context.total_tokens must be at least 1000")

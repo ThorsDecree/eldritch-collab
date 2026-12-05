@@ -888,6 +888,8 @@ class CoreRuntime:
                         messages=tuple(working),
                         metadata={**metadata, "house_tool_round": round_index,
                                   "runtime_earlier_tool_attempts": calls_used},
+                        cache_breakpoint=(context_assembly.cache_breakpoint
+                                          if context_assembly is not None else None),
                     )
                 )
                 self.model_approval.check(
