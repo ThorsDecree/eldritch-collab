@@ -15,6 +15,7 @@ from vestigia.runtime import CoreRuntime
 from vestigia.voice_authority import VoiceArchiveFile
 from vestigia.voice_continuity import VoiceScope
 from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionGovernor, VoiceSessionLimits
+from vestigia.voice_disclosure import VoiceRequestGrant, VoiceRequestPreview
 
 
 class AudienceLease:
@@ -90,12 +91,14 @@ class GovernedSessionBridge:
     def __init__(self, runtime: CoreRuntime, scope: VoiceScope, *, bot_id: str,
                  limits: VoiceSessionLimits, consent: VoiceSessionConsent,
                  files: Sequence[VoiceArchiveFile], disclosure_allowed: Callable[[VoiceScope, str], bool],
+                 context_review: Callable[[VoiceRequestPreview], VoiceRequestGrant | None],
                  emit: Callable[[dict[str, Any]], None], lease_seconds: float = 2.0) -> None:
-        if not callable(emit) or not callable(disclosure_allowed):
+        if not callable(emit) or not callable(disclosure_allowed) or not callable(context_review):
             raise ValueError("bridge callbacks are required")
         self.runtime, self.scope, self.bot_id = runtime, scope, bot_id
         self.limits, self.consent, self.files = limits, consent, tuple(files)
         self.disclosure_allowed, self.emit = disclosure_allowed, emit
+        self.context_review = context_review
         self.lease = AudienceLease(scope, bot_id, seconds=lease_seconds)
         self._lock, self._write_lock = Lock(), Lock()
         self._closed = False
@@ -202,7 +205,8 @@ class GovernedSessionBridge:
                 released = True
         try:
             result = governed_preview(self.runtime, snapshot, governor=self._governor,
-                                      files=self.files, disclosure_allowed=self.disclosure_allowed)
+                                      files=self.files, disclosure_allowed=self.disclosure_allowed,
+                                      context_review=self.context_review)
             with self._lock:
                 active = not self._closed
             if not active or not self.lease.allowed(self.scope, self.bot_id) or not self._governor.is_session_active():

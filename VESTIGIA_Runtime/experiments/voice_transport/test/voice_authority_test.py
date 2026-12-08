@@ -20,12 +20,18 @@ from vestigia.config import load_config
 from vestigia.context_sources import ContextSourceResult
 from vestigia.home import initialize_home
 from vestigia.mcp_context_source import VestigiaArchiveMcpSource
-from vestigia.models import NormalizedMessage
+from vestigia.models import NormalizedMessage, ProviderRequest
 from vestigia.providers.fake import FakeProvider
 from vestigia.runtime import CoreRuntime
 from vestigia.voice_authority import VoiceAccessDenied, VoiceArchiveFile, VoiceReadAuthority
 from vestigia.voice_continuity import VoiceScope
 from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionGovernor, VoiceSessionLimits
+from vestigia.voice_disclosure import VoiceRequestGrant
+
+
+def approve_fixture_request(preview):
+    """The fixture owns all synthetic context; this is not real consent."""
+    return VoiceRequestGrant.for_review(preview, approved=True)
 
 
 class ManualTimer:
@@ -91,10 +97,11 @@ class VoiceAuthorityTests(unittest.TestCase):
         }, "text_blocks": [], "image_blocks": []}
 
     def authority(self, *, active=lambda _scope, _delegation: True,
-                  disclosure=lambda _scope, _text: True, max_reads=2, max_model_calls=2):
+                  disclosure=lambda _scope, _text: True, context_review=approve_fixture_request,
+                  max_reads=2, max_model_calls=2):
         return VoiceReadAuthority(scope=self.scope, delegation_id="delegation-1",
             files=[VoiceArchiveFile("live", self.path, self.digest)], active=active,
-            disclosure_allowed=disclosure, audit_retention_consent=True, max_reads=max_reads,
+            disclosure_allowed=disclosure, context_review=context_review, audit_retention_consent=True, max_reads=max_reads,
             max_model_calls=max_model_calls)
 
     def action(self, **overrides):
@@ -192,11 +199,11 @@ class VoiceAuthorityTests(unittest.TestCase):
         self.provider.replies.extend([self.envelope(self.action()), "The synthetic lantern is blue."])
         file = VoiceArchiveFile("live", self.path, self.digest)
         first = governed_preview(self.runtime, self.snapshot(), governor=session, files=[file],
-                                 disclosure_allowed=lambda *_: True)
+                                 disclosure_allowed=lambda *_: True, context_review=approve_fixture_request)
         self.assertEqual(first.status, "completed")
         self.assertEqual(first.draft.delivery, "unknown")
         duplicate = governed_preview(self.runtime, self.snapshot(), governor=session, files=[file],
-                                     disclosure_allowed=lambda *_: True)
+                                     disclosure_allowed=lambda *_: True, context_review=approve_fixture_request)
         self.assertEqual((duplicate.status, duplicate.previous_status, duplicate.draft),
                          ("duplicate", "completed", None))
         self.assertEqual(len(self.provider.requests), 2)
@@ -219,7 +226,7 @@ class VoiceAuthorityTests(unittest.TestCase):
             with self.assertRaises(VoiceAccessDenied):
                 governed_preview(self.runtime, self.snapshot(), governor=session,
                                  files=[VoiceArchiveFile("live", self.path, self.digest)],
-                                 disclosure_allowed=lambda *_: True)
+                                 disclosure_allowed=lambda *_: True, context_review=approve_fixture_request)
         self.assertEqual(disconnects, ["consent_withdrawn"])
         self.assertEqual(VoiceSessionGovernor.inspect_claim(self.runtime.db, self.scope, "delegation-1"),
                          "uncertain")
@@ -238,7 +245,7 @@ class VoiceAuthorityTests(unittest.TestCase):
             with self.assertRaises(VoiceAccessDenied):
                 governed_preview(self.runtime, self.snapshot(), governor=session,
                                  files=[VoiceArchiveFile("live", self.path, self.digest)],
-                                 disclosure_allowed=lambda *_: True)
+                                 disclosure_allowed=lambda *_: True, context_review=approve_fixture_request)
         self.assertEqual(disconnects, ["audience_changed"])
         self.assertEqual(VoiceSessionGovernor.inspect_claim(self.runtime.db, self.scope, "delegation-1"),
                          "uncertain")
@@ -252,7 +259,7 @@ class VoiceAuthorityTests(unittest.TestCase):
         with self.assertRaises(VoiceAccessDenied):
             governed_preview(self.runtime, snapshot, governor=session,
                              files=[VoiceArchiveFile("live", self.path, self.digest)],
-                             disclosure_allowed=lambda *_: True)
+                             disclosure_allowed=lambda *_: True, context_review=approve_fixture_request)
         self.assertIsNone(VoiceSessionGovernor.inspect_claim(self.runtime.db, self.scope, "delegation-1"))
         self.assertEqual(session.meter()["reserved_model_calls"], 0)
         self.assertEqual(self.provider.requests, [])
@@ -288,6 +295,130 @@ class VoiceAuthorityTests(unittest.TestCase):
         self.assertEqual(self.provider.requests, [])
         self.assertEqual(self.runtime.db.recent_turns(self.runtime.resident_id, self.runtime.room_id, 10), [])
         self.mcp.assert_not_called()
+
+    def test_missing_false_or_failed_review_refuses_before_provider_dispatch(self):
+        with self.assertRaises(VoiceAccessDenied):
+            self.authority(context_review=None)
+        def failed(_preview):
+            raise RuntimeError("private exception must not escape")
+        for reviewer in (lambda _: True, lambda _: None,
+                         lambda _: VoiceRequestGrant("0" * 64), failed):
+            with self.subTest(reviewer=reviewer), self.assertRaises(VoiceAccessDenied) as error:
+                self.run_turn(["must not run"], self.authority(context_review=reviewer))
+            self.assertNotIn("private exception", str(error.exception))
+        self.assertEqual(self.provider.requests, [])
+        self.mcp.assert_not_called()
+
+    def test_each_review_contains_the_exact_prompt_and_declared_destination(self):
+        previews = []
+        def review(preview):
+            previews.append(preview)
+            return approve_fixture_request(preview)
+        self.run_turn([self.envelope(self.action()), "The synthetic lantern is blue."],
+                      self.authority(context_review=review))
+        self.assertEqual(len(previews), 2)
+        for preview, request in zip(previews, self.provider.requests):
+            self.assertEqual([(item.role, item.content) for item in preview.messages],
+                             [(item["role"], item["content"]) for item in request.messages])
+            self.assertEqual(json.loads(preview.metadata_json), request.metadata)
+            self.assertEqual((preview.provider, preview.model, preview.endpoint), ("fake", "fake-default", None))
+            self.assertEqual(preview.cache_breakpoint, request.cache_breakpoint)
+            self.assertNotIn("Synthetic voice:", repr(preview))
+        self.assertNotEqual(previews[0].sha256, previews[1].sha256)
+        self.assertNotIn(self.content, " ".join(item.content for item in previews[0].messages))
+        self.assertIn(self.content, " ".join(item.content for item in previews[1].messages))
+
+    def test_review_can_refuse_a_private_identity_layer_before_inference(self):
+        private = "Synthetic resident identity that must stay local."
+        (self.runtime.home / "identity" / "identity_context.md").write_text(private, encoding="utf-8")
+        seen = []
+        def decline(preview):
+            seen.append(preview)
+            return None
+        with self.assertRaises(VoiceAccessDenied):
+            self.run_turn(["must not run"], self.authority(context_review=decline))
+        self.assertEqual(len(seen), 1)
+        self.assertIn(private, " ".join(item.content for item in seen[0].messages))
+        self.assertEqual(self.provider.requests, [])
+        self.mcp.assert_not_called()
+
+    def test_denied_second_review_never_sends_the_tool_result_to_inference(self):
+        previews = []
+        def review(preview):
+            previews.append(preview)
+            return approve_fixture_request(preview) if len(previews) == 1 else None
+        with self.assertRaises(VoiceAccessDenied):
+            self.run_turn([self.envelope(self.action()), "must not run"],
+                          self.authority(context_review=review))
+        self.assertEqual(len(previews), 2)
+        self.assertEqual(len(self.provider.requests), 1)
+        self.assertEqual(self.mcp.call_count, 1)
+        self.assertIn(self.content, " ".join(item.content for item in previews[1].messages))
+
+    def test_first_round_grant_cannot_approve_a_later_request(self):
+        grants = []
+        def stale_grant(preview):
+            if not grants:
+                grants.append(approve_fixture_request(preview))
+            return grants[0]
+        with self.assertRaises(VoiceAccessDenied):
+            self.run_turn([self.envelope(self.action()), "must not run"],
+                          self.authority(context_review=stale_grant))
+        self.assertEqual(len(self.provider.requests), 1)
+        self.assertEqual(self.mcp.call_count, 1)
+
+    def test_changed_request_or_destination_during_review_is_refused(self):
+        message = {"role": "user", "content": "synthetic reviewed text"}
+        request = ProviderRequest(turn_id="turn-1", model_route="default", messages=(message,),
+                                  metadata={**self.metadata, "house_tool_round": 0})
+        def mutate(preview):
+            message["content"] = "changed after review"
+            return approve_fixture_request(preview)
+        with self.assertRaises(VoiceAccessDenied):
+            self.authority(context_review=mutate).authorize_model_call(request, self.runtime.provider, self.metadata)
+        self.assertEqual(self.provider.requests, [])
+
+        def change_destination(preview):
+            self.provider.admission_identity = lambda _route: {"provider": "fake", "model": "changed"}
+            return approve_fixture_request(preview)
+        with self.assertRaises(VoiceAccessDenied):
+            self.authority(context_review=change_destination).authorize_model_call(request, self.runtime.provider, self.metadata)
+        self.assertEqual(self.provider.requests, [])
+
+    def test_reused_or_revoked_request_grants_are_refused(self):
+        message = {"role": "user", "content": "synthetic"}
+        request = ProviderRequest(turn_id="turn-1", model_route="default", messages=(message,),
+                                  metadata={**self.metadata, "house_tool_round": 0})
+        authority = self.authority()
+        authority.authorize_model_call(request, self.runtime.provider, self.metadata)
+        with self.assertRaises(VoiceAccessDenied):
+            authority.authorize_model_call(request, self.runtime.provider, self.metadata)
+
+        active = {"value": True}
+        def revoke(preview):
+            active["value"] = False
+            return approve_fixture_request(preview)
+        authority = self.authority(active=lambda *_: active["value"], context_review=revoke)
+        with self.assertRaises(VoiceAccessDenied):
+            authority.authorize_model_call(request, self.runtime.provider, self.metadata)
+        self.assertEqual(self.provider.requests, [])
+
+    def test_revocation_during_destination_recheck_is_refused(self):
+        request = ProviderRequest(turn_id="turn-1", model_route="default",
+                                  messages=({"role": "user", "content": "synthetic"},),
+                                  metadata={**self.metadata, "house_tool_round": 0})
+        active, calls = {"value": True}, []
+        def declared(_route):
+            calls.append(1)
+            if len(calls) == 2:
+                active["value"] = False
+            return {"provider": "fake", "model": "fake-default"}
+        self.provider.admission_identity = declared
+        authority = self.authority(active=lambda *_: active["value"])
+        with self.assertRaises(VoiceAccessDenied):
+            authority.authorize_model_call(request, self.runtime.provider, self.metadata)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.provider.requests, [])
 
     def test_audit_consent_and_the_actual_runtime_context_are_required(self):
         with self.assertRaises(VoiceAccessDenied):
@@ -447,10 +578,15 @@ class VoiceAuthorityTests(unittest.TestCase):
         self.assertEqual(self.mcp.call_count, 1)
 
     def test_application_model_call_limit_stops_before_the_next_call(self):
+        previews = []
+        def review(preview):
+            previews.append(preview)
+            return approve_fixture_request(preview)
         with self.assertRaises(VoiceAccessDenied):
             self.run_turn([self.envelope(self.action()), "should not run"],
-                          self.authority(max_model_calls=1))
+                          self.authority(max_model_calls=1, context_review=review))
         self.assertEqual(len(self.provider.requests), 1)
+        self.assertEqual(len(previews), 1)
         self.assertEqual(self.mcp.call_count, 1)
 
 

@@ -23,6 +23,7 @@ from vestigia.runtime import CoreRuntime
 from vestigia.voice_authority import VoiceArchiveFile
 from vestigia.voice_continuity import VoiceScope
 from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionLimits
+from vestigia.voice_disclosure import VoiceRequestGrant
 
 MAX_FRAME = 128 * 1024
 
@@ -73,7 +74,8 @@ def main():
         bridge = GovernedSessionBridge(
             runtime, scope, bot_id=bot_id, limits=VoiceSessionLimits(15, 2, 4, 2, 5000, 1200, 20, 1000),
             consent=VoiceSessionConsent(True, True, True, True), files=[VoiceArchiveFile("live", "Shared/lantern.md", digest)],
-            disclosure_allowed=lambda *_: True, emit=emit)
+            disclosure_allowed=lambda *_: True,
+            context_review=lambda preview: VoiceRequestGrant.for_review(preview, approved=True), emit=emit)
         try:
             emit({"type": "hello"})
             while True:

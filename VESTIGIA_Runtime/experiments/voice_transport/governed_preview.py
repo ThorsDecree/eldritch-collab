@@ -8,6 +8,7 @@ from runtime_preview import message_from_snapshot
 from vestigia.runtime import CoreRuntime
 from vestigia.voice_authority import VoiceArchiveFile, VoiceDraft, VoiceReadAuthority
 from vestigia.voice_continuity import VoiceScope
+from vestigia.voice_disclosure import VoiceRequestGrant, VoiceRequestPreview
 from vestigia.voice_governor import VoiceSessionGovernor
 
 
@@ -20,6 +21,7 @@ class GovernedVoiceResult:
 
 def governed_preview(runtime: CoreRuntime, snapshot: dict[str, Any], *, governor: VoiceSessionGovernor,
                      files: Sequence[VoiceArchiveFile], disclosure_allowed: Callable[[VoiceScope, str], bool],
+                     context_review: Callable[[VoiceRequestPreview], VoiceRequestGrant | None],
                      model_route: str = "default", max_reads: int = 2) -> GovernedVoiceResult:
     if not isinstance(governor, VoiceSessionGovernor) or not isinstance(snapshot, dict):
         raise ValueError("voice governor and snapshot are required")
@@ -33,6 +35,7 @@ def governed_preview(runtime: CoreRuntime, snapshot: dict[str, Any], *, governor
     authority = VoiceReadAuthority(
         scope=governor.scope, delegation_id=delegation_id, files=files,
         active=governor.is_authorized, disclosure_allowed=disclosure_allowed,
+        context_review=context_review,
         audit_retention_consent=True, max_reads=max_reads,
         max_model_calls=governor.limits.model_calls_per_delegation,
     )

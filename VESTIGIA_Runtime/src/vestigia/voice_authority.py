@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Sequence
 
 from .voice_continuity import VoiceScope
+from .voice_disclosure import VoiceRequestGrant, VoiceRequestPreview, grant_matches, preview_voice_request
 
 
 class VoiceAccessDenied(PermissionError):
@@ -59,6 +60,7 @@ class VoiceReadAuthority:
     def __init__(self, *, scope: VoiceScope, delegation_id: str,
                  files: Sequence[VoiceArchiveFile], active: Callable[[VoiceScope, str], bool],
                  disclosure_allowed: Callable[[VoiceScope, str], bool],
+                 context_review: Callable[[VoiceRequestPreview], VoiceRequestGrant | None] | None = None,
                  audit_retention_consent: bool = False, max_reads: int = 2,
                  max_model_calls: int = 2) -> None:
         if audit_retention_consent is not True:
@@ -70,8 +72,8 @@ class VoiceReadAuthority:
             raise ValueError("invalid voice scope")
         if not isinstance(delegation_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", delegation_id):
             raise ValueError("invalid voice delegation")
-        if not callable(active) or not callable(disclosure_allowed):
-            raise VoiceAccessDenied("voice session and disclosure policy are required")
+        if not callable(active) or not callable(disclosure_allowed) or not callable(context_review):
+            raise VoiceAccessDenied("voice session, request review and disclosure policy are required")
         if type(max_reads) is not int or not 1 <= max_reads <= 4:
             raise ValueError("invalid voice read limit")
         if type(max_model_calls) is not int or not 1 <= max_model_calls <= 4:
@@ -93,10 +95,12 @@ class VoiceReadAuthority:
         self._files = MappingProxyType(approved)
         self._active = active
         self._disclosure_allowed = disclosure_allowed
+        self._context_review = context_review
         self._max_reads = max_reads
         self._reads = 0
         self._max_model_calls = max_model_calls
         self._model_calls = 0
+        self._reviewed_requests: set[str] = set()
         self._lock = Lock()
 
     @property
@@ -142,13 +146,37 @@ class VoiceReadAuthority:
         if not isinstance(source, str) or not isinstance(path, str) or (source, path) not in self._files:
             raise VoiceAccessDenied("voice Archive file is not approved")
 
-    def authorize_model_call(self, context: dict[str, Any]) -> None:
-        """Count application-level calls; SDK or network retries are separate."""
+    def authorize_model_call(self, request: Any, provider: Any, context: dict[str, Any]) -> None:
+        """Review the complete request and count this application-level call.
+
+        The reviewer is a trusted host callback. Its grant does not establish
+        actual human consent or prevent SDK retries and in-flight requests.
+        """
         self.check_active(context)
         with self._lock:
             if self._model_calls >= self._max_model_calls:
                 raise VoiceAccessDenied("voice model-call limit reached")
+        try:
+            self.check_active(request.metadata)
+            preview = preview_voice_request(self.scope, self.delegation_id, request, provider)
+            grant = self._context_review(preview)
+            self.check_active(context)
+            self.check_active(request.metadata)
+            current = preview_voice_request(self.scope, self.delegation_id, request, provider)
+            self.check_active(context)
+            self.check_active(request.metadata)
+        except Exception:
+            raise VoiceAccessDenied("voice provider request was not approved") from None
+        if not grant_matches(grant, preview) or current.sha256 != preview.sha256:
+            raise VoiceAccessDenied("voice provider request was not approved")
+        with self._lock:
+            if self._model_calls >= self._max_model_calls:
+                raise VoiceAccessDenied("voice model-call limit reached")
+            if preview.sha256 in self._reviewed_requests:
+                raise VoiceAccessDenied("voice provider request grant was already used")
+            self._reviewed_requests.add(preview.sha256)
             self._model_calls += 1
+        self.check_active(context)
 
     def authorize_request(self, spec: Any, payload: dict[str, Any], context: dict[str, Any]) -> None:
         if context.get("source_envelope") != "TOOL_ACTION":

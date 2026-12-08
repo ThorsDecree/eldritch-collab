@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from session_bridge import AudienceLease, GovernedSessionBridge
 from vestigia.db import ContinuityDB
 from vestigia.voice_authority import VoiceDraft
+from vestigia.voice_disclosure import VoiceRequestGrant
 from vestigia.voice_continuity import VoiceScope
 from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionLimits
 
@@ -77,7 +78,9 @@ class GovernedBridgeTests(unittest.TestCase):
             SimpleNamespace(db=db), self.scope, bot_id="bot-1",
             limits=VoiceSessionLimits(30, 2, 4, 2, 5000, 1200, 20, 1000),
             consent=VoiceSessionConsent(True, True, True, True), files=[],
-            disclosure_allowed=lambda *_: True, emit=self.events.put, lease_seconds=2.0)
+            disclosure_allowed=lambda *_: True,
+            context_review=lambda preview: VoiceRequestGrant.for_review(preview, approved=True),
+            emit=self.events.put, lease_seconds=2.0)
         self.addCleanup(self.bridge.close)
 
     def heartbeat(self, sequence=1, members=None):

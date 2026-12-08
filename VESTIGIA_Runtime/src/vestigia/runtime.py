@@ -1004,19 +1004,18 @@ class CoreRuntime:
                         "remaining_result_tokens": remaining_result_tokens,
                     },
                 )
-                if voice_authority is not None:
-                    voice_authority.authorize_model_call(metadata)
-                reply = self.provider.complete(
-                    ProviderRequest(
-                        turn_id=turn_id,
-                        model_route=model_route,
-                        messages=tuple(working),
-                        metadata={**metadata, "house_tool_round": round_index,
-                                  "runtime_earlier_tool_attempts": calls_used},
-                        cache_breakpoint=(context_assembly.cache_breakpoint
-                                          if context_assembly is not None else None),
-                    )
+                request = ProviderRequest(
+                    turn_id=turn_id,
+                    model_route=model_route,
+                    messages=tuple(dict(item) for item in working),
+                    metadata={**metadata, "house_tool_round": round_index,
+                              "runtime_earlier_tool_attempts": calls_used},
+                    cache_breakpoint=(context_assembly.cache_breakpoint
+                                      if context_assembly is not None else None),
                 )
+                if voice_authority is not None:
+                    voice_authority.authorize_model_call(request, self.provider, metadata)
+                reply = self.provider.complete(request)
                 if voice_authority is not None:
                     voice_authority.check_active(metadata)
                 self.model_approval.check(
