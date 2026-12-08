@@ -1,0 +1,57 @@
+"""Synthetic governed Runtime preview; no Discord connection or IPC."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable, Sequence
+
+from runtime_preview import message_from_snapshot
+from vestigia.runtime import CoreRuntime
+from vestigia.voice_authority import VoiceArchiveFile, VoiceDraft, VoiceReadAuthority
+from vestigia.voice_continuity import VoiceScope
+from vestigia.voice_governor import VoiceSessionGovernor
+
+
+@dataclass(frozen=True)
+class GovernedVoiceResult:
+    status: str
+    draft: VoiceDraft | None = None
+    previous_status: str | None = None
+
+
+def governed_preview(runtime: CoreRuntime, snapshot: dict[str, Any], *, governor: VoiceSessionGovernor,
+                     files: Sequence[VoiceArchiveFile], disclosure_allowed: Callable[[VoiceScope, str], bool],
+                     model_route: str = "default", max_reads: int = 2) -> GovernedVoiceResult:
+    if not isinstance(governor, VoiceSessionGovernor) or not isinstance(snapshot, dict):
+        raise ValueError("voice governor and snapshot are required")
+    if (runtime.db.path.resolve() != governor.db.path.resolve() or
+            runtime.resident_id != governor.scope.resident_id or runtime.room_id != governor.scope.room_id):
+        raise ValueError("voice governor does not match the Runtime home")
+    delegation_id = snapshot.get("delegationId")
+    message = message_from_snapshot(governor.scope, snapshot, delegation_id=delegation_id)
+    # Validate the authority before claiming a request. Its active callback will
+    # only become true once the governor has atomically claimed that ID.
+    authority = VoiceReadAuthority(
+        scope=governor.scope, delegation_id=delegation_id, files=files,
+        active=governor.is_authorized, disclosure_allowed=disclosure_allowed,
+        audit_retention_consent=True, max_reads=max_reads,
+        max_model_calls=governor.limits.model_calls_per_delegation,
+    )
+    claim = governor.claim(delegation_id)
+    if claim.status == "duplicate":
+        return GovernedVoiceResult("duplicate", previous_status=claim.previous_status)
+    try:
+        draft = runtime.preview_voice_draft(message, authority=authority, model_route=model_route)
+    except BaseException:
+        try:
+            governor.finish(delegation_id, "uncertain")
+        except Exception:
+            # A persisted claimed state also prevents a retry and means unknown.
+            pass
+        raise
+    if not governor.is_session_active():
+        governor.finish(delegation_id, "suppressed")
+        return GovernedVoiceResult("suppressed")
+    governor.finish(delegation_id, "completed")
+    if not governor.is_session_active():
+        return GovernedVoiceResult("suppressed")
+    return GovernedVoiceResult("completed", draft=draft)

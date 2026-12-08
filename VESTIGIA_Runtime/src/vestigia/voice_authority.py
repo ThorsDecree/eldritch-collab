@@ -59,7 +59,8 @@ class VoiceReadAuthority:
     def __init__(self, *, scope: VoiceScope, delegation_id: str,
                  files: Sequence[VoiceArchiveFile], active: Callable[[VoiceScope, str], bool],
                  disclosure_allowed: Callable[[VoiceScope, str], bool],
-                 audit_retention_consent: bool = False, max_reads: int = 2) -> None:
+                 audit_retention_consent: bool = False, max_reads: int = 2,
+                 max_model_calls: int = 2) -> None:
         if audit_retention_consent is not True:
             raise VoiceAccessDenied("voice audit retention consent is required")
         if not isinstance(scope, VoiceScope) or not all(
@@ -73,6 +74,8 @@ class VoiceReadAuthority:
             raise VoiceAccessDenied("voice session and disclosure policy are required")
         if type(max_reads) is not int or not 1 <= max_reads <= 4:
             raise ValueError("invalid voice read limit")
+        if type(max_model_calls) is not int or not 1 <= max_model_calls <= 4:
+            raise ValueError("invalid voice model-call limit")
         if not isinstance(files, (tuple, list)) or not 1 <= len(files) <= 32:
             raise ValueError("invalid voice file grants")
         approved: dict[tuple[str, str], str] = {}
@@ -92,6 +95,8 @@ class VoiceReadAuthority:
         self._disclosure_allowed = disclosure_allowed
         self._max_reads = max_reads
         self._reads = 0
+        self._max_model_calls = max_model_calls
+        self._model_calls = 0
         self._lock = Lock()
 
     @property
@@ -136,6 +141,14 @@ class VoiceReadAuthority:
         source, path = payload.get("source"), payload.get("path")
         if not isinstance(source, str) or not isinstance(path, str) or (source, path) not in self._files:
             raise VoiceAccessDenied("voice Archive file is not approved")
+
+    def authorize_model_call(self, context: dict[str, Any]) -> None:
+        """Count application-level calls; SDK or network retries are separate."""
+        self.check_active(context)
+        with self._lock:
+            if self._model_calls >= self._max_model_calls:
+                raise VoiceAccessDenied("voice model-call limit reached")
+            self._model_calls += 1
 
     def authorize_request(self, spec: Any, payload: dict[str, Any], context: dict[str, Any]) -> None:
         if context.get("source_envelope") != "TOOL_ACTION":

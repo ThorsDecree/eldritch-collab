@@ -11,14 +11,12 @@ from evidence_bridge import snapshot_to_evidence
 from vestigia.models import NormalizedMessage
 from vestigia.runtime import CoreRuntime
 from vestigia.voice_authority import VoiceAccessDenied, VoiceDraft, VoiceReadAuthority
+from vestigia.voice_continuity import VoiceScope
 
 
-def preview_snapshot(runtime: CoreRuntime, snapshot: dict[str, Any], *,
-                     authority: VoiceReadAuthority, model_route: str = "default") -> VoiceDraft:
-    if not isinstance(authority, VoiceReadAuthority):
-        raise VoiceAccessDenied("voice authority is required")
-    snapshot_to_evidence(authority.scope, snapshot)
-    if snapshot["delegationId"] != authority.delegation_id:
+def message_from_snapshot(scope: VoiceScope, snapshot: dict[str, Any], *, delegation_id: str) -> NormalizedMessage:
+    snapshot_to_evidence(scope, snapshot)
+    if snapshot["delegationId"] != delegation_id:
         raise VoiceAccessDenied("voice delegation does not match the authorized request")
     fresh = snapshot["freshInputSequences"]
     if (not isinstance(fresh, list) or not fresh or len(fresh) > 100 or
@@ -33,6 +31,13 @@ def preview_snapshot(runtime: CoreRuntime, snapshot: dict[str, Any], *,
     text = "".join(fragment["text"] for fragment in selected)
     if not text.strip():
         raise VoiceAccessDenied("fresh voice input is empty")
-    message = NormalizedMessage(content=text, interface="discord_voice", speaker_id=authority.scope.participant_id,
-                                room_id=authority.scope.room_id)
+    return NormalizedMessage(content=text, interface="discord_voice", speaker_id=scope.participant_id,
+                             room_id=scope.room_id)
+
+
+def preview_snapshot(runtime: CoreRuntime, snapshot: dict[str, Any], *,
+                     authority: VoiceReadAuthority, model_route: str = "default") -> VoiceDraft:
+    if not isinstance(authority, VoiceReadAuthority):
+        raise VoiceAccessDenied("voice authority is required")
+    message = message_from_snapshot(authority.scope, snapshot, delegation_id=authority.delegation_id)
     return runtime.preview_voice_draft(message, authority=authority, model_route=model_route)

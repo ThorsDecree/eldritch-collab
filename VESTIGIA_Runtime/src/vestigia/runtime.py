@@ -1004,6 +1004,8 @@ class CoreRuntime:
                         "remaining_result_tokens": remaining_result_tokens,
                     },
                 )
+                if voice_authority is not None:
+                    voice_authority.authorize_model_call(metadata)
                 reply = self.provider.complete(
                     ProviderRequest(
                         turn_id=turn_id,

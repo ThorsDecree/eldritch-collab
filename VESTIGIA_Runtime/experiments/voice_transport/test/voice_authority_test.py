@@ -13,6 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from governed_preview import governed_preview
 from runtime_preview import preview_snapshot
 from vestigia.bell_retrieval import resolve_retrieval_request
 from vestigia.config import load_config
@@ -24,6 +25,17 @@ from vestigia.providers.fake import FakeProvider
 from vestigia.runtime import CoreRuntime
 from vestigia.voice_authority import VoiceAccessDenied, VoiceArchiveFile, VoiceReadAuthority
 from vestigia.voice_continuity import VoiceScope
+from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionGovernor, VoiceSessionLimits
+
+
+class ManualTimer:
+    def __init__(self, _delay, callback):
+        self.callback = callback
+        self.cancelled = False
+    def start(self):
+        pass
+    def cancel(self):
+        self.cancelled = True
 
 
 class VoiceAuthorityTests(unittest.TestCase):
@@ -79,10 +91,11 @@ class VoiceAuthorityTests(unittest.TestCase):
         }, "text_blocks": [], "image_blocks": []}
 
     def authority(self, *, active=lambda _scope, _delegation: True,
-                  disclosure=lambda _scope, _text: True, max_reads=2):
+                  disclosure=lambda _scope, _text: True, max_reads=2, max_model_calls=2):
         return VoiceReadAuthority(scope=self.scope, delegation_id="delegation-1",
             files=[VoiceArchiveFile("live", self.path, self.digest)], active=active,
-            disclosure_allowed=disclosure, audit_retention_consent=True, max_reads=max_reads)
+            disclosure_allowed=disclosure, audit_retention_consent=True, max_reads=max_reads,
+            max_model_calls=max_model_calls)
 
     def action(self, **overrides):
         return {"action": "mcp.archive.read_text", "source": "live", "path": self.path,
@@ -103,6 +116,32 @@ class VoiceAuthorityTests(unittest.TestCase):
     @staticmethod
     def envelope(payload, kind="TOOL_ACTION"):
         return "[[" + kind + " " + json.dumps(payload) + "]]"
+
+    def snapshot(self):
+        def fragment(event_id, sequence, kind, participant, text):
+            return {"eventId": event_id, "sequence": sequence, "kind": kind,
+                    "participantId": participant, "text": text, "startMs": sequence,
+                    "endMs": sequence + 1, "delivery": None if participant else "unknown"}
+        return {"sessionId": self.scope.session_id, "guildId": self.scope.guild_id,
+                "channelId": self.scope.channel_id, "participantId": self.scope.participant_id,
+                "delegationId": "delegation-1", "offsetMs": 50,
+                "fragments": [fragment("old", 1, "participant_transcript", "human-1", "Old request."),
+                              fragment("part-1", 2, "participant_transcript", "human-1", "Find"),
+                              fragment("space", 3, "participant_transcript", "human-1", " "),
+                              fragment("output", 4, "generated_audio_transcript", None, "Unheard fixture."),
+                              fragment("part-2", 5, "participant_transcript", "human-1", "lantern")],
+                "freshInputSequences": [2, 3, 5], "transcriptCompleteness": "provisional",
+                "generatedAudioDelivery": "unknown"}
+
+    def governor(self, disconnect=None):
+        session = VoiceSessionGovernor.open(
+            self.runtime.db, self.scope, bot_id="bot-1", consent=VoiceSessionConsent(True, True, True, True),
+            limits=VoiceSessionLimits(30, 2, 4, 2, 5000, 1200, 20, 1000),
+            audience_ok=lambda *_: True, disconnect=disconnect or (lambda _reason: True),
+            timer_factory=ManualTimer,
+        )
+        self.addCleanup(session.stop)
+        return session
 
     def test_authorized_read_uses_existing_tool_pipeline_and_returns_only_a_draft(self):
         (reply, _receipts, attachments, reactions), assembly = self.run_turn(
@@ -136,20 +175,7 @@ class VoiceAuthorityTests(unittest.TestCase):
         self.context_retrieve.assert_not_called()
 
     def test_snapshot_uses_only_fresh_attributed_speech_and_preserves_spaces(self):
-        def fragment(event_id, sequence, kind, participant, text):
-            return {"eventId": event_id, "sequence": sequence, "kind": kind,
-                    "participantId": participant, "text": text, "startMs": sequence,
-                    "endMs": sequence + 1, "delivery": None if participant else "unknown"}
-        snapshot = {"sessionId": self.scope.session_id, "guildId": self.scope.guild_id,
-                    "channelId": self.scope.channel_id, "participantId": self.scope.participant_id,
-                    "delegationId": "delegation-1", "offsetMs": 50,
-                    "fragments": [fragment("old", 1, "participant_transcript", "human-1", "Old request."),
-                                  fragment("part-1", 2, "participant_transcript", "human-1", "Find"),
-                                  fragment("space", 3, "participant_transcript", "human-1", " "),
-                                  fragment("output", 4, "generated_audio_transcript", None, "Unheard fixture."),
-                                  fragment("part-2", 5, "participant_transcript", "human-1", "lantern")],
-                    "freshInputSequences": [2, 3, 5], "transcriptCompleteness": "provisional",
-                    "generatedAudioDelivery": "unknown"}
+        snapshot = self.snapshot()
         self.provider.replies.extend([self.envelope(self.action()), "The synthetic lantern is blue."])
         draft = preview_snapshot(self.runtime, snapshot, authority=self.authority())
         self.assertEqual(draft.delivery, "unknown")
@@ -160,6 +186,77 @@ class VoiceAuthorityTests(unittest.TestCase):
         for bad in ([4], [2, 2], [2, 99]):
             with self.subTest(fresh=bad), self.assertRaises(VoiceAccessDenied):
                 preview_snapshot(self.runtime, {**snapshot, "freshInputSequences": bad}, authority=self.authority())
+
+    def test_governed_preview_claims_once_and_never_replays_a_draft(self):
+        session = self.governor()
+        self.provider.replies.extend([self.envelope(self.action()), "The synthetic lantern is blue."])
+        file = VoiceArchiveFile("live", self.path, self.digest)
+        first = governed_preview(self.runtime, self.snapshot(), governor=session, files=[file],
+                                 disclosure_allowed=lambda *_: True)
+        self.assertEqual(first.status, "completed")
+        self.assertEqual(first.draft.delivery, "unknown")
+        duplicate = governed_preview(self.runtime, self.snapshot(), governor=session, files=[file],
+                                     disclosure_allowed=lambda *_: True)
+        self.assertEqual((duplicate.status, duplicate.previous_status, duplicate.draft),
+                         ("duplicate", "completed", None))
+        self.assertEqual(len(self.provider.requests), 2)
+        self.assertEqual(self.mcp.call_count, 1)
+        self.assertEqual(self.runtime.db.recent_turns(self.runtime.resident_id, self.runtime.room_id, 10), [])
+        with self.runtime.db.connect() as connection:
+            rows = connection.execute("SELECT * FROM voice_delegation_claims").fetchall()
+        self.assertNotIn("Find lantern", str([dict(row) for row in rows]))
+
+    def test_governed_revocation_during_provider_call_suppresses_result(self):
+        disconnects = []
+        session = self.governor(disconnect=lambda reason: disconnects.append(reason) or True)
+        self.provider.replies.extend([self.envelope(self.action()), "should not run"])
+        complete = self.provider.complete
+        def revoke(request):
+            reply = complete(request)
+            session.stop("consent_withdrawn")
+            return reply
+        with patch.object(self.provider, "complete", side_effect=revoke):
+            with self.assertRaises(VoiceAccessDenied):
+                governed_preview(self.runtime, self.snapshot(), governor=session,
+                                 files=[VoiceArchiveFile("live", self.path, self.digest)],
+                                 disclosure_allowed=lambda *_: True)
+        self.assertEqual(disconnects, ["consent_withdrawn"])
+        self.assertEqual(VoiceSessionGovernor.inspect_claim(self.runtime.db, self.scope, "delegation-1"),
+                         "uncertain")
+        self.assertEqual(len(self.provider.requests), 1)
+        self.mcp.assert_not_called()
+
+    def test_governed_audience_change_during_mcp_suppresses_result(self):
+        disconnects = []
+        session = self.governor(disconnect=lambda reason: disconnects.append(reason) or True)
+        self.provider.replies.extend([self.envelope(self.action()), "should not run"])
+        def new_participant(*_args, **_kwargs):
+            session.observe_members(guild_id="guild-1", channel_id="channel-1",
+                                    member_ids=["human-1", "bot-1", "new-person"])
+            return self.result
+        with patch.object(VestigiaArchiveMcpSource, "call_tool", side_effect=new_participant):
+            with self.assertRaises(VoiceAccessDenied):
+                governed_preview(self.runtime, self.snapshot(), governor=session,
+                                 files=[VoiceArchiveFile("live", self.path, self.digest)],
+                                 disclosure_allowed=lambda *_: True)
+        self.assertEqual(disconnects, ["audience_changed"])
+        self.assertEqual(VoiceSessionGovernor.inspect_claim(self.runtime.db, self.scope, "delegation-1"),
+                         "uncertain")
+        self.assertEqual(len(self.provider.requests), 1)
+        self.assertEqual(self.runtime.db.recent_turns(self.runtime.resident_id, self.runtime.room_id, 10), [])
+
+    def test_invalid_governed_snapshot_does_not_claim_or_dispatch(self):
+        session = self.governor()
+        snapshot = self.snapshot()
+        snapshot["freshInputSequences"] = [4]
+        with self.assertRaises(VoiceAccessDenied):
+            governed_preview(self.runtime, snapshot, governor=session,
+                             files=[VoiceArchiveFile("live", self.path, self.digest)],
+                             disclosure_allowed=lambda *_: True)
+        self.assertIsNone(VoiceSessionGovernor.inspect_claim(self.runtime.db, self.scope, "delegation-1"))
+        self.assertEqual(session.meter()["reserved_model_calls"], 0)
+        self.assertEqual(self.provider.requests, [])
+        self.mcp.assert_not_called()
 
     def test_preview_checks_admission_before_context_and_refuses_first_statement_homes(self):
         message = NormalizedMessage(content="synthetic", interface="discord_voice",
@@ -347,6 +444,13 @@ class VoiceAuthorityTests(unittest.TestCase):
         self.runtime.house.dispatch(self.action(), context=context)
         with self.assertRaises(VoiceAccessDenied):
             self.runtime.house.dispatch(self.action(), context=context)
+        self.assertEqual(self.mcp.call_count, 1)
+
+    def test_application_model_call_limit_stops_before_the_next_call(self):
+        with self.assertRaises(VoiceAccessDenied):
+            self.run_turn([self.envelope(self.action()), "should not run"],
+                          self.authority(max_model_calls=1))
+        self.assertEqual(len(self.provider.requests), 1)
         self.assertEqual(self.mcp.call_count, 1)
 
 
