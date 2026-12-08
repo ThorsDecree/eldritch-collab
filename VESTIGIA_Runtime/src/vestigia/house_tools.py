@@ -2585,13 +2585,14 @@ class HousePort:
                 if not overlap:
                     continue
                 reference = str(turn["id"])
+                voice_evidence = turn.get("interface") == "voice_evidence"
                 cards.append(
                     {
                         "reference": reference,
                         "type": "conversation_turn",
-                        "title": f"{turn['speaker_role']} · {turn['created_at']}",
+                        "title": f"{'voice evidence' if voice_evidence else turn['speaker_role']} · {turn['created_at']}",
                         "excerpt": self.counter.trim(content, 180),
-                        "authority": "verbatim_transcript",
+                        "authority": "voice_evidence_provisional" if voice_evidence else "verbatim_transcript",
                         "why_shown": f"matched: {', '.join(sorted(overlap)[:6])}",
                     }
                 )

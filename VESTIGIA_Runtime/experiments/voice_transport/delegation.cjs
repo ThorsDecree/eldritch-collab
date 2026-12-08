@@ -70,6 +70,7 @@ class LiveDelegationCoordinator {
     this.events.set(event.event_id, signature);
     this.textBytes += bytes;
     this.fragments.push({
+      eventId: event.event_id,
       sequence: ++this.sequence,
       kind: event.type === "session.input_transcript.delta" ? "participant_transcript" : "generated_audio_transcript",
       participantId: event.type === "session.input_transcript.delta" ? this.participantId : null,

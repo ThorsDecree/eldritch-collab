@@ -36,6 +36,7 @@ test("a delayed transcript is assembled in delivery order with uncertain spoken 
   assert.equal(request.guildId, "guild_1");
   assert.equal(request.channelId, "channel_1");
   assert.equal(request.transcriptCompleteness, "provisional");
+  assert.deepEqual(request.fragments.map((x) => x.eventId), ["evt_1", "evt_2", "evt_3"]);
   assert.equal(request.fragments.filter((x) => x.kind === "participant_transcript").map((x) => x.text).join(""), "Find the lantern");
   assert.equal(request.fragments.find((x) => x.kind === "generated_audio_transcript").delivery, "unknown");
   assert.equal(observed.sends.length, 1);
