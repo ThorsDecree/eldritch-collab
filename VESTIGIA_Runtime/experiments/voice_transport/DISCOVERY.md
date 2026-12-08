@@ -1,0 +1,36 @@
+# Voice Foundry discovery: first transport slice
+
+Inspection date: 2026-12-07. Runtime repository baseline: `1d9d766d38a6cc5519774c615b8fc9e87aad6d71`. The following describes inspected code and published contracts, not a completed Live integration.
+
+## Runtime and Bridge seams
+
+* The Runtime Discord adapter normalizes messages with participant, channel, guild, external ID, and interface metadata and calls `CoreRuntime.chat`. Existing Discord user/channel checks and message-delivery controls do not automatically authorize a voice channel, its current audience, or voice-originated capabilities.
+* `CoreRuntime.chat` takes a lock and uses the normal context assembler, model-approval gate and tool pipeline. `_chat_core_unlocked` writes the user turn before inference and the generated assistant turn before the Discord adapter delivers it. A voice bridge must account for this persistence before it can accurately represent an interrupted or paraphrased response, and must avoid duplicate calls/inserts. A fresh message interface string alone is not a complete authorization or delivery contract.
+* The context assembler and provider call preserve a prompt-cache breakpoint; resident context controls constrain verbatim and compressed history. Voice delegation should call the existing pipeline without prepending a changing voice transcript to the stable identity prefix or creating a second memory authority.
+* Daemon-Bridge currently builds separate `SocratesService` instances with their own profiles, history, and prompt-tail controls. Its Discord adapter also uses `discord.py`. Multi-resident voice will need separate resident context and channel arbitration; this probe does not integrate with it.
+
+## GPT-Live contract
+
+* The [Live WebSocket guide](https://developers.openai.com/api/docs/guides/voice-websockets) uses `wss://api.openai.com/v1/live/sessions`, a `session.start` event, and then `session.input_audio.append` / `session.output_audio.delta`. The default PCM format is mono signed 16-bit, 24 kHz. Discord's Opus pipeline commonly uses 48 kHz stereo PCM, so conversion and bounded queues are future work.
+* For [client delegation](https://developers.openai.com/api/docs/guides/live-delegation), `session.delegation.created` contains an ID, target, and offset, **not the task text**. The application must use transcript fragments and its own task state, preserve attribution, handle corrections and deduplicate by delegation ID. The provider can continue speaking while the backend runs.
+* `session.commentary.append` is designed for the model to paraphrase and has a 500-token limit per append. For wording that must be exact, OpenAI advises checking output and using application-controlled playback when exactness or verified delivery is required. Backend text, generated transcript, queued audio, and estimated delivered audio are separate evidence.
+* `store: false` disables the stored Live-session/recording feature. It does not by itself disable standard [abuse-monitoring retention](https://developers.openai.com/api/docs/guides/your-data), which may include customer content for up to 30 days unless approved controls apply. Voice participants must be informed before their audio is sent.
+* The primary WebSocket output audio has no output timing fields or output-audio-done event. Track playback locally; transcript timestamps do not prove what a listener heard. Close with `session.close`, wait for `session.closed` and its final usage when possible, and mark final usage unknown if the terminal event is missing. Client-owned backend work needs its own cancellation policy.
+* [Prompt-to-voice](https://developers.openai.com/api/docs/guides/custom-voices) is described as available to API customers for GPT-Live, and creating a prompt voice is free; its use in a Live session is billed normally. Prompt-created voices are not supported by the Text-to-Speech, Realtime, or Chat Completions APIs. Recording-derived voices have separate access and consent requirements. Actual project permissions and entitlements must be verified before use.
+* [Published pricing](https://developers.openai.com/api/docs/pricing) lists GPT-Live-1.1 active time at $0.05/minute, billed per second, with backend use separate. Standby pricing is a WebRTC paused-inference feature; do not assume a WebSocket session qualifies. A local cost meter is an estimate, not an account spending cap. OpenAI's [subscription-credit guide](https://developers.openai.com/api/docs/guides/chatgpt-api-credits) says that eligible subscription API grants cover GPT-Live usage in the linked organization; verify the specific project and current available balance separately.
+
+## Deferred before a broader or Runtime-integrated session
+
+1. Extend the private Discord test to repeated sessions and adverse membership/permission changes. One successful session does not establish reliable DAVE receive behavior.
+2. Confirm that the specific Live project's charges are applied to the intended organization's available credits. Model visibility and a successful Live session do not establish which credit grant was used.
+3. Define an explicit voice-channel permission policy, informed participant consent, new-participant handling, lifetime and estimated spending ceiling, and shutdown/error behavior before forwarding audio to a provider.
+4. Design transcript retention and interrupted-delivery reconciliation around Runtime's existing durable turns and authorization. Do not present backend text as speech heard by participants. Protect private context and tool results from an audible audience.
+5. Compare a full-duplex Live client-delegation path with a separate STT -> Runtime -> TTS path on latency, interruption behavior, identity preservation, actual costs, and availability of the desired voice. Neither option by itself proves exact audio delivery.
+
+## Observed private experiments
+
+On 2026-12-07, one consenting participant tested the standalone probes in a restricted Discord voice channel. The participant reported hearing the synthesized test tone. A separate receive probe decoded 610 Opus packets, 500 with signal, and disconnected at its deadline. These counts do not contain or establish a transcript.
+
+An initial GPT-Live session started and finalized after three reported seconds, but hit the probe's input-queue limit before the participant heard a response. After increasing the still-bounded queue, a second session ran for 22 reported seconds and closed at the deadline. The participant reported hearing and conversing with the stock voice. The two sessions reported 25 seconds of Live usage in total; at the published active rate, that is approximately 2.1 US cents, with no backend calls. This is an estimate, not a billing receipt.
+
+After that successful test, the input clock was changed to use a monotonic schedule with bounded catch-up because the observed timer sent fewer 20 ms input frames than elapsed wall time suggested. The revised clock passed synthetic tests and a real loopback WebSocket test, but has not yet been tested in another live Discord/OpenAI session. These results do not establish reliable interruptions, accurate heard-text accounting, resident identity, Archive retrieval, or Runtime integration.

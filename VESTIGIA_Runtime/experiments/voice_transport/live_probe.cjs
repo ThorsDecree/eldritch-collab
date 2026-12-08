@@ -1,0 +1,233 @@
+"use strict";
+
+const { PassThrough } = require("node:stream");
+const { Client, GatewayIntentBits, ChannelType, Events } = require("discord.js");
+const voice = require("@discordjs/voice");
+const OpusScript = require("opusscript");
+const WebSocket = require("ws");
+const { participantsAreAllowed, enforceParticipants, makeGuard, hasSignal } = require("./policy.cjs");
+const { Stereo48ToMono24, Mono24ToStereo48 } = require("./audio.cjs");
+const { parseLiveArgs, InputQueue, AudioPacer, sessionStart } = require("./live_policy.cjs");
+
+class Stopped extends Error {}
+function whileActive(promise, guard) {
+  return Promise.race([promise, guard.stopped.then((why) => { throw new Stopped(why); })]);
+}
+
+async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
+  const DiscordClient = dependencies.Client || Client;
+  const Socket = dependencies.WebSocket || WebSocket;
+  const transport = dependencies.voice || voice;
+  const Decoder = dependencies.OpusScript || OpusScript;
+  const channelTypes = dependencies.ChannelType || ChannelType;
+  const log = dependencies.log || console.log;
+  const client = new DiscordClient({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
+  const queue = new InputQueue();
+  const inputConverter = new Stereo48ToMono24();
+  const outputConverter = new Mono24ToStereo48();
+  let guild, connection, stream, decoder, player, resource, output, socket, inputTimer, closeTimer;
+  let voiceReady = false, started = false, finalized = false, settled = false;
+  let latestUsageSeconds = null, inputPackets = 0, outputChunks = 0, errorCode = null;
+  let inputFramesSent = 0, inputAudioBytes = 0, maxInputPacketBytes = 0, peakQueueBytes = 0;
+  let outputSignalChunks = 0, playbackMilliseconds = 0;
+  const playerStates = new Set();
+  let resolveFinal;
+  const finalEvent = new Promise((resolve) => { resolveFinal = resolve; });
+  function settleFinal() { if (!settled) { settled = true; clearTimeout(closeTimer); resolveFinal(); } }
+  function closeProvider() {
+    if (!socket) { settleFinal(); return; }
+    if (finalized) { try { socket.close(); } catch {} settleFinal(); return; }
+    if (started && socket.readyState === Socket.OPEN) {
+      try {
+        socket.send(JSON.stringify({ type: "session.close" }));
+        closeTimer = setTimeout(() => { try { socket.terminate(); } catch {} settleFinal(); }, dependencies.closeTimeoutMs || 5000);
+        return;
+      } catch {}
+    }
+    try { socket.terminate(); } catch {}
+    settleFinal();
+  }
+  const guard = makeGuard(options.seconds, () => {
+    clearInterval(inputTimer);
+    queue.clear();
+    try { stream?.destroy(); } catch {}
+    try { decoder?.delete(); } catch {}
+    if (Number.isFinite(resource?.playbackDuration)) playbackMilliseconds = resource.playbackDuration;
+    try { player?.stop(true); } catch {}
+    try { output?.destroy(); } catch {}
+    try { connection?.destroy(); } catch {}
+    try { client.destroy(); } catch {}
+    closeProvider();
+  });
+  const stopBySignal = () => guard.stop("operator_cancelled");
+  process.once("SIGINT", stopBySignal);
+  process.once("SIGTERM", stopBySignal);
+  client.on("error", () => guard.stop("discord_gateway_error"));
+  client.on("shardDisconnect", () => guard.stop("discord_gateway_disconnected"));
+  client.on("voiceStateUpdate", (oldState, newState) => {
+    if (!guild || !client.user || !guard.active) return;
+    if (newState?.channelId === options.channel && newState.id !== options.participant &&
+      newState.id !== client.user.id) return guard.stop("membership_changed");
+    if (oldState?.channelId === options.channel && newState?.channelId !== options.channel &&
+      (oldState.id === options.participant || (voiceReady && oldState.id === client.user.id))) {
+      return guard.stop("membership_changed");
+    }
+    enforceParticipants(guild.voiceStates.cache.values(), options.channel,
+      options.participant, client.user.id, guard, voiceReady);
+  });
+
+  try {
+    const ready = new Promise((resolve) => {
+      if (client.isReady()) resolve(); else client.once(Events.ClientReady, resolve);
+    });
+    const login = client.login(discordToken);
+    login.then(() => { if (!guard.active) client.destroy(); }, () => {});
+    await whileActive(login, guard);
+    await whileActive(ready, guard);
+    if (!client.user || client.user.id === options.participant) throw new Error("invalid_test_bot");
+    guild = await whileActive(client.guilds.fetch(options.guild), guard);
+    const channel = await whileActive(guild.channels.fetch(options.channel), guard);
+    if (!channel || channel.type !== channelTypes.GuildVoice) throw new Error("invalid_voice_channel");
+    if ([...guild.voiceStates.cache.values()].some((s) => s.id === client.user.id && s.channelId)) {
+      throw new Error("bot_already_in_voice");
+    }
+    if (!participantsAreAllowed(guild.voiceStates.cache.values(), options.channel,
+      options.participant, client.user.id)) throw new Error("participant_not_alone");
+    connection = transport.joinVoiceChannel({ guildId: options.guild, channelId: options.channel,
+      adapterCreator: guild.voiceAdapterCreator, selfDeaf: false, selfMute: false });
+    connection.on("error", () => guard.stop("voice_connection_error"));
+    connection.on("stateChange", (_old, next) => {
+      if (guard.active && (next.status === transport.VoiceConnectionStatus.Disconnected ||
+        next.status === transport.VoiceConnectionStatus.Destroyed)) guard.stop("voice_connection_lost");
+    });
+    await whileActive(transport.entersState(connection, transport.VoiceConnectionStatus.Ready, 15000), guard);
+    if (!enforceParticipants(guild.voiceStates.cache.values(), options.channel,
+      options.participant, client.user.id, guard, true)) throw new Stopped(guard.reason);
+    voiceReady = true;
+
+    socket = new Socket("wss://api.openai.com/v1/live/sessions", {
+      headers: { Authorization: `Bearer ${apiKey}` }, maxPayload: 1024 * 1024,
+    });
+    socket.on("open", () => {
+      if (!guard.active) return socket.terminate();
+      if (!enforceParticipants(guild.voiceStates.cache.values(), options.channel,
+        options.participant, client.user.id, guard, true)) return;
+      try { socket.send(JSON.stringify(sessionStart())); }
+      catch { guard.stop("provider_send_error"); }
+    });
+    socket.on("error", () => guard.stop("provider_connection_error"));
+    socket.on("close", () => { settleFinal(); if (guard.active) guard.stop("provider_connection_lost"); });
+    socket.on("message", (data) => {
+      let event;
+      try { event = JSON.parse(data.toString()); } catch { return guard.stop("invalid_provider_event"); }
+      if (event.type === "session.closed") {
+        finalized = true;
+        if (Number.isFinite(event.usage?.seconds)) latestUsageSeconds = event.usage.seconds;
+        settleFinal();
+        if (guard.active) guard.stop("provider_closed");
+        else { try { socket.close(); } catch {} }
+        return;
+      }
+      if (event.type === "session.usage.updated" && Number.isFinite(event.usage?.seconds)) {
+        latestUsageSeconds = event.usage.seconds;
+        if (latestUsageSeconds * 5 / 60 >= options.budgetCents) guard.stop("budget_allowance");
+        return;
+      }
+      if (!guard.active) return;
+      if (event.type === "error") {
+        const code = event.error?.code;
+        if (typeof code === "string" && /^[a-zA-Z0-9_]{1,60}$/.test(code)) errorCode = code;
+        return guard.stop("provider_error");
+      }
+      if (event.type === "session.started" && !started) {
+        if (event.session?.store === true) return guard.stop("unexpected_provider_storage");
+        if (!enforceParticipants(guild.voiceStates.cache.values(), options.channel,
+          options.participant, client.user.id, guard, true)) return;
+        started = true;
+        try {
+          decoder = new Decoder(48000, 2, Decoder.Application.AUDIO);
+          stream = connection.receiver.subscribe(options.participant, { end: { behavior: transport.EndBehaviorType.Manual } });
+          stream.on("error", () => guard.stop("receive_error"));
+          stream.on("data", (packet) => {
+            if (!guard.active || !enforceParticipants(guild.voiceStates.cache.values(), options.channel,
+              options.participant, client.user.id, guard, true)) return;
+            try {
+              const decoded = decoder.decode(packet);
+              inputAudioBytes += decoded.length;
+              maxInputPacketBytes = Math.max(maxInputPacketBytes, decoded.length);
+              const pcm = inputConverter.convert(decoded);
+              peakQueueBytes = Math.max(peakQueueBytes, queue.data.length + pcm.length);
+              if (!queue.push(pcm)) return guard.stop("input_buffer_exceeded");
+              inputPackets++;
+            } catch { guard.stop("decode_error"); }
+          });
+          output = new PassThrough({ highWaterMark: 384000 });
+          output.on("error", () => guard.stop("playback_error"));
+          player = transport.createAudioPlayer();
+          player.on("error", () => guard.stop("playback_error"));
+          player.on("stateChange", (_old, next) => { if (next?.status) playerStates.add(next.status); });
+          connection.subscribe(player);
+          resource = transport.createAudioResource(output, { inputType: transport.StreamType.Raw });
+          player.play(resource);
+          if (!guard.active) return;
+          const pacer = new AudioPacer(performance.now());
+          inputTimer = setInterval(() => {
+            if (!guard.active || socket.readyState !== Socket.OPEN) return;
+            if (!enforceParticipants(guild.voiceStates.cache.values(), options.channel,
+              options.participant, client.user.id, guard, true)) return;
+            if (socket.bufferedAmount > 128000) return guard.stop("provider_buffer_exceeded");
+            try {
+              const due = pacer.poll(performance.now());
+              if (due.stalled) return guard.stop("input_clock_stalled");
+              for (let i = 0; i < due.frames; i++) {
+                socket.send(JSON.stringify({ type: "session.input_audio.append", audio: queue.take().toString("base64") }));
+                inputFramesSent++;
+              }
+            }
+            catch { guard.stop("provider_send_error"); }
+          }, 10);
+          log("Live test active. Your audio is being sent to OpenAI; no local recording or transcript is saved.");
+        } catch { guard.stop("audio_setup_error"); }
+      } else if (event.type === "session.output_audio.delta" && started) {
+        try {
+          if (typeof event.delta !== "string" || event.delta.length > 256000) return guard.stop("output_buffer_exceeded");
+          const input = Buffer.from(event.delta, "base64");
+          if (hasSignal(input)) outputSignalChunks++;
+          const pcm = outputConverter.convert(input);
+          if (pcm.length && !output.write(pcm)) return guard.stop("output_buffer_exceeded");
+          outputChunks++;
+        } catch { guard.stop("output_decode_error"); }
+      }
+      // Transcript events and other provider content are intentionally not logged or stored.
+    });
+    await guard.stopped;
+  } catch (error) {
+    if (!(error instanceof Stopped)) {
+      const known = new Set(["invalid_test_bot", "invalid_voice_channel", "bot_already_in_voice", "participant_not_alone"]);
+      guard.stop(known.has(error.message) ? error.message : "setup_or_transport_error");
+    }
+  } finally {
+    guard.stop("finished");
+    await finalEvent;
+    process.removeListener("SIGINT", stopBySignal);
+    process.removeListener("SIGTERM", stopBySignal);
+  }
+  return { reason: guard.reason, voiceReady, started, finalized, latestUsageSeconds, inputPackets, outputChunks, errorCode,
+    inputFramesSent, inputAudioBytes, maxInputPacketBytes, peakQueueBytes, outputSignalChunks, playbackMilliseconds,
+    playerStates: [...playerStates] };
+}
+
+async function main() {
+  let options;
+  try { options = parseLiveArgs(process.argv.slice(2)); }
+  catch (error) { console.error(`Invalid arguments: ${error.message}`); process.exitCode = 2; return; }
+  const discordToken = process.env.VOICE_TEST_TOKEN, apiKey = process.env.OPENAI_API_KEY;
+  if (!discordToken || !apiKey) { console.error("Set VOICE_TEST_TOKEN and OPENAI_API_KEY in the process environment."); process.exitCode = 2; return; }
+  const result = await runLiveProbe(options, discordToken, apiKey);
+  const estimatedCents = result.latestUsageSeconds === null ? "unknown" : (result.latestUsageSeconds * 5 / 60).toFixed(3);
+  console.log(`Live probe ended: ${result.reason}; voice_ready=${result.voiceReady}; live_started=${result.started}; finalized=${result.finalized}; seconds=${result.latestUsageSeconds ?? "unknown"}; estimated_cents=${estimatedCents}; input_packets=${result.inputPackets}; input_frames_sent=${result.inputFramesSent}; input_audio_bytes=${result.inputAudioBytes}; max_input_packet_bytes=${result.maxInputPacketBytes}; peak_queue_bytes=${result.peakQueueBytes}; output_chunks=${result.outputChunks}; output_signal_chunks=${result.outputSignalChunks}; playback_ms=${result.playbackMilliseconds}; player_states=${result.playerStates.join(",")}; error_code=${result.errorCode ?? "none"}`);
+  if (!result.started || !result.finalized || !["duration_limit", "operator_cancelled", "budget_allowance"].includes(result.reason)) process.exitCode = 1;
+}
+
+if (require.main === module) main().catch(() => { console.error("Live probe failed."); process.exitCode = 1; });
+module.exports = { runLiveProbe };

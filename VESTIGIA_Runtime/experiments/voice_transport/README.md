@@ -1,0 +1,59 @@
+# Voice Foundry: Discord transport probe
+
+This is an **experimental, standalone** Phase 0 probe. It is not a Runtime adapter and does not connect to GPT-Live, call an inference provider, read the Archive, write Runtime history, transcribe audio, or retain audio. It performs one of two separate checks:
+
+* `send`: join self-deafened and transmit one short synthesized tone.
+* `receive`: join self-muted, subscribe only to the specified participant, decode their Opus packets in memory, and print packet counts. A packet with signal may be speech or background sound; this is not a transcript or proof of what was said.
+
+The process requires an explicit single-participant consent flag, an explicit assertion that the bot is dedicated to this test, server/channel/participant IDs, and a maximum duration of 60 seconds. It refuses to join if the bot is already in a voice channel in that server. The timer includes login and connection time. It attempts to disconnect if the participant leaves, any other account enters, the Discord gateway or voice connection is lost, or the operator presses Ctrl+C. It never subscribes to anyone else. No raw audio or credentials are written to disk by the probe.
+
+**Use a private, access-restricted voice channel with just the consenting participant.** Membership events and caches can lag the server, so automatic disconnection is an additional safeguard, not an instantaneous privacy boundary. A hard kill or power failure may leave a connection visible briefly until Discord detects it. Use a dedicated test bot, not a token for a currently running Runtime/Bridge bot: this experiment creates a separate Discord client. This probe is not designed for a group call, unattended listening, or public use.
+
+## Setup
+
+Requires Node.js 22.12 or newer and PowerShell 7 for the masked-token example below. Invite a dedicated test bot to the test server with **View Channel** and **Connect** permissions on the private channel; the send test also needs **Speak**. The bot needs no message-content or server-members privileged intent. Obtain the server, voice channel, and consenting participant's Discord IDs through Discord's developer mode. Do not paste a bot token into a chat or issue.
+
+From this directory:
+
+```powershell
+npm ci --ignore-scripts
+npm test
+$env:VOICE_TEST_TOKEN = Read-Host -MaskInput 'Dedicated Discord test bot token'
+```
+
+Replace the three ID placeholders with numeric IDs. Run each mode separately; the consenting participant must already be alone in the voice channel:
+
+```powershell
+node probe.cjs --mode send --guild GUILD_ID --channel CHANNEL_ID --participant USER_ID --seconds 30 --consent --test-bot
+node probe.cjs --mode receive --guild GUILD_ID --channel CHANNEL_ID --participant USER_ID --seconds 30 --consent --test-bot
+Remove-Item Env:\VOICE_TEST_TOKEN
+```
+
+`--consent` is the participant's explicit permission for this short local receive test. It cannot supply consent on behalf of another person. `--test-bot` is the operator's assertion that the bot is dedicated to the experiment; the probe cannot independently verify that assertion. Restarting either mode requires a new command and fresh consent.
+
+For send, the participant should report whether they actually heard the tone. `playback_complete` means the local player finished, not that Discord delivered sound or anyone heard it. For receive, speak briefly and inspect `decoded_packets` and `packets_with_signal`; no packets does not distinguish silence, permissions, unsupported encryption, or a transport failure by itself. Stop immediately with Ctrl+C at any time.
+
+## DAVE qualification
+
+Discord requires DAVE for ordinary voice channels. The pinned `@discordjs/voice` 0.19.2 release includes a DAVE dependency and exposes receive support, but Discord's receive protocol is not officially documented and the library does not guarantee its stability. An [upstream issue](https://github.com/discordjs/discord.js/issues/11653) reported receive decryption failures in 0.19.2; a later [upstream change](https://github.com/discordjs/discord.js/pull/11676) was merged on main. This probe is specifically an experiment, not evidence that a particular deployment or package version is reliable. Do not work around decryption failures by disabling encryption.
+
+On 2026-12-07, one private Discord test confirmed both an audible tone and decoded participant audio; see [DISCOVERY.md](DISCOVERY.md). That single test does not qualify DAVE receive reliability across hosts, transitions, or repeated sessions.
+
+## Optional stock-voice Live probe
+
+`live_probe.cjs` is a separate experimental test after the two Discord-only checks. It sends the consenting participant's audio to OpenAI GPT-Live and plays a stock AI-generated voice back in the same restricted channel. It has **no resident identity context, Archive, Runtime tools, delegation backend, or persistent conversation history**. It ignores transcript events rather than saving them locally. It is not a resident voice or a Runtime integration.
+
+This probe explicitly requests `store: false`, disabling the provider's stored-session/recording feature. That is not a promise of zero retention: [OpenAI's data controls](https://developers.openai.com/api/docs/guides/your-data) describe standard abuse-monitoring logs retained up to 30 days, potentially including customer content, unless approved data controls apply. Explain this to the participant and obtain their explicit agreement before sending their audio. Use no third-party voice samples or recordings.
+
+The maximum Discord/session duration is 30 seconds from process startup. The configurable local allowance is at most five US cents, calculated at $0.05 per minute plus a five-second finalization reserve; it stops early if reported usage reaches the allowance. Provider billing and late finalization may differ: the allowance is an estimate, not an account-enforced hard spending cap. The model is configured for client delegation, and the probe never invokes a backend. There is no automatic reconnection. The 48/24 kHz conversion uses basic averaging/interpolation for a test, not production audio quality. Interruption and delivered-speech accounting are not implemented.
+
+After the Discord-only test, set the two keys in the process environment and run from this directory (PowerShell 7):
+
+```powershell
+$env:VOICE_TEST_TOKEN = Read-Host -MaskInput 'Dedicated Discord test bot token'
+$env:OPENAI_API_KEY = Read-Host -MaskInput 'OpenAI project API key'
+node live_probe.cjs --guild GUILD_ID --channel CHANNEL_ID --participant USER_ID --seconds 30 --budget-cents 3 --consent --test-bot --external-consent
+Remove-Item Env:\VOICE_TEST_TOKEN, Env:\OPENAI_API_KEY
+```
+
+`--external-consent` confirms that the sole participant understands their audio goes to OpenAI and agrees to this specific session. `--budget-cents` is a whole number from 1 to 5; configurations whose estimated duration plus the finalization reserve exceed it are refused. The terminal reports whether Live started, whether `session.closed` confirmed finalization, usage seconds when reported, and aggregate audio counts. A missing `session.closed` means final usage is unconfirmed. Press Ctrl+C to stop. A successful local playback queue is not evidence the listener heard the output.
