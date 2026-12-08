@@ -13,6 +13,7 @@ const options = { guild: GUILD, channel: CHANNEL, participant: PERSON, seconds: 
 function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
   const states = new Map([[PERSON, { id: PERSON, channelId: CHANNEL }]]);
   const record = { messages: [], subscribed: [], logs: [] };
+  record.states = states;
   const guild = { voiceStates: { cache: states }, channels: { fetch: async () => ({ type: 2 }) }, voiceAdapterCreator: {} };
   class FakeClient extends EventEmitter {
     constructor() { super(); record.client = this; this.user = { id: BOT }; this.guilds = { fetch: async () => guild }; }
@@ -99,6 +100,20 @@ test("a new entrant stops audio and requests provider close", async () => {
   assert.equal(env.record.messages.at(-1).type, "session.close");
 });
 
+test("observed audience changes stop output before the next audio chunk is queued", async () => {
+  const env = fakeEnvironment();
+  env.deps.log = () => setImmediate(() => {
+    env.record.states.set(OTHER, { id: OTHER, channelId: CHANNEL });
+    env.record.socket.emit("message", Buffer.from(JSON.stringify({
+      type: "session.output_audio.delta", delta: Buffer.alloc(100, 1).toString("base64"),
+    })));
+  });
+  const result = await runLiveProbe({ ...options, seconds: 1 }, "discord-fake", "openai-fake", env.deps);
+  assert.equal(result.reason, "membership_changed");
+  assert.equal(result.outputChunks, 0);
+  assert.equal(env.record.connectionDestroyed, true);
+});
+
 test("missing provider finalization is reported as unconfirmed", async () => {
   const env = fakeEnvironment({ noFinal: true });
   const result = await runLiveProbe(options, "discord-fake", "openai-fake", env.deps);
@@ -123,4 +138,56 @@ test("an explicitly injected coordinator receives Live events and returns a fixt
   assert.equal(calls[0].fragments[0].text, "Find the fixture");
   assert.ok(env.record.messages.some((event) => event.type === "session.commentary.append" &&
     event.delegation_id === "del_1" && event.content === "Fixture result."));
+});
+
+test("the injected seam receives observed membership and can stop the transport on worker failure", async () => {
+  const env = fakeEnvironment();
+  let observed, closed = false;
+  env.deps.createDelegation = (args) => {
+    observed = { botId: args.botId, members: args.readMembers(), authorized: args.isAuthorized() };
+    return { handle() {}, close() { closed = true; } };
+  };
+  env.deps.log = () => setImmediate(() => {
+    // Simulate an injected bridge reporting worker/IPC failure.
+    env.record.failBridge();
+  });
+  const factory = env.deps.createDelegation;
+  env.deps.createDelegation = (args) => { env.record.failBridge = args.onFailure; return factory(args); };
+  const result = await runLiveProbe({ ...options, seconds: 1 }, "discord-fake", "openai-fake", env.deps);
+  assert.equal(observed.botId, BOT);
+  assert.deepEqual(new Set(observed.members), new Set([PERSON, BOT]));
+  assert.equal(observed.authorized, true);
+  assert.equal(result.reason, "delegation_error");
+  assert.equal(closed, true);
+  assert.equal(env.record.connectionDestroyed, true);
+});
+
+test("an entrant stops an injected pending backend before a stale cache can relay its result", async () => {
+  const env = fakeEnvironment();
+  let resolveBackend, signal, closed = false, enter;
+  const entered = new Promise((resolve) => { enter = resolve; });
+  env.deps.createDelegation = (args) => new LiveDelegationCoordinator({ ...args, settleMs: 1,
+    backend: { readOnly: true, persistsTranscripts: false,
+      run(_request, abortSignal) {
+        signal = abortSignal;
+        enter();
+        return new Promise((resolve) => { resolveBackend = resolve; });
+      },
+      close() { closed = true; },
+    } });
+  env.deps.log = () => setImmediate(() => {
+    const emit = (event) => env.record.socket.emit("message", Buffer.from(JSON.stringify(event)));
+    emit({ type: "session.input_transcript.delta", event_id: "evt_1", delta: "Find the fixture", start_ms: 10, end_ms: 100 });
+    emit({ type: "session.delegation.created", offset_ms: 150, delegation: { id: "del_1", target: "client" } });
+  });
+  const running = runLiveProbe({ ...options, seconds: 2 }, "discord-fake", "openai-fake", env.deps);
+  await Promise.race([entered, new Promise((_, reject) => setTimeout(() => reject(new Error("backend was not called")), 1000))]);
+  // The event arrives before the fixture cache is updated.
+  env.record.client.emit("voiceStateUpdate", { id: OTHER, channelId: null }, { id: OTHER, channelId: CHANNEL });
+  resolveBackend({ text: "Do not relay." });
+  const result = await running;
+  assert.equal(result.reason, "membership_changed");
+  assert.equal(signal.aborted, true);
+  assert.equal(closed, true);
+  assert.equal(env.record.messages.some((event) => event.type === "session.commentary.append"), false);
 });

@@ -1,0 +1,227 @@
+"""Experimental transport-state bridge for the governed Runtime preview.
+
+The host must supply a trusted private channel, consent, disclosure policy and
+Runtime. This module provides no listener, process launcher or live CLI.
+"""
+from __future__ import annotations
+
+import math
+from threading import Event, Lock, Thread
+import time
+from typing import Any, Callable, Sequence
+
+from governed_preview import governed_preview
+from vestigia.runtime import CoreRuntime
+from vestigia.voice_authority import VoiceArchiveFile
+from vestigia.voice_continuity import VoiceScope
+from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionGovernor, VoiceSessionLimits
+
+
+class AudienceLease:
+    """Short-lived observed membership from one trusted transport connection."""
+
+    def __init__(self, scope: VoiceScope, bot_id: str, *, seconds: float = 2.0,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        if (not isinstance(scope, VoiceScope) or not isinstance(bot_id, str) or not bot_id or
+                bot_id == scope.participant_id or not callable(clock) or
+                isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or
+                not math.isfinite(seconds) or not 0.2 <= seconds <= 5):
+            raise ValueError("invalid audience lease")
+        self.scope, self.bot_id, self.seconds, self.clock = scope, bot_id, float(seconds), clock
+        self._lock = Lock()
+        self._sequence = 0
+        self._deadline: float | None = None
+        self._last_time: float | None = None
+        self._revoked = False
+
+    def _now_locked(self) -> float | None:
+        try:
+            value = self.clock()
+            if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or
+                    (self._last_time is not None and value < self._last_time)):
+                raise ValueError("invalid clock")
+            self._last_time = float(value)
+            return float(value)
+        except Exception:
+            self._revoked = True
+            return None
+
+    def refresh(self, sequence: object, identity: object, members: object) -> bool:
+        expected = {"sessionId": self.scope.session_id, "guildId": self.scope.guild_id,
+                    "channelId": self.scope.channel_id, "participantId": self.scope.participant_id,
+                    "botId": self.bot_id}
+        with self._lock:
+            now = self._now_locked()
+            if (self._revoked or now is None or (self._deadline is not None and now >= self._deadline) or
+                    type(sequence) is not int or sequence != self._sequence + 1 or identity != expected or
+                    not isinstance(members, list) or len(members) != 2 or
+                    any(not isinstance(member, str) for member in members) or
+                    set(members) != {self.scope.participant_id, self.bot_id}):
+                self._revoked = True
+                return False
+            self._sequence = sequence
+            self._deadline = now + self.seconds
+            return True
+
+    def allowed(self, scope: VoiceScope, bot_id: str) -> bool:
+        with self._lock:
+            if self._revoked or scope != self.scope or bot_id != self.bot_id or self._deadline is None:
+                return False
+            now = self._now_locked()
+            if now is None or now >= self._deadline:
+                self._revoked = True
+                return False
+            return True
+
+    def revoke(self) -> None:
+        with self._lock:
+            self._revoked = True
+
+
+class GovernedSessionBridge:
+    """Connect a trusted transport feed to a governor and private draft path.
+
+    `receive` must be driven by a dedicated reader, not the inference thread.
+    The supplied emitter must be safe to call from multiple threads. Transport
+    state is observed rather than independently verified; in-flight provider
+    requests may outlive revocation. The parent must gate output again.
+    """
+
+    def __init__(self, runtime: CoreRuntime, scope: VoiceScope, *, bot_id: str,
+                 limits: VoiceSessionLimits, consent: VoiceSessionConsent,
+                 files: Sequence[VoiceArchiveFile], disclosure_allowed: Callable[[VoiceScope, str], bool],
+                 emit: Callable[[dict[str, Any]], None], lease_seconds: float = 2.0) -> None:
+        if not callable(emit) or not callable(disclosure_allowed):
+            raise ValueError("bridge callbacks are required")
+        self.runtime, self.scope, self.bot_id = runtime, scope, bot_id
+        self.limits, self.consent, self.files = limits, consent, tuple(files)
+        self.disclosure_allowed, self.emit = disclosure_allowed, emit
+        self.lease = AudienceLease(scope, bot_id, seconds=lease_seconds)
+        self._lock, self._write_lock = Lock(), Lock()
+        self._closed = False
+        self._working = False
+        self._last_request_id = 0
+        self._governor: VoiceSessionGovernor | None = None
+        self._halt = Event()
+
+    def _send(self, message: dict[str, Any]) -> bool:
+        try:
+            with self._write_lock:
+                self.emit(message)
+            return True
+        except Exception:
+            return False
+
+    def _disconnect(self, reason: str) -> bool:
+        self.lease.revoke()
+        with self._lock:
+            self._closed = True
+        self._halt.set()
+        return self._send({"type": "stop", "reason": reason})
+
+    def close(self, reason: str = "transport_error") -> None:
+        self.lease.revoke()
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            governor = self._governor
+        self._halt.set()
+        if governor is not None:
+            governor.stop(reason)
+        else:
+            self._send({"type": "stop", "reason": reason})
+
+    def _watch(self) -> None:
+        while not self._halt.wait(min(0.1, self.lease.seconds / 4)):
+            if not self.lease.allowed(self.scope, self.bot_id):
+                self.close("transport_error")
+                return
+
+    def receive(self, message: object) -> None:
+        with self._lock:
+            if self._closed:
+                return
+        if not isinstance(message, dict):
+            return self.close()
+        kind = message.get("type")
+        if kind == "lease" and set(message) == {"type", "sequence", "identity", "members"}:
+            if not self.lease.refresh(message["sequence"], message["identity"], message["members"]):
+                return self.close("audience_changed")
+            if self._governor is None:
+                try:
+                    governor = VoiceSessionGovernor.open(
+                        self.runtime.db, self.scope, bot_id=self.bot_id, limits=self.limits,
+                        consent=self.consent, audience_ok=self.lease.allowed, disconnect=self._disconnect,
+                    )
+                except Exception:
+                    return self.close()
+                with self._lock:
+                    closed = self._closed
+                    if not closed:
+                        self._governor = governor
+                if closed:
+                    governor.stop("transport_error")
+                    return
+                Thread(target=self._watch, daemon=True, name="voice-lease-watchdog").start()
+                if not self._send({"type": "lease_ack", "sequence": message["sequence"]}):
+                    return self.close()
+                if not self._send({"type": "ready"}):
+                    self.close()
+                return
+            if not self._send({"type": "lease_ack", "sequence": message["sequence"]}):
+                self.close()
+            return
+        if kind == "delegate" and set(message) == {"type", "requestId", "snapshot"}:
+            request_id, snapshot = message["requestId"], message["snapshot"]
+            if (type(request_id) is not int or not 1 <= request_id <= 2**31 - 1 or
+                    not isinstance(snapshot, dict)):
+                return self.close()
+            with self._lock:
+                available = (not self._closed and not self._working and self._governor is not None and
+                             request_id == self._last_request_id + 1)
+                if available:
+                    self._working = True
+                    self._last_request_id = request_id
+            if not available or not self.lease.allowed(self.scope, self.bot_id):
+                return self.close()
+            Thread(target=self._run, args=(request_id, snapshot), daemon=True,
+                   name="voice-delegation").start()
+            return
+        if kind == "stop" and set(message) == {"type"}:
+            return self.close("operator_stop")
+        self.close()
+
+    def _run(self, request_id: int, snapshot: dict[str, Any]) -> None:
+        released = False
+        def release() -> None:
+            nonlocal released
+            if not released:
+                with self._lock:
+                    self._working = False
+                released = True
+        try:
+            result = governed_preview(self.runtime, snapshot, governor=self._governor,
+                                      files=self.files, disclosure_allowed=self.disclosure_allowed)
+            with self._lock:
+                active = not self._closed
+            if not active or not self.lease.allowed(self.scope, self.bot_id) or not self._governor.is_session_active():
+                return
+            response = {"type": "result", "requestId": request_id, "status": result.status}
+            if result.status == "completed" and result.draft is not None:
+                if len(result.draft.text.encode("utf-8")) > 4096:
+                    response["status"] = "oversized"
+                else:
+                    response["text"] = result.draft.text
+            release()
+            if not self._send(response):
+                self.close()
+        except Exception:
+            with self._lock:
+                active = not self._closed
+            if active and self.lease.allowed(self.scope, self.bot_id):
+                release()
+                if not self._send({"type": "result", "requestId": request_id, "status": "failed"}):
+                    self.close()
+        finally:
+            release()

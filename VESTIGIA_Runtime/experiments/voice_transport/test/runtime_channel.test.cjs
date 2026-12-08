@@ -1,0 +1,131 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const { PassThrough } = require("node:stream");
+const { RuntimeChannel } = require("../runtime_channel.cjs");
+
+const identity = { sessionId: "session-1", guildId: "guild-1", channelId: "channel-1",
+  participantId: "human-1", botId: "bot-1" };
+const snapshot = { sessionId: "session-1", guildId: "guild-1", channelId: "channel-1",
+  participantId: "human-1", delegationId: "request-1" };
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(predicate) {
+  const end = Date.now() + 2000;
+  while (!predicate()) {
+    if (Date.now() >= end) throw new Error("fixture did not reach the expected state");
+    await wait(2);
+  }
+}
+
+function setup({ respond = true, acknowledge = true } = {}) {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stdin = new EventEmitter();
+  child.kill = () => { child.killed = true; };
+  const seen = [], state = { allowed: true, members: ["human-1", "bot-1"], failures: 0, request: null };
+  let initialized = false;
+  const send = (frame) => { if (!child.stdout.destroyed) child.stdout.write(JSON.stringify(frame) + "\n"); };
+  child.stdin.write = (raw) => {
+    const frame = JSON.parse(raw.toString());
+    seen.push(frame);
+    if (frame.type === "lease" && acknowledge) setImmediate(() => {
+      send({ type: "lease_ack", sequence: frame.sequence });
+      if (!initialized) { initialized = true; send({ type: "ready" }); }
+    });
+    if (frame.type === "delegate") {
+      state.request = frame;
+      if (respond) setImmediate(() => send({ type: "result", requestId: frame.requestId,
+        status: "completed", text: "Synthetic draft." }));
+    }
+    return true;
+  };
+  child.stdin.end = () => { child.ended = true; };
+  const channel = new RuntimeChannel({ child, identity, isAuthorized: () => state.allowed,
+    readMembers: () => state.members, onFatal: () => { state.failures++; },
+    heartbeatMs: 100, leaseMs: 400, startupMs: 1500, requestMs: 2000 });
+  setImmediate(() => send({ type: "hello" }));
+  return { child, channel, seen, state, send };
+}
+
+test("a fresh observed audience can use a single private worker", async (t) => {
+  const { channel, seen, state } = setup();
+  t.after(() => channel.close());
+  const result = await channel.run(snapshot, new AbortController().signal);
+  assert.deepEqual(result, { text: "Synthetic draft." });
+  assert.deepEqual(seen.find((frame) => frame.type === "lease").members, ["human-1", "bot-1"]);
+  assert.deepEqual(state.request.snapshot, snapshot);
+  assert.equal(state.failures, 0);
+});
+
+test("an entrant while a result is pending closes the channel and suppresses it", async (t) => {
+  const { channel, state, send } = setup({ respond: false });
+  t.after(() => channel.close());
+  const result = channel.run(snapshot, new AbortController().signal);
+  await until(() => state.request);
+  state.members = ["human-1", "bot-1", "entrant"];
+  channel._heartbeat();
+  await assert.rejects(result);
+  send({ type: "result", requestId: state.request.requestId, status: "completed", text: "Do not relay." });
+  assert.equal(state.failures, 1);
+  assert.equal(channel.closed, true);
+});
+
+test("a changed member list suppresses a result even before the next heartbeat", async (t) => {
+  const { channel, state, send } = setup({ respond: false });
+  t.after(() => channel.close());
+  const result = channel.run(snapshot, new AbortController().signal);
+  await until(() => state.request);
+  state.members.push("entrant");
+  // The broad authorization callback still returns true in this fixture.
+  send({ type: "result", requestId: state.request.requestId, status: "completed", text: "Do not relay." });
+  await assert.rejects(result);
+  assert.equal(channel.closed, true);
+  assert.equal(state.failures, 1);
+});
+
+test("stale acknowledgements, worker exit and malformed frames fail closed", async (t) => {
+  const first = setup({ acknowledge: false });
+  t.after(() => first.channel.close());
+  await assert.rejects(first.channel.run(snapshot, new AbortController().signal));
+  assert.equal(first.state.failures, 1);
+
+  const second = setup({ respond: false });
+  t.after(() => second.channel.close());
+  const pending = second.channel.run(snapshot, new AbortController().signal);
+  await until(() => second.state.request);
+  second.child.emit("exit", 23);
+  await assert.rejects(pending);
+  assert.equal(second.state.failures, 1);
+
+  const third = setup();
+  t.after(() => third.channel.close());
+  await third.channel.readyPromise;
+  third.send({ type: "result", requestId: 999, status: "completed", text: "wrong" });
+  assert.equal(third.channel.closed, true);
+  assert.equal(third.state.failures, 1);
+});
+
+test("scope mismatch and cancellation never dispatch to the worker", async (t) => {
+  const first = setup();
+  t.after(() => first.channel.close());
+  await assert.rejects(first.channel.run({ ...snapshot, channelId: "wrong" }, new AbortController().signal));
+  assert.equal(first.state.request, null);
+  assert.equal(first.state.failures, 1);
+
+  const second = setup();
+  t.after(() => second.channel.close());
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(second.channel.run(snapshot, controller.signal));
+  assert.equal(second.state.request, null);
+  assert.equal(second.state.failures, 1);
+});
+
+test("a backend close drops even an idle worker", async () => {
+  const { channel, child } = setup();
+  await channel.readyPromise;
+  channel.close();
+  assert.equal(child.ended, true);
+  assert.equal(channel.closed, true);
+});

@@ -191,6 +191,7 @@ class LiveDelegationCoordinator {
       this.pending.state = "cancelled";
       this.pending = null;
     }
+    try { this.backend.close?.(); } catch {}
     // Drop all in-memory transcript text; no audio or transcript was written.
     this.fragments = [];
     this.events.clear();

@@ -23,6 +23,15 @@ function setup(overrides = {}) {
   return { coordinator, observed, gate };
 }
 
+test("closing an idle coordinator also closes its backend", () => {
+  let closes = 0;
+  const backend = { readOnly: true, persistsTranscripts: false, async run() {}, close() { closes++; } };
+  const { coordinator } = setup({ backend });
+  coordinator.close();
+  coordinator.close();
+  assert.equal(closes, 1);
+});
+
 test("a delayed transcript is assembled in delivery order with uncertain spoken delivery", async () => {
   const { coordinator, observed } = setup();
   coordinator.handle(transcript("evt_1", "Find ", 100, 300));

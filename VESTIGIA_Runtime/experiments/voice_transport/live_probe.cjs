@@ -155,10 +155,14 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
               guildId: options.guild,
               channelId: options.channel,
               participantId: options.participant,
+              botId: client.user.id,
               send: (update) => socket.send(JSON.stringify(update)),
               isAuthorized: () => guard.active && socket.readyState === Socket.OPEN &&
                 participantsAreAllowed(guild.voiceStates.cache.values(), options.channel,
                   options.participant, client.user.id, true),
+              readMembers: () => [...guild.voiceStates.cache.values()]
+                .filter((state) => state.channelId === options.channel).map((state) => state.id),
+              onFailure: () => guard.stop("delegation_error"),
             });
           }
           decoder = new Decoder(48000, 2, Decoder.Application.AUDIO);
@@ -205,6 +209,8 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
           log("Live test active. Your audio is being sent to OpenAI; the probe itself does not save audio or transcripts.");
         } catch { guard.stop("audio_setup_error"); }
       } else if (event.type === "session.output_audio.delta" && started) {
+        if (!enforceParticipants(guild.voiceStates.cache.values(), options.channel,
+          options.participant, client.user.id, guard, true)) return;
         try {
           if (typeof event.delta !== "string" || event.delta.length > 256000) return guard.stop("output_buffer_exceeded");
           const input = Buffer.from(event.delta, "base64");
