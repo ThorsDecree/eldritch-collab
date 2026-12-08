@@ -1,6 +1,6 @@
 # Voice Foundry: Discord transport probe
 
-This is an **experimental, standalone** Phase 0 probe. It is not a Runtime adapter and does not connect to GPT-Live, call an inference provider, read the Archive, write Runtime history, transcribe audio, or retain audio. It performs one of two separate checks:
+`probe.cjs` is an **experimental, standalone** Phase 0 probe. It is not a Runtime adapter and does not connect to GPT-Live, call an inference provider, read the Archive, write Runtime history, transcribe audio, or retain audio. It performs one of two separate checks:
 
 * `send`: join self-deafened and transmit one short synthesized tone.
 * `receive`: join self-muted, subscribe only to the specified participant, decode their Opus packets in memory, and print packet counts. A packet with signal may be speech or background sound; this is not a transcript or proof of what was said.
@@ -41,11 +41,11 @@ On 2026-12-07, one private Discord test confirmed both an audible tone and decod
 
 ## Optional stock-voice Live probe
 
-`live_probe.cjs` is a separate experimental test after the two Discord-only checks. It sends the consenting participant's audio to OpenAI GPT-Live and plays a stock AI-generated voice back in the same restricted channel. It has **no resident identity context, Archive, Runtime tools, delegation backend, or persistent conversation history**. It ignores transcript events rather than saving them locally. It is not a resident voice or a Runtime integration.
+`live_probe.cjs` is a separate experimental test after the two Discord-only checks. It sends the consenting participant's audio to OpenAI GPT-Live and plays a stock AI-generated voice back in the same restricted channel. Its CLI has **no resident identity context, Archive, Runtime tools, delegation backend, or persistent conversation history**. The CLI ignores transcript events rather than saving them locally. It is not a resident voice or a Runtime integration.
 
 This probe explicitly requests `store: false`, disabling the provider's stored-session/recording feature. That is not a promise of zero retention: [OpenAI's data controls](https://developers.openai.com/api/docs/guides/your-data) describe standard abuse-monitoring logs retained up to 30 days, potentially including customer content, unless approved data controls apply. Explain this to the participant and obtain their explicit agreement before sending their audio. Use no third-party voice samples or recordings.
 
-The maximum Discord/session duration is 30 seconds from process startup. The configurable local allowance is at most five US cents, calculated at $0.05 per minute plus a five-second finalization reserve; it stops early if reported usage reaches the allowance. Provider billing and late finalization may differ: the allowance is an estimate, not an account-enforced hard spending cap. The model is configured for client delegation, and the probe never invokes a backend. There is no automatic reconnection. The 48/24 kHz conversion uses basic averaging/interpolation for a test, not production audio quality. Interruption and delivered-speech accounting are not implemented.
+The maximum Discord/session duration is 30 seconds from process startup. The configurable local allowance is at most five US cents, calculated at $0.05 per minute plus a five-second finalization reserve; it stops early if reported usage reaches the allowance. Provider billing and late finalization may differ: the allowance is an estimate, not an account-enforced hard spending cap. The model is configured for client delegation, and the CLI does not invoke a backend. There is no automatic reconnection. The 48/24 kHz conversion uses basic averaging/interpolation for a test, not production audio quality. Interruption and delivered-speech accounting are not implemented.
 
 After the Discord-only test, set the two keys in the process environment and run from this directory (PowerShell 7):
 
@@ -57,3 +57,11 @@ Remove-Item Env:\VOICE_TEST_TOKEN, Env:\OPENAI_API_KEY
 ```
 
 `--external-consent` confirms that the sole participant understands their audio goes to OpenAI and agrees to this specific session. `--budget-cents` is a whole number from 1 to 5; configurations whose estimated duration plus the finalization reserve exceed it are refused. The terminal reports whether Live started, whether `session.closed` confirmed finalization, usage seconds when reported, and aggregate audio counts. A missing `session.closed` means final usage is unconfirmed. Press Ctrl+C to stop. A successful local playback queue is not evidence the listener heard the output.
+
+## Experimental delegation seam
+
+`delegation.cjs` is a coordinator for synthetic or explicitly injected experiments; the CLI does not attach it to a backend. It keeps bounded transcript fragments in memory, labels generated speech as delivery unknown, and waits briefly for delayed input before dispatch. The snapshot is always provisional: Live does not mark a completed transcript turn. Replayed IDs are deduplicated only for the life of this process, and a missing or busy request must be repeated rather than silently reused. Closing the session signals an abort and suppresses late replies, but a backend that ignores the signal can continue running.
+
+The injected backend's `readOnly` and `persistsTranscripts` values are trusted declarations, **not enforcement**. Before a real Runtime is connected, its capability and audience permissions, transcript retention, cancellation, and durable idempotency need their own enforced implementation. A provider `session.commentary.appended` acknowledgment means context was accepted, not that the text was spoken faithfully or heard. GPT-Live may paraphrase backend content.
+
+`npm test` exercises the coordinator with fake backends and a simulated Live/Discord flow. With Python 3.11+ and the Runtime's dependencies installed, `python test/runtime_boundary_test.py` also exercises the existing Runtime in a disposable home with a fake provider and mocked MCP. It makes no real Archive or model request. That characterization test intentionally demonstrates that ordinary Runtime chat persists a generated response even though the fixture did not play audio; it is not a safe voice adapter.

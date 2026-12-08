@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 const { runLiveProbe } = require("../live_probe.cjs");
+const { LiveDelegationCoordinator } = require("../delegation.cjs");
 
 const GUILD = "100000000000000001", CHANNEL = "100000000000000002";
 const PERSON = "100000000000000003", BOT = "100000000000000004", OTHER = "100000000000000005";
@@ -49,7 +50,7 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
     }
     send(raw) {
       const event = JSON.parse(raw); record.messages.push(event);
-      if (event.type === "session.start") setImmediate(() => this.emit("message", Buffer.from(JSON.stringify({ type: "session.started", session: {} }))));
+      if (event.type === "session.start") setImmediate(() => this.emit("message", Buffer.from(JSON.stringify({ type: "session.started", session: { id: "session_fake" } }))));
       if (event.type === "session.close" && !noFinal) setImmediate(() => this.emit("message", Buffer.from(JSON.stringify({ type: "session.closed", usage: { seconds: 1 } }))));
     }
     close() { this.readyState = 3; record.socketClosed = true; this.emit("close"); }
@@ -104,4 +105,22 @@ test("missing provider finalization is reported as unconfirmed", async () => {
   assert.equal(result.reason, "duration_limit");
   assert.equal(result.finalized, false);
   assert.equal(env.record.socketTerminated, true);
+});
+
+test("an explicitly injected coordinator receives Live events and returns a fixture result", async () => {
+  const env = fakeEnvironment();
+  const calls = [];
+  env.deps.createDelegation = (args) => new LiveDelegationCoordinator({ ...args, settleMs: 1,
+    backend: { readOnly: true, persistsTranscripts: false, async run(request) { calls.push(request); return { text: "Fixture result." }; } } });
+  env.deps.log = () => setImmediate(() => {
+    const emit = (event) => env.record.socket.emit("message", Buffer.from(JSON.stringify(event)));
+    emit({ type: "session.input_transcript.delta", event_id: "evt_1", delta: "Find the fixture", start_ms: 10, end_ms: 100 });
+    emit({ type: "session.delegation.created", offset_ms: 150, delegation: { id: "del_1", target: "client" } });
+  });
+  const result = await runLiveProbe({ ...options, seconds: 0.12 }, "discord-fake", "openai-fake", env.deps);
+  assert.equal(result.finalized, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].fragments[0].text, "Find the fixture");
+  assert.ok(env.record.messages.some((event) => event.type === "session.commentary.append" &&
+    event.delegation_id === "del_1" && event.content === "Fixture result."));
 });

@@ -25,7 +25,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   const queue = new InputQueue();
   const inputConverter = new Stereo48ToMono24();
   const outputConverter = new Mono24ToStereo48();
-  let guild, connection, stream, decoder, player, resource, output, socket, inputTimer, closeTimer;
+  let guild, connection, stream, decoder, player, resource, output, socket, inputTimer, closeTimer, coordinator;
   let voiceReady = false, started = false, finalized = false, settled = false;
   let latestUsageSeconds = null, inputPackets = 0, outputChunks = 0, errorCode = null;
   let inputFramesSent = 0, inputAudioBytes = 0, maxInputPacketBytes = 0, peakQueueBytes = 0;
@@ -48,6 +48,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     settleFinal();
   }
   const guard = makeGuard(options.seconds, () => {
+    try { coordinator?.close("session_stopped"); } catch {}
     clearInterval(inputTimer);
     queue.clear();
     try { stream?.destroy(); } catch {}
@@ -145,6 +146,21 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
           options.participant, client.user.id, guard, true)) return;
         started = true;
         try {
+          // The CLI never supplies a delegation factory. A trusted caller can
+          // inject one for isolated experiments; real Runtime authority and
+          // transcript retention must be established separately.
+          if (dependencies.createDelegation) {
+            coordinator = dependencies.createDelegation({
+              sessionId: event.session?.id,
+              guildId: options.guild,
+              channelId: options.channel,
+              participantId: options.participant,
+              send: (update) => socket.send(JSON.stringify(update)),
+              isAuthorized: () => guard.active && socket.readyState === Socket.OPEN &&
+                participantsAreAllowed(guild.voiceStates.cache.values(), options.channel,
+                  options.participant, client.user.id, true),
+            });
+          }
           decoder = new Decoder(48000, 2, Decoder.Application.AUDIO);
           stream = connection.receiver.subscribe(options.participant, { end: { behavior: transport.EndBehaviorType.Manual } });
           stream.on("error", () => guard.stop("receive_error"));
@@ -186,7 +202,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
             }
             catch { guard.stop("provider_send_error"); }
           }, 10);
-          log("Live test active. Your audio is being sent to OpenAI; no local recording or transcript is saved.");
+          log("Live test active. Your audio is being sent to OpenAI; the probe itself does not save audio or transcripts.");
         } catch { guard.stop("audio_setup_error"); }
       } else if (event.type === "session.output_audio.delta" && started) {
         try {
@@ -197,8 +213,10 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
           if (pcm.length && !output.write(pcm)) return guard.stop("output_buffer_exceeded");
           outputChunks++;
         } catch { guard.stop("output_decode_error"); }
+      } else if (started && coordinator) {
+        try { coordinator.handle(event); } catch { guard.stop("delegation_error"); }
       }
-      // Transcript events and other provider content are intentionally not logged or stored.
+      // Without an explicitly injected coordinator, transcript events are ignored.
     });
     await guard.stopped;
   } catch (error) {

@@ -1,6 +1,6 @@
 # Voice Foundry discovery: first transport slice
 
-Inspection date: 2026-12-07. Runtime repository baseline: `1d9d766d38a6cc5519774c615b8fc9e87aad6d71`. The following describes inspected code and published contracts, not a completed Live integration.
+Inspection began 2026-12-07. Runtime repository baseline: `1d9d766d38a6cc5519774c615b8fc9e87aad6d71`. The following describes inspected code and published contracts, not a completed Runtime integration.
 
 ## Runtime and Bridge seams
 
@@ -33,4 +33,8 @@ On 2026-12-07, one consenting participant tested the standalone probes in a rest
 
 An initial GPT-Live session started and finalized after three reported seconds, but hit the probe's input-queue limit before the participant heard a response. After increasing the still-bounded queue, a second session ran for 22 reported seconds and closed at the deadline. The participant reported hearing and conversing with the stock voice. The two sessions reported 25 seconds of Live usage in total; at the published active rate, that is approximately 2.1 US cents, with no backend calls. This is an estimate, not a billing receipt.
 
-After that successful test, the input clock was changed to use a monotonic schedule with bounded catch-up because the observed timer sent fewer 20 ms input frames than elapsed wall time suggested. The revised clock passed synthetic tests and a real loopback WebSocket test, but has not yet been tested in another live Discord/OpenAI session. These results do not establish reliable interruptions, accurate heard-text accounting, resident identity, Archive retrieval, or Runtime integration.
+After that successful test, the input clock was changed to use a monotonic schedule with bounded catch-up because the observed timer sent fewer 20 ms input frames than elapsed wall time suggested.
+
+On 2026-12-08, the revised clock was exercised in a fresh, separately consented private session. GPT-Live reported 22 seconds and finalized; the participant reported that they heard the stock voice and had a short exchange. The peak measured input queue was 7,680 bytes, about 160 ms of 24 kHz mono PCM. At the published active rate, 22 seconds is approximately 1.83 US cents, not a billing receipt. The probe did not call the resident Runtime or Archive.
+
+The experimental client-delegation coordinator has also been exercised with synthetic provider events and a fake backend, including delayed and duplicate fragments, overlapping requests, session closure, and authorization loss. A separate disposable-home test feeds a synthetic voice-like turn to the existing Runtime with a fake model and mocked MCP response. That test reaches the normal Archive tool pipeline and also confirms that ordinary `chat()` persists its response when no audio was played. It does not validate permissions for real voice calls. These results do not establish reliable interruptions, accurate heard-text accounting, resident identity, real Archive retrieval, or Runtime integration.
