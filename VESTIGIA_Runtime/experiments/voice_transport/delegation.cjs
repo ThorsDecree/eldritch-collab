@@ -118,8 +118,8 @@ class LiveDelegationCoordinator {
     }
     const relevant = this.fragments.filter((fragment) => fragment.startMs <= request.offset);
     const fresh = relevant.filter((fragment) => fragment.kind === "participant_transcript" &&
-      fragment.sequence > this.lastInputSequence && fragment.startMs >= request.lowerBound && fragment.text.trim());
-    if (!fresh.length) {
+      fragment.sequence > this.lastInputSequence && fragment.startMs >= request.lowerBound && fragment.text.length);
+    if (!fresh.some((fragment) => fragment.text.trim())) {
       this._send(request, "I missed the words for that request. Please say it again.");
       return this._finish(request, "missing_transcript");
     }

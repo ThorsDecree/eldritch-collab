@@ -258,10 +258,20 @@ class CapabilityRegistry:
         execution_context = dict(context or {})
         execution_context["turn_id"] = turn_id
         self.policy.authorize(spec, clean, execution_context)
+        voice_authority = None
+        if execution_context.get("interface") == "discord_voice":
+            from .voice_authority import VoiceAccessDenied, VoiceReadAuthority
+
+            voice_authority = execution_context.get("voice_authority")
+            if not isinstance(voice_authority, VoiceReadAuthority):
+                raise VoiceAccessDenied("voice capability authority is required")
+            voice_authority.authorize_request(spec, clean, execution_context)
         authorizer = self._authorizers.get(spec.name)
         if authorizer is not None:
             authorizer(spec, clean, execution_context)
         result = self._handlers[spec.name](clean, execution_context)
+        if voice_authority is not None:
+            result = voice_authority.authorize_result(clean, result, execution_context)
         return result, spec, after
 
     def describe(self, target: str | None = None) -> list[dict[str, Any]]:

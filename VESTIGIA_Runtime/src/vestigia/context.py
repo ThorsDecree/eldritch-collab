@@ -98,6 +98,12 @@ class ContextAssembler:
         turn_id: str | None = None,
         persist_receipt: bool = True,
     ) -> ContextAssembly:
+        if message.interface == "discord_voice":
+            if persist_receipt:
+                raise PermissionError("voice context must not persist a context receipt")
+            if (message.room_id != self.room_id or message.speaker_role != "user" or
+                    message.ambient_context or message.attachments):
+                raise PermissionError("voice context is not an attributed single-participant turn")
         actual_turn_id = turn_id or new_id("turn")
         with self.file_scope.session(actual_turn_id) as scope:
             assembly = self._assemble(message, state=state, model_route=model_route,
@@ -135,6 +141,7 @@ class ContextAssembler:
             include_inherited=include_inherited_memories,
             retrieval_limit=int(controls["retrieval_limit"]),
             runtime_memory_budget_tokens=int(controls["retrieval_tokens"]),
+            voice_mode=message.interface == "discord_voice",
         )
         source_layers = [
             self._context_source_layer(result)
@@ -309,6 +316,8 @@ class ContextAssembler:
                 for item in (memory_result.items if memory_result else ())
             ],
         }
+        if message.interface == "discord_voice":
+            receipt["retrieval"]["external_sources_suppressed_for_voice"] = True
         if bool(self.config.get("context.show_file_receipt", False)):
             files = []
             for layer in layers:
@@ -348,6 +357,8 @@ class ContextAssembler:
             receipt=receipt,
             source_results=tuple(source_results),
             cache_breakpoint=self._prompt_cache_breakpoint(layers, state, developer_text),
+            interface=message.interface,
+            speaker_id=message.speaker_id,
         )
 
     def intervene_memory(
@@ -601,6 +612,7 @@ class ContextAssembler:
         include_inherited: bool,
         retrieval_limit: int,
         runtime_memory_budget_tokens: int,
+        voice_mode: bool = False,
     ) -> list[ContextSourceResult]:
         if retrieval_request.policy_effective == "none" or retrieval_request.deferred:
             return []
@@ -632,6 +644,10 @@ class ContextAssembler:
         for source in self.context_sources:
             required = bool(getattr(source, "required", False))
             source_name = str(getattr(source, "name", "")).strip().lower()
+            if voice_mode and source_name != "runtime_memory":
+                if required:
+                    raise PermissionError("required external context is unavailable for voice delegation")
+                continue
             if not required and source_name in disabled_sources:
                 continue
             if (

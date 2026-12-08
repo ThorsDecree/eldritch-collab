@@ -37,6 +37,15 @@ class RetrievalRequest:
 
 def resolve_retrieval_request(message: NormalizedMessage) -> RetrievalRequest:
     """Derive dynamic-retrieval input without treating bell display text as a query."""
+    if message.interface == "discord_voice" and message.participant_text is not None:
+        return RetrievalRequest(
+            policy_requested="ordinary_message",
+            policy_effective="prompt_only",
+            semantic_seed=message.participant_text,
+            selected_sources=(),
+            control_plane_excluded=True,
+            semantic_source="voice.participant_text",
+        )
     if message.interface != "bell":
         return RetrievalRequest(
             policy_requested="ordinary_message",

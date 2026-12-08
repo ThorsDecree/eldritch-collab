@@ -1,0 +1,354 @@
+"""Voice tool-boundary tests against a disposable Runtime and mocked MCP."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from runtime_preview import preview_snapshot
+from vestigia.bell_retrieval import resolve_retrieval_request
+from vestigia.config import load_config
+from vestigia.context_sources import ContextSourceResult
+from vestigia.home import initialize_home
+from vestigia.mcp_context_source import VestigiaArchiveMcpSource
+from vestigia.models import NormalizedMessage
+from vestigia.providers.fake import FakeProvider
+from vestigia.runtime import CoreRuntime
+from vestigia.voice_authority import VoiceAccessDenied, VoiceArchiveFile, VoiceReadAuthority
+from vestigia.voice_continuity import VoiceScope
+
+
+class VoiceAuthorityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="voice-authority-fixture-")
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        archive = root / "archive"
+        archive.mkdir()
+        env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH") if key in os.environ}
+        env.update({"VESTIGIA_CONTEXT_MCP_ENABLED": "true",
+                    "VESTIGIA_CONTEXT_MCP_LIVE_ARCHIVE_ROOT": str(archive),
+                    "VESTIGIA_CURATION_ENABLED": "false"})
+        env_patch = patch.dict(os.environ, env, clear=True)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        for index, guard in enumerate([
+            patch("subprocess.Popen", side_effect=AssertionError("fixture must not start subprocesses")),
+            patch.object(VestigiaArchiveMcpSource, "retrieve", return_value=ContextSourceResult(
+                source_name="vestigia_archive_mcp", layer_name="archive_mcp_context", query="fixture",
+                items=(), budget_tokens=500, required=False, authority="archive_record_scoped")),
+        ]):
+            started = guard.start()
+            if index == 1:
+                self.context_retrieve = started
+            self.addCleanup(guard.stop)
+        self.content = "The synthetic lantern is blue."
+        self.path = "Shared/lantern.md"
+        self.digest = hashlib.sha256(self.content.encode()).hexdigest()
+        self.result = self.mcp_result(self.content)
+        self.mcp_patch = patch.object(VestigiaArchiveMcpSource, "call_tool", return_value=self.result)
+        self.mcp = self.mcp_patch.start()
+        self.addCleanup(self.mcp_patch.stop)
+        home = initialize_home(root / "home", name="Fixture Resident")
+        self.provider = FakeProvider([])
+        self.runtime = CoreRuntime(load_config(home), provider=self.provider, fake=True)
+        self.scope = VoiceScope(provider="fixture", session_id="session-1", resident_id=self.runtime.resident_id,
+                                room_id=self.runtime.room_id, guild_id="guild-1", channel_id="channel-1",
+                                participant_id="human-1")
+        self.metadata = {"interface": "discord_voice", "invocation": "voice_delegation",
+                         "resident_id": self.scope.resident_id, "room_id": self.scope.room_id,
+                         "guild_id": self.scope.guild_id, "channel_id": self.scope.channel_id,
+                         "participant_id": self.scope.participant_id, "voice_session_id": self.scope.session_id,
+                         "voice_delegation_id": "delegation-1",
+                         "delivery_target": {"kind": "discord_voice_channel", "id": self.scope.channel_id}}
+
+    def mcp_result(self, content):
+        raw = content.encode("utf-8")
+        return {"tool": "archive.read_text", "structured_content": {
+            "source": "live", "path": self.path, "content": content, "size": len(raw),
+            "byte_start": 0, "byte_end": len(raw), "content_sha256": hashlib.sha256(raw).hexdigest(),
+            "snapshot_status": "same_snapshot", "next_cursor": None,
+        }, "text_blocks": [], "image_blocks": []}
+
+    def authority(self, *, active=lambda _scope, _delegation: True,
+                  disclosure=lambda _scope, _text: True, max_reads=2):
+        return VoiceReadAuthority(scope=self.scope, delegation_id="delegation-1",
+            files=[VoiceArchiveFile("live", self.path, self.digest)], active=active,
+            disclosure_allowed=disclosure, audit_retention_consent=True, max_reads=max_reads)
+
+    def action(self, **overrides):
+        return {"action": "mcp.archive.read_text", "source": "live", "path": self.path,
+                "max_chars": 1000, "after": "continue", **overrides}
+
+    def run_turn(self, replies, authority=None, metadata=None):
+        self.provider.replies.clear()
+        self.provider.replies.extend(replies)
+        message = NormalizedMessage(content="Synthetic voice: look up the lantern.",
+                                    interface="discord_voice", speaker_id=self.scope.participant_id,
+                                    room_id=self.scope.room_id)
+        assembly = self.runtime.assembler.assemble(message, state=self.runtime.state, persist_receipt=False)
+        return self.runtime._complete_with_house_tools(
+            turn_id=assembly.turn_id, model_route="default", messages=assembly.messages,
+            metadata=metadata or self.metadata, context_assembly=assembly, voice_authority=authority,
+        ), assembly
+
+    @staticmethod
+    def envelope(payload, kind="TOOL_ACTION"):
+        return "[[" + kind + " " + json.dumps(payload) + "]]"
+
+    def test_authorized_read_uses_existing_tool_pipeline_and_returns_only_a_draft(self):
+        (reply, _receipts, attachments, reactions), assembly = self.run_turn(
+            [self.envelope(self.action()), "The synthetic lantern is blue."], self.authority())
+        self.assertEqual(reply.text, "The synthetic lantern is blue.")
+        self.assertEqual((attachments, reactions), ([], []))
+        self.assertEqual(len(self.provider.requests), 2)
+        self.assertIn(self.content, json.dumps(self.provider.requests[1].messages))
+        self.assertEqual(self.provider.requests[0].cache_breakpoint, assembly.cache_breakpoint)
+        self.assertEqual(self.runtime.db.recent_turns(self.runtime.resident_id, self.runtime.room_id, 10), [])
+        self.context_retrieve.assert_not_called()
+        self.mcp.assert_called_once_with("archive.read_text", {"source": "live", "path": self.path})
+        receipts = self.runtime.house.legible.list_receipts(action="mcp.archive.read_text")
+        self.assertEqual(receipts[0]["status"], "succeeded")
+
+    def test_preview_builds_attributed_context_and_returns_unspoken_draft(self):
+        self.provider.replies.extend([self.envelope(self.action()), "The synthetic lantern is blue."])
+        message = NormalizedMessage(content="Look up the lantern.", interface="discord_voice",
+                                    speaker_id=self.scope.participant_id, room_id=self.scope.room_id)
+        with patch.object(self.runtime.assembler, "assemble", wraps=self.runtime.assembler.assemble) as assemble:
+            draft = self.runtime.preview_voice_draft(message, authority=self.authority())
+        voice_message = assemble.call_args.args[0]
+        self.assertEqual(resolve_retrieval_request(voice_message).semantic_seed, "Look up the lantern.")
+        self.assertEqual(draft.text, "The synthetic lantern is blue.")
+        self.assertEqual(draft.delivery, "unknown")
+        prompt = json.dumps(self.provider.requests[0].messages)
+        self.assertIn("Automatic voice transcript", prompt)
+        self.assertIn("Look up the lantern.", prompt)
+        self.assertIsNotNone(self.provider.requests[0].cache_breakpoint)
+        self.assertEqual(self.runtime.db.recent_turns(self.runtime.resident_id, self.runtime.room_id, 10), [])
+        self.context_retrieve.assert_not_called()
+
+    def test_snapshot_uses_only_fresh_attributed_speech_and_preserves_spaces(self):
+        def fragment(event_id, sequence, kind, participant, text):
+            return {"eventId": event_id, "sequence": sequence, "kind": kind,
+                    "participantId": participant, "text": text, "startMs": sequence,
+                    "endMs": sequence + 1, "delivery": None if participant else "unknown"}
+        snapshot = {"sessionId": self.scope.session_id, "guildId": self.scope.guild_id,
+                    "channelId": self.scope.channel_id, "participantId": self.scope.participant_id,
+                    "delegationId": "delegation-1", "offsetMs": 50,
+                    "fragments": [fragment("old", 1, "participant_transcript", "human-1", "Old request."),
+                                  fragment("part-1", 2, "participant_transcript", "human-1", "Find"),
+                                  fragment("space", 3, "participant_transcript", "human-1", " "),
+                                  fragment("output", 4, "generated_audio_transcript", None, "Unheard fixture."),
+                                  fragment("part-2", 5, "participant_transcript", "human-1", "lantern")],
+                    "freshInputSequences": [2, 3, 5], "transcriptCompleteness": "provisional",
+                    "generatedAudioDelivery": "unknown"}
+        self.provider.replies.extend([self.envelope(self.action()), "The synthetic lantern is blue."])
+        draft = preview_snapshot(self.runtime, snapshot, authority=self.authority())
+        self.assertEqual(draft.delivery, "unknown")
+        prompt = json.dumps(self.provider.requests[0].messages)
+        self.assertIn("Find lantern", prompt)
+        self.assertNotIn("Old request.", prompt)
+        self.assertNotIn("Unheard fixture.", prompt)
+        for bad in ([4], [2, 2], [2, 99]):
+            with self.subTest(fresh=bad), self.assertRaises(VoiceAccessDenied):
+                preview_snapshot(self.runtime, {**snapshot, "freshInputSequences": bad}, authority=self.authority())
+
+    def test_preview_checks_admission_before_context_and_refuses_first_statement_homes(self):
+        message = NormalizedMessage(content="synthetic", interface="discord_voice",
+                                    speaker_id=self.scope.participant_id, room_id=self.scope.room_id)
+        with patch.object(self.runtime.model_approval, "admit", side_effect=PermissionError("fixture denial")), \
+             patch.object(self.runtime.assembler, "assemble") as assemble:
+            with self.assertRaises(PermissionError):
+                self.runtime.preview_voice_draft(message, authority=self.authority())
+            assemble.assert_not_called()
+        self.runtime.first_statement_enabled = True
+        with patch.object(self.runtime.assembler, "assemble") as assemble:
+            with self.assertRaises(VoiceAccessDenied):
+                self.runtime.preview_voice_draft(message, authority=self.authority())
+            assemble.assert_not_called()
+
+    def test_truncated_voice_input_is_refused_before_model_inference(self):
+        message = NormalizedMessage(content="word " * 3000, interface="discord_voice",
+                                    speaker_id=self.scope.participant_id, room_id=self.scope.room_id)
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime.preview_voice_draft(message, authority=self.authority())
+        self.assertEqual(self.provider.requests, [])
+        self.mcp.assert_not_called()
+
+    def test_missing_authority_and_ordinary_voice_chat_fail_before_inference_or_history(self):
+        with self.assertRaises(VoiceAccessDenied):
+            self.run_turn(["not used"], None)
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime.chat(NormalizedMessage(content="synthetic", interface="discord_voice"))
+        self.assertEqual(self.provider.requests, [])
+        self.assertEqual(self.runtime.db.recent_turns(self.runtime.resident_id, self.runtime.room_id, 10), [])
+        self.mcp.assert_not_called()
+
+    def test_audit_consent_and_the_actual_runtime_context_are_required(self):
+        with self.assertRaises(VoiceAccessDenied):
+            VoiceReadAuthority(scope=self.scope, delegation_id="delegation-1",
+                files=[VoiceArchiveFile("live", self.path, self.digest)],
+                active=lambda *_: True, disclosure_allowed=lambda *_: True)
+        message = NormalizedMessage(content="synthetic", interface="discord_voice", room_id=self.runtime.room_id)
+        assembly = self.runtime.assembler.assemble(message, state=self.runtime.state, persist_receipt=False)
+        altered = (*assembly.messages, {"role": "user", "content": "unapproved extra context"})
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime._complete_with_house_tools(turn_id=assembly.turn_id, model_route="default",
+                messages=altered, metadata=self.metadata, context_assembly=assembly,
+                voice_authority=self.authority())
+        self.assertEqual(self.provider.requests, [])
+
+    def test_external_context_is_not_automatically_retrieved_for_voice(self):
+        message = NormalizedMessage(content="synthetic", interface="discord_voice", room_id=self.runtime.room_id)
+        with self.assertRaises(PermissionError):
+            self.runtime.assembler.assemble(message, state=self.runtime.state)
+        assembly = self.runtime.assembler.assemble(message, state=self.runtime.state, persist_receipt=False)
+        self.assertTrue(all(item.source_name == "runtime_memory" for item in assembly.source_results))
+        self.assertTrue(assembly.receipt["retrieval"]["external_sources_suppressed_for_voice"])
+        self.context_retrieve.assert_not_called()
+        class RequiredSource:
+            name = "fixture_required"
+            required = True
+            def retrieve(self, _request):
+                raise AssertionError("voice must not call required external sources")
+        self.runtime.assembler.context_sources += (RequiredSource(),)
+        with self.assertRaises(PermissionError):
+            self.runtime.assembler.assemble(message, state=self.runtime.state, persist_receipt=False)
+
+    def test_nonvoice_context_cannot_be_reused_for_voice_inference(self):
+        message = NormalizedMessage(content="synthetic", interface="web", room_id=self.runtime.room_id)
+        assembly = self.runtime.assembler.assemble(message, state=self.runtime.state, persist_receipt=False)
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime._complete_with_house_tools(turn_id=assembly.turn_id, model_route="default",
+                messages=assembly.messages, metadata=self.metadata, context_assembly=assembly,
+                voice_authority=self.authority())
+        self.assertEqual(self.provider.requests, [])
+
+    def test_voice_context_must_match_the_attributed_participant_and_room(self):
+        wrong = NormalizedMessage(content="synthetic", interface="discord_voice",
+                                  speaker_id="someone-else", room_id=self.runtime.room_id)
+        assembly = self.runtime.assembler.assemble(wrong, state=self.runtime.state, persist_receipt=False)
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime._complete_with_house_tools(turn_id=assembly.turn_id, model_route="default",
+                messages=assembly.messages, metadata=self.metadata, context_assembly=assembly,
+                voice_authority=self.authority())
+        ambient = NormalizedMessage(content="synthetic", interface="discord_voice", speaker_id="human-1",
+                                    room_id=self.runtime.room_id, ambient_context="unattributed speech")
+        with self.assertRaises(PermissionError):
+            self.runtime.assembler.assemble(ambient, state=self.runtime.state, persist_receipt=False)
+        other_room = NormalizedMessage(content="synthetic", interface="discord_voice", speaker_id="human-1",
+                                       room_id="different-room")
+        with self.assertRaises(PermissionError):
+            self.runtime.assembler.assemble(other_room, state=self.runtime.state, persist_receipt=False)
+        self.assertEqual(self.provider.requests, [])
+
+    def test_unapproved_actions_and_paths_are_rejected_before_any_mcp_call(self):
+        denied = [self.action(path="Private/secret.md"), self.action(path="Shared/../secret.md"),
+                  self.action(source="snapshot"), self.action(max_chars=50000),
+                  {"action": "memory.propose", "content": "synthetic"}]
+        for payload in denied:
+            with self.subTest(payload=payload), self.assertRaises(VoiceAccessDenied):
+                self.run_turn([self.envelope(payload)], self.authority())
+        with self.assertRaises(VoiceAccessDenied):
+            self.run_turn([self.envelope(self.action(), "HOUSE_TOOL")], self.authority())
+        # A mixed batch is rejected before the otherwise-authorized first call.
+        with self.assertRaises(VoiceAccessDenied):
+            self.run_turn([self.envelope(self.action()) + self.envelope(denied[-1])], self.authority())
+        self.mcp.assert_not_called()
+
+    def test_wrong_audience_and_revocation_suppress_work(self):
+        wrong = {**self.metadata, "channel_id": "other-channel"}
+        with self.assertRaises(VoiceAccessDenied):
+            self.run_turn([self.envelope(self.action())], self.authority(), metadata=wrong)
+        with self.assertRaises(VoiceAccessDenied):
+            self.run_turn([self.envelope(self.action())], self.authority(active=lambda *_: False))
+        self.assertEqual(self.provider.requests, [])
+        self.mcp.assert_not_called()
+
+    def test_mismatched_content_never_reaches_the_next_provider_call_or_success_receipt(self):
+        secret = "Synthetic unapproved content."
+        self.mcp.return_value = self.mcp_result(secret)
+        # A claimed approved digest is insufficient if the actual bytes differ.
+        self.mcp.return_value["structured_content"]["content_sha256"] = self.digest
+        with self.assertRaises(VoiceAccessDenied):
+            self.run_turn([self.envelope(self.action()), "should not run"], self.authority())
+        self.assertEqual(len(self.provider.requests), 1)
+        with self.runtime.db.connect() as connection:
+            records = connection.execute("SELECT result_json FROM house_receipts").fetchall()
+            events = connection.execute("SELECT payload_json FROM house_events").fetchall()
+        self.assertNotIn(secret, str([tuple(row) for row in records + events]))
+
+    def test_revocation_during_provider_or_mcp_work_suppresses_late_results(self):
+        active = {"value": True}
+        grant = self.authority(active=lambda *_: active["value"])
+        complete = self.provider.complete
+        def revoked_completion(request):
+            reply = complete(request)
+            active["value"] = False
+            return reply
+        with patch.object(self.provider, "complete", side_effect=revoked_completion):
+            with self.assertRaises(VoiceAccessDenied):
+                self.run_turn([self.envelope(self.action())], grant)
+        self.mcp.assert_not_called()
+        active["value"] = True
+        grant = self.authority(active=lambda *_: active["value"])
+        def revoked_read(*_args, **_kwargs):
+            active["value"] = False
+            return self.result
+        self.mcp.side_effect = revoked_read
+        with self.assertRaises(VoiceAccessDenied):
+            self.run_turn([self.envelope(self.action()), "should not run"], grant)
+        self.assertEqual(len(self.provider.requests), 2)
+        receipts = self.runtime.house.legible.list_receipts(action="mcp.archive.read_text")
+        self.assertTrue(all(item["status"] != "succeeded" for item in receipts))
+
+    def test_partial_or_tampered_archive_result_is_refused(self):
+        for change in ({"byte_end": 1}, {"snapshot_status": "changed"},
+                       {"next_cursor": "cursor"}, {"content_sha256": "0" * 64}):
+            result = self.mcp_result(self.content)
+            result["structured_content"].update(change)
+            self.mcp.return_value = result
+            with self.subTest(change=change), self.assertRaises(VoiceAccessDenied):
+                self.run_turn([self.envelope(self.action())], self.authority())
+        self.assertEqual(len(self.provider.requests), 4)
+
+    def test_unapproved_extra_mcp_fields_never_reach_provider_or_receipts(self):
+        hidden = "Synthetic secret outside approved content."
+        self.mcp.return_value["structured_content"]["unexpected"] = hidden
+        self.mcp.return_value["server_name"] = hidden
+        self.run_turn([self.envelope(self.action()), "Approved answer."], self.authority())
+        self.assertNotIn(hidden, json.dumps(self.provider.requests[1].messages))
+        with self.runtime.db.connect() as connection:
+            rows = connection.execute("SELECT result_json FROM house_receipts").fetchall()
+        self.assertNotIn(hidden, str([tuple(row) for row in rows]))
+
+    def test_disclosure_policy_and_unsupported_controls_block_final_draft(self):
+        with self.assertRaises(VoiceAccessDenied):
+            self.run_turn(["Sensitive synthetic answer"], self.authority(disclosure=lambda *_: False))
+        with self.assertRaises(VoiceAccessDenied):
+            self.run_turn(['[[IDENTITY_CONTROL {"action":"claim"}]]'], self.authority())
+        self.assertEqual(self.runtime.db.recent_turns(self.runtime.resident_id, self.runtime.room_id, 10), [])
+        self.assertEqual(self.runtime.house.legible.latest_activity()["status"], "failed")
+
+    def test_read_budget_and_untrusted_direct_dispatch_are_enforced(self):
+        context = {**self.metadata, "source_envelope": "TOOL_ACTION"}
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime.house.dispatch(self.action(), context=context)
+        authority = self.authority(max_reads=1)
+        context["voice_authority"] = authority
+        self.runtime.house.dispatch(self.action(), context=context)
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime.house.dispatch(self.action(), context=context)
+        self.assertEqual(self.mcp.call_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

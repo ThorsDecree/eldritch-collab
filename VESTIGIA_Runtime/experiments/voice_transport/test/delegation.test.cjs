@@ -63,6 +63,27 @@ test("duplicate event and delegation IDs never repeat backend inference", async 
   coordinator.close();
 });
 
+test("fresh input keeps whitespace fragments but silence alone cannot delegate", async () => {
+  const a = setup();
+  a.coordinator.handle(transcript("space-only", " ", 1, 2));
+  a.coordinator.handle(delegation("del_silent", 10));
+  await wait();
+  assert.equal(a.observed.calls.length, 0);
+  a.coordinator.close();
+
+  const b = setup();
+  b.coordinator.handle(transcript("word-1", "Find", 1, 2));
+  b.coordinator.handle(transcript("space", " ", 2, 3));
+  b.coordinator.handle(transcript("word-2", "lantern", 3, 4));
+  b.coordinator.handle(delegation());
+  await wait();
+  const request = b.observed.calls[0].request;
+  assert.deepEqual(request.freshInputSequences, [1, 2, 3]);
+  assert.equal(request.fragments.filter((f) => request.freshInputSequences.includes(f.sequence))
+    .map((f) => f.text).join(""), "Find lantern");
+  b.coordinator.close();
+});
+
 test("missing fresh words and late old fragments cannot trigger a second request", async () => {
   const { coordinator, observed } = setup();
   coordinator.handle(delegation());
