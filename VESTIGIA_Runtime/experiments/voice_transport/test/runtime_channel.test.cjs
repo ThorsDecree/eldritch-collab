@@ -9,6 +9,7 @@ const identity = { sessionId: "session-1", guildId: "guild-1", channelId: "chann
   participantId: "human-1", botId: "bot-1" };
 const snapshot = { sessionId: "session-1", guildId: "guild-1", channelId: "channel-1",
   participantId: "human-1", delegationId: "request-1" };
+const bootstrapDigest = "a".repeat(64);
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(predicate) {
   const end = Date.now() + 2000;
@@ -43,8 +44,9 @@ function setup({ respond = true, acknowledge = true } = {}) {
   child.stdin.end = () => { child.ended = true; };
   const channel = new RuntimeChannel({ child, identity, isAuthorized: () => state.allowed,
     readMembers: () => state.members, onFatal: () => { state.failures++; },
-    heartbeatMs: 100, leaseMs: 400, startupMs: 1500, requestMs: 2000 });
-  setImmediate(() => send({ type: "hello" }));
+    heartbeatMs: 100, leaseMs: 400, startupMs: 1500, requestMs: 2000,
+    expectedBootstrapDigest: bootstrapDigest });
+  setImmediate(() => send({ type: "hello", bootstrap_digest: bootstrapDigest }));
   return { child, channel, seen, state, send };
 }
 
