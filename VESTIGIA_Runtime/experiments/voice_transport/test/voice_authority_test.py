@@ -350,6 +350,42 @@ class VoiceAuthorityTests(unittest.TestCase):
             rows = connection.execute("SELECT * FROM voice_delegation_claims").fetchall()
         self.assertNotIn("Find lantern", str([dict(row) for row in rows]))
 
+    def test_governed_preflight_reviews_first_request_outside_lock_after_claim(self):
+        session = self.governor()
+        self.provider.replies.extend([self.envelope(self.action()), "The synthetic lantern is blue."])
+        review_rounds = []
+
+        def review(preview):
+            round_index = json.loads(preview.metadata_json)["house_tool_round"]
+            review_rounds.append(round_index)
+            if round_index == 0:
+                self.assertTrue(session.is_authorized(self.scope, "delegation-1"))
+                self.assertEqual([], self.provider.requests)
+
+                def acquire_runtime_lock():
+                    with self.runtime._lock:
+                        return True
+
+                executor = ThreadPoolExecutor(max_workers=1)
+                future = executor.submit(acquire_runtime_lock)
+                try:
+                    self.assertTrue(future.result(timeout=2))
+                finally:
+                    executor.shutdown(wait=False, cancel_futures=True)
+            return approve_fixture_request(preview)
+
+        result = governed_preview(
+            self.runtime,
+            self.snapshot(),
+            governor=session,
+            files=[VoiceArchiveFile("live", self.path, self.digest)],
+            disclosure_allowed=lambda *_: True,
+            context_review=review,
+        )
+        self.assertEqual("completed", result.status)
+        self.assertEqual([0, 1], review_rounds)
+        self.assertEqual(2, len(self.provider.requests))
+
     def test_governed_revocation_during_provider_call_suppresses_result(self):
         disconnects = []
         session = self.governor(disconnect=lambda reason: disconnects.append(reason) or True)

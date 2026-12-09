@@ -42,9 +42,17 @@ def governed_preview(runtime: CoreRuntime, snapshot: dict[str, Any], *, governor
     claim = governor.claim(delegation_id)
     if claim.status == "duplicate":
         return GovernedVoiceResult("duplicate", previous_status=claim.previous_status)
+    preparation = None
     try:
-        draft = runtime.preview_voice_draft(message, authority=authority, model_route=model_route)
+        preparation = runtime.prepare_voice_draft(message, authority=authority, model_route=model_route)
+        preview = preparation.inspect()
+        grant = context_review(preview)
+        draft = runtime.complete_prepared_voice_draft(
+            preparation, authority=authority, grant=grant
+        )
     except BaseException:
+        if preparation is not None:
+            preparation.cancel()
         try:
             governor.finish(delegation_id, "uncertain")
         except Exception:
