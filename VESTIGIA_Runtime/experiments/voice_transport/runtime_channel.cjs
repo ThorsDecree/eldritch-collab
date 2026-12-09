@@ -11,13 +11,15 @@ const MAX_RESPONSE = 16 * 1024;
 
 class RuntimeChannel {
   constructor({ child, identity, isAuthorized, readMembers, onFatal, heartbeatMs = 250,
-    leaseMs = 1800, startupMs = 5000, requestMs = 10000 }) {
+    leaseMs = 1800, startupMs = 5000, requestMs = 10000, expectedBootstrapDigest = null }) {
     const keys = ["sessionId", "guildId", "channelId", "participantId", "botId"];
     if (!identity || Object.keys(identity).length !== keys.length ||
         !keys.every((key) => typeof identity[key] === "string" && ID.test(identity[key])) ||
         identity.participantId === identity.botId || !child?.stdin || !child?.stdout ||
         typeof child.on !== "function" || typeof child.kill !== "function" ||
         ![isAuthorized, readMembers, onFatal].every((fn) => typeof fn === "function") ||
+        (expectedBootstrapDigest !== null &&
+          (typeof expectedBootstrapDigest !== "string" || !/^[0-9a-f]{64}$/.test(expectedBootstrapDigest))) ||
         !Number.isInteger(heartbeatMs) || heartbeatMs < 50 || heartbeatMs > 1000 ||
         !Number.isInteger(leaseMs) || leaseMs < heartbeatMs * 2 || leaseMs > 2000 ||
         !Number.isInteger(startupMs) || startupMs < leaseMs || startupMs > 30000 ||
@@ -31,6 +33,7 @@ class RuntimeChannel {
     this.onFatal = onFatal;
     this.leaseMs = leaseMs;
     this.requestMs = requestMs;
+    this.expectedBootstrapDigest = expectedBootstrapDigest;
     this.readOnly = true;
     this.persistsTranscripts = false;
     this.closed = false;
@@ -132,7 +135,10 @@ class RuntimeChannel {
   _message(message) {
     if (!message || typeof message !== "object" || Array.isArray(message)) { this._fail(); return false; }
     const keys = Object.keys(message).sort().join(",");
-    if (message.type === "hello" && keys === "type" && !this.hello) {
+    const validHello = this.expectedBootstrapDigest === null
+      ? keys === "type"
+      : keys === "bootstrap_digest,type" && message.bootstrap_digest === this.expectedBootstrapDigest;
+    if (message.type === "hello" && validHello && !this.hello) {
       this.hello = true;
       this._heartbeat();
       return !this.closed;

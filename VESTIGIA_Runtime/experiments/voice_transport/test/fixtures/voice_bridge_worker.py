@@ -54,9 +54,17 @@ def main():
         raise ValueError("invalid worker bootstrap frame")
     bootstrap = json.loads(raw.decode("utf-8"))
     if (not isinstance(bootstrap, dict) or set(bootstrap) !=
-            {"type", "root", "mode", "identity", "runtime_target", "session_policy"} or
+            {"type", "root", "mode", "identity", "runtime_target", "session_policy", "bootstrap_digest"} or
             bootstrap["type"] != "initialize" or bootstrap["mode"] not in {"normal", "hold"}):
         raise ValueError("invalid worker bootstrap")
+    digest_payload = {key: value for key, value in bootstrap.items() if key != "bootstrap_digest"}
+    expected_bootstrap_digest = hashlib.sha256(json.dumps(
+        digest_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")).hexdigest()
+    if (not isinstance(bootstrap["bootstrap_digest"], str) or
+            not re.fullmatch(r"[0-9a-f]{64}", bootstrap["bootstrap_digest"]) or
+            bootstrap["bootstrap_digest"] != expected_bootstrap_digest):
+        raise ValueError("synthetic worker bootstrap digest mismatch")
     session_policy = bootstrap["session_policy"]
     if not isinstance(session_policy, dict) or set(session_policy) != {"consent", "limits", "archive_files"}:
         raise ValueError("invalid synthetic session policy")
@@ -146,7 +154,7 @@ def main():
             disclosure_allowed=lambda *_: True,
             context_review=lambda preview: VoiceRequestGrant.for_review(preview, approved=True), emit=emit)
         try:
-            emit({"type": "hello"})
+            emit({"type": "hello", "bootstrap_digest": bootstrap["bootstrap_digest"]})
             while True:
                 raw = sys.stdin.buffer.readline(MAX_FRAME + 1)
                 if not raw:

@@ -3,6 +3,7 @@
 // Test-only launcher for the synthetic Python worker. It does not start a
 // resident Runtime, provider, Discord connection, or Live session.
 const { spawn } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -34,6 +35,15 @@ const SYNTHETIC_SESSION_POLICY = {
     sha256: "5ca7bd890ea89477f903b4aae7a1c6a6e4be4009e779e058c1b894a54eb8f740",
   }],
 };
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) =>
+      `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
 
 function launchSyntheticWorker({ root, mode = "normal", identity, pythonPath =
   process.env.VOICE_BRIDGE_TEST_PYTHON || "python" } = {}) {
@@ -67,7 +77,7 @@ function launchSyntheticWorker({ root, mode = "normal", identity, pythonPath =
     throw new Error("invalid_synthetic_worker_paths");
   }
 
-  const bootstrap = Buffer.from(JSON.stringify({
+  const descriptor = {
     type: "initialize",
     root: fixtureRoot,
     mode,
@@ -79,7 +89,9 @@ function launchSyntheticWorker({ root, mode = "normal", identity, pythonPath =
       room_id: "voice-fixture",
     },
     session_policy: SYNTHETIC_SESSION_POLICY,
-  }) + "\n", "utf8");
+  };
+  const bootstrapDigest = crypto.createHash("sha256").update(canonicalJson(descriptor), "utf8").digest("hex");
+  const bootstrap = Buffer.from(JSON.stringify({ ...descriptor, bootstrap_digest: bootstrapDigest }) + "\n", "utf8");
   if (bootstrap.length > MAX_BOOTSTRAP) throw new Error("synthetic_worker_bootstrap_too_large");
 
   const env = Object.fromEntries(ENV_KEYS.filter((key) => process.env[key])
@@ -91,6 +103,7 @@ function launchSyntheticWorker({ root, mode = "normal", identity, pythonPath =
     windowsHide: true,
     stdio: ["pipe", "pipe", "ignore"],
   });
+  child.voiceBootstrapDigest = bootstrapDigest;
   // The channel attaches its own failure handlers immediately after this
   // function returns. Keep early spawn/pipe errors handled if bootstrap fails.
   child.on("error", () => {});

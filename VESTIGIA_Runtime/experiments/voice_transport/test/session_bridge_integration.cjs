@@ -49,7 +49,7 @@ function setup(t, mode = "normal") {
     state.members.includes("human-1") && state.members.includes("bot-1");
   const channel = new RuntimeChannel({ child, identity, isAuthorized, readMembers: () => state.members,
     onFatal: () => { state.failures++; state.active = false; coordinator?.close("bridge_failure"); },
-    startupMs: 12000, requestMs: 10000 });
+    startupMs: 12000, requestMs: 10000, expectedBootstrapDigest: child.voiceBootstrapDigest });
   coordinator = new LiveDelegationCoordinator({ ...identity, backend: channel, isAuthorized,
     send: (event) => state.sends.push(event), settleMs: 1 });
   t.after(async () => {
