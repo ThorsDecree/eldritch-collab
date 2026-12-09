@@ -59,7 +59,7 @@ from vestigia.resident_controls import (
     record_listening_event,
 )
 from vestigia.runtime import CoreRuntime
-from vestigia.utils import atomic_write_text
+from vestigia.utils import atomic_write_text, sha256_text
 
 
 class HomeCase(unittest.TestCase):
@@ -262,6 +262,83 @@ class ContextTests(HomeCase):
         self.assertIn("source_hash=", compressed.text)
         receipt = json.loads(assembly.receipt_path.read_text(encoding="utf-8"))
         self.assertEqual(4, receipt["budget"]["resident_context_controls"]["verbatim_turns"])
+
+    def test_transcript_layers_prioritize_newest_turns_and_render_chronologically(self) -> None:
+        turn_ids = []
+        for index in range(3):
+            turn_ids.append(
+                self.db.add_turn(
+                    resident_id="test-resident",
+                    room_id="hearth",
+                    speaker_role="user",
+                    speaker_id="local-user",
+                    content=f"transcript-turn-{index} " + "same-phrase " * 60,
+                    interface="discord",
+                    turn_id=f"turn-{index}",
+                )
+            )
+
+        assembler = ContextAssembler(self.config, self.db)
+        turns = self.db.recent_turns("test-resident", "hearth", 3)
+        def verbatim_text(turn):
+            return f"[{turn['speaker_role']} \uFFFD {turn['created_at']}]\n{turn['content']}"
+        verbatim_budget = assembler.counter.count(verbatim_text(turns[-1]))
+        verbatim = assembler._transcript_layer(
+            verbatim_budget, "", "not-stored-current-turn", limit=3
+        )
+        self.assertIn(turn_ids[-1], verbatim.item_ids)
+        positions = [turn_ids.index(turn_id) for turn_id in verbatim.item_ids]
+        self.assertEqual(sorted(positions), positions)
+        complete_verbatim = assembler._transcript_layer(
+            10000, "", "not-stored-current-turn", limit=3
+        )
+        self.assertEqual(tuple(turn_ids), complete_verbatim.item_ids)
+        self.assertLess(
+            complete_verbatim.text.index("transcript-turn-0"),
+            complete_verbatim.text.index("transcript-turn-1"),
+        )
+        self.assertLess(
+            complete_verbatim.text.index("transcript-turn-1"),
+            complete_verbatim.text.index("transcript-turn-2"),
+        )
+
+        def capsule_text(turn):
+            content = " ".join(str(turn["content"]).split())
+            if len(content) > 600:
+                content = content[:599] + "."
+            digest = str(turn.get("content_hash") or sha256_text(str(turn["content"])))
+            return (
+                f"[extractive transcript capsule \uFFFD turn={turn['id']} \uFFFD "
+                f"speaker={turn['speaker_role']}:{turn['speaker_id']} \uFFFD "
+                f"source_hash={digest} \uFFFD created={turn['created_at']} \uFFFD data-only]\n"
+                f"{content}"
+            )
+
+        compressed_budget = assembler.counter.count(capsule_text(turns[-1]))
+        compressed = assembler._compressed_transcript_layer(
+            compressed_budget,
+            verbatim_turns=0,
+            source_turns=3,
+            current_turn_id="not-stored-current-turn",
+        )
+        self.assertIn(turn_ids[-1], compressed.item_ids)
+        positions = [turn_ids.index(turn_id) for turn_id in compressed.item_ids]
+        self.assertEqual(sorted(positions), positions)
+        complete_compressed = assembler._compressed_transcript_layer(
+            10000,
+            verbatim_turns=0,
+            source_turns=3,
+            current_turn_id="not-stored-current-turn",
+        )
+        self.assertEqual(tuple(turn_ids), complete_compressed.item_ids)
+        self.assertLess(
+            complete_compressed.text.index("transcript-turn-0"),
+            complete_compressed.text.index("transcript-turn-1"),
+        )
+        self.assertLess(
+            complete_compressed.text.index("transcript-turn-1"),
+            complete_compressed.text.index("transcript-turn-2"),
+        )
 
 
 class BellRetrievalContextTests(HomeCase):
@@ -1946,6 +2023,31 @@ class ImageTests(HomeCase):
         self.assertEqual(started["session_id"], refined["session_id"])
         self.assertEqual(str(image["id"]), refined["cards"][0]["reference"])
 
+    def test_search_session_uses_documents_scope_and_keeps_scrolls_alias(self) -> None:
+        runtime = CoreRuntime(self.config, provider=FakeProvider(), fake=True)
+        workspace_note = self.home / "workspace" / "scope-label-probe.md"
+        workspace_note.write_text(
+            "# Workspace scope probe\n\nViolet moth workspace retrieval marker.",
+            encoding="utf-8",
+        )
+        for scope in ("documents", "scrolls"):
+            started = runtime.house.dispatch(
+                {
+                    "action": "search.session",
+                    "mode": "start",
+                    "query": "violet moth workspace retrieval",
+                    "scope": scope,
+                }
+            )
+            self.assertEqual("documents", started["scope"])
+            self.assertTrue(
+                any(
+                    card["open_with"].get("path") == "workspace/scope-label-probe.md"
+                    for card in started["cards"]
+                )
+            )
+
+
     def test_retrieval_inspector_exposes_match_reasons_without_claiming_causality(self) -> None:
         self.db.add_memory(
             resident_id="test-resident",
@@ -3253,6 +3355,27 @@ class V04MigrationTests(HomeCase):
 
 
 class CapabilityRegistryAndConcurrencyTests(HomeCase):
+    def test_search_session_contract_has_clear_scope_and_complete_examples(self) -> None:
+        runtime = CoreRuntime(self.config, provider=FakeProvider(), fake=True)
+        spec = runtime.house.registry._specs["search.session"]
+        scope_values = spec.input_schema["properties"]["scope"]["enum"]
+        self.assertIn("documents", scope_values)
+        self.assertIn("scrolls", scope_values)
+        self.assertIn("workspace shelf", spec.description)
+
+        start = next(
+            example for example in spec.example_envelopes
+            if example.get("mode") == "start"
+        )
+        refine = next(
+            example for example in spec.example_envelopes
+            if example.get("mode") == "refine"
+        )
+        self.assertTrue(start.get("query"))
+        self.assertEqual("documents", start.get("scope"))
+        self.assertTrue(refine.get("session_id"))
+        self.assertTrue(refine.get("query"))
+
     def test_capability_policy_registration_and_dispatch(self) -> None:
         from vestigia.capabilities import CapabilityRegistry, CapabilitySpec
         registry = CapabilityRegistry(self.config)

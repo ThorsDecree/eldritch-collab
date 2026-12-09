@@ -1017,7 +1017,14 @@ class ContextAssembler:
                     "[Ambient interface context]\n" + ambient.strip(),
                 )
             )
-        return self._pack("verbatim_tail", budget, items)
+        transcript_count = len(eligible)
+        selection_order = [
+            *range(transcript_count - 1, -1, -1),
+            *range(transcript_count, len(items)),
+        ]
+        return self._pack(
+            "verbatim_tail", budget, items, selection_order=selection_order
+        )
 
     def _compressed_transcript_layer(
         self,
@@ -1055,7 +1062,12 @@ class ContextAssembler:
                     f"{content}",
                 )
             )
-        return self._pack("compressed_transcript", budget, items)
+        return self._pack(
+            "compressed_transcript",
+            budget,
+            items,
+            selection_order=range(len(items) - 1, -1, -1),
+        )
 
     def _file_layer(self, name: str, budget: int, paths: list[Path]) -> ContextLayer:
         items, hashes = self._read_files(paths)
@@ -1095,6 +1107,7 @@ class ContextAssembler:
         budget: int,
         items: Iterable[tuple[str, str]],
         *,
+        selection_order: Iterable[int] | None = None,
         source_file_ids: tuple[str, ...] = (),
         source_file_hashes: tuple[tuple[str, str], ...] = (),
     ) -> ContextLayer:
@@ -1103,23 +1116,58 @@ class ContextAssembler:
         omitted: list[str] = []
         blocks: list[str] = []
         material = list(items)
-        for index, (item_id, text) in enumerate(material):
-            clean = text.strip()
-            if not clean:
-                continue
-            remaining = budget - used
-            if remaining <= 0:
-                omitted.extend(item for item, _ in material[index:])
-                break
-            trimmed = self.counter.trim(clean, remaining)
-            if not trimmed:
-                omitted.append(item_id)
-                continue
-            blocks.append(trimmed)
-            included.append(item_id)
-            used += self.counter.count(trimmed)
-            if trimmed != clean:
-                omitted.append(item_id + ":remainder")
+        if selection_order is None:
+            for index, (item_id, text) in enumerate(material):
+                clean = text.strip()
+                if not clean:
+                    continue
+                remaining = budget - used
+                if remaining <= 0:
+                    omitted.extend(item for item, _ in material[index:])
+                    break
+                trimmed = self.counter.trim(clean, remaining)
+                if not trimmed:
+                    omitted.append(item_id)
+                    continue
+                blocks.append(trimmed)
+                included.append(item_id)
+                used += self.counter.count(trimmed)
+                if trimmed != clean:
+                    omitted.append(item_id + ":remainder")
+        else:
+            selected: dict[int, str] = {}
+            fully_omitted: set[int] = set()
+            partial: set[int] = set()
+            for index in selection_order:
+                if index < 0 or index >= len(material):
+                    raise ValueError("context pack selection index is out of range")
+                item_id, text = material[index]
+                clean = text.strip()
+                if not clean:
+                    continue
+                remaining = budget - used
+                if remaining <= 0:
+                    fully_omitted.add(index)
+                    continue
+                trimmed = self.counter.trim(clean, remaining)
+                if not trimmed:
+                    fully_omitted.add(index)
+                    continue
+                selected[index] = trimmed
+                used += self.counter.count(trimmed)
+                if trimmed != clean:
+                    partial.add(index)
+
+            # Selection spends budget from newest to oldest, while the prompt and
+            # its provenance remain in chronological order.
+            for index, (item_id, _text) in enumerate(material):
+                if index in selected:
+                    blocks.append(selected[index])
+                    included.append(item_id)
+                if index in fully_omitted:
+                    omitted.append(item_id)
+                if index in partial:
+                    omitted.append(item_id + ":remainder")
         joined = "\n\n---\n\n".join(blocks)
         return ContextLayer(
             name=name,

@@ -1202,7 +1202,11 @@ class HousePort:
                 "identity.compare": "Compare current identity text with a prior or pending revision.",
                 "identity.provenance": "Inspect authorship, authority, and revision lineage for identity text.",
                 "attention.tray": "Keep resident-selected references close as temporary working context.",
-                "search.session": "Start, refine, inspect, or close a durable scoped search desk.",
+                "search.session": (
+                    "Progressively search documents (scope='documents' includes the "
+                    "workspace shelf), pictures, memories, recent conversation, or "
+                    "everything. Refine with the returned session_id and a new query."
+                ),
                 "retrieval.inspect": "Explain what continuity crossed into a turn and why.",
                 "bell.runs.list": "List bounded Bell Observatory runs and their response states.",
                 "bell.run.inspect": "Inspect one Bell Observatory run's retrieval and outcome receipts.",
@@ -2366,15 +2370,19 @@ class HousePort:
             raise ValueError("search.session requires a query")
         scope = str(payload.get("scope") or (prior["scope"] if prior else "everything"))
         scope = scope.strip().lower().replace(" ", "_")
+        # ``scrolls`` was the original public name; normalize it so new and
+        # refined sessions expose the clearer canonical scope.
+        if scope == "scrolls":
+            scope = "documents"
         if scope not in {
             "everything",
             "pictures",
-            "scrolls",
+            "documents",
             "memories",
             "recent_conversation",
         }:
             raise ValueError(
-                "search scope must be everything, pictures, scrolls, memories, "
+                "search scope must be everything, pictures, documents, memories, "
                 "or recent_conversation"
             )
         limit = min(20, max(1, int(payload.get("limit", 6))))
@@ -2477,12 +2485,15 @@ class HousePort:
     @staticmethod
     def _search_session_view(row: Any, *, mode: str) -> dict[str, Any]:
         cards = json.loads(str(row["results_json"]) or "[]")
+        scope = str(row["scope"])
+        if scope == "scrolls":
+            scope = "documents"
         return {
             "mode": mode,
             "session_id": str(row["id"]),
             "status": str(row["status"]),
             "query": str(row["query"]),
-            "scope": str(row["scope"]),
+            "scope": scope,
             "cards": cards,
             "result_count": len(cards),
             "expires_at": str(row["expires_at"]),
@@ -2549,7 +2560,7 @@ class HousePort:
                     }
                 )
                 seen.add(reference)
-        if scope in {"everything", "scrolls"}:
+        if scope in {"everything", "documents"}:
             try:
                 documents = self._search(
                     {"query": query, "max_results": limit}
