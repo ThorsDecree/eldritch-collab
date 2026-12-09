@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 import unittest
 from pathlib import Path
@@ -350,7 +351,19 @@ class VoiceAuthorityTests(unittest.TestCase):
             rows = connection.execute("SELECT * FROM voice_delegation_claims").fetchall()
         self.assertNotIn("Find lantern", str([dict(row) for row in rows]))
 
-    def test_governed_preflight_reviews_first_request_outside_lock_after_claim(self):
+    def _assert_runtime_lock_available(self):
+        def acquire_runtime_lock():
+            with self.runtime._lock:
+                return True
+
+        executor = ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(acquire_runtime_lock)
+        try:
+            self.assertTrue(future.result(timeout=2))
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+    def test_governed_preflight_reviews_each_request_outside_lock_after_claim(self):
         session = self.governor()
         self.provider.replies.extend([self.envelope(self.action()), "The synthetic lantern is blue."])
         review_rounds = []
@@ -358,20 +371,9 @@ class VoiceAuthorityTests(unittest.TestCase):
         def review(preview):
             round_index = json.loads(preview.metadata_json)["house_tool_round"]
             review_rounds.append(round_index)
-            if round_index == 0:
-                self.assertTrue(session.is_authorized(self.scope, "delegation-1"))
-                self.assertEqual([], self.provider.requests)
-
-                def acquire_runtime_lock():
-                    with self.runtime._lock:
-                        return True
-
-                executor = ThreadPoolExecutor(max_workers=1)
-                future = executor.submit(acquire_runtime_lock)
-                try:
-                    self.assertTrue(future.result(timeout=2))
-                finally:
-                    executor.shutdown(wait=False, cancel_futures=True)
+            self.assertTrue(session.is_authorized(self.scope, "delegation-1"))
+            self.assertEqual(round_index, len(self.provider.requests))
+            self._assert_runtime_lock_available()
             return approve_fixture_request(preview)
 
         result = governed_preview(
@@ -385,6 +387,80 @@ class VoiceAuthorityTests(unittest.TestCase):
         self.assertEqual("completed", result.status)
         self.assertEqual([0, 1], review_rounds)
         self.assertEqual(2, len(self.provider.requests))
+
+    def test_follow_up_review_releases_lock_and_rechecks_withdrawn_consent(self):
+        disconnects = []
+        session = self.governor(disconnect=lambda reason: disconnects.append(reason) or True)
+        self.provider.replies.extend([self.envelope(self.action()), "must not run after withdrawal"])
+        review_rounds = []
+
+        def review(preview):
+            round_index = json.loads(preview.metadata_json)["house_tool_round"]
+            review_rounds.append(round_index)
+            self._assert_runtime_lock_available()
+            if round_index == 1:
+                session.stop("consent_withdrawn")
+            return approve_fixture_request(preview)
+
+        with self.assertRaises(VoiceAccessDenied):
+            governed_preview(
+                self.runtime,
+                self.snapshot(),
+                governor=session,
+                files=[VoiceArchiveFile("live", self.path, self.digest)],
+                disclosure_allowed=lambda *_: True,
+                context_review=review,
+            )
+
+        self.assertEqual([0, 1], review_rounds)
+        self.assertEqual(["consent_withdrawn"], disconnects)
+        self.assertEqual(1, len(self.provider.requests))
+        self.assertEqual(1, self.mcp.call_count)
+        self.assertEqual(VoiceSessionGovernor.inspect_claim(self.runtime.db, self.scope, "delegation-1"),
+                         "uncertain")
+
+    def test_follow_up_review_timeout_after_lock_release_blocks_provider_call(self):
+        session = self.governor()
+        self.provider.replies.extend([self.envelope(self.action()), "must not run after review timeout"])
+        review_started = threading.Event()
+        finish_review = threading.Event()
+        review_rounds = []
+
+        def review(preview):
+            round_index = json.loads(preview.metadata_json)["house_tool_round"]
+            review_rounds.append(round_index)
+            if round_index == 1:
+                self._assert_runtime_lock_available()
+                review_started.set()
+                self.assertTrue(finish_review.wait(timeout=2))
+            return approve_fixture_request(preview)
+
+        original_wait_for = threading.Condition.wait_for
+
+        def short_review_wait(condition, predicate, timeout=None):
+            self.assertEqual(60, timeout)
+            return original_wait_for(condition, predicate, timeout=0.02)
+
+        try:
+            with patch("threading.Condition.wait_for", new=short_review_wait):
+                with self.assertRaises(VoiceAccessDenied):
+                    governed_preview(
+                        self.runtime,
+                        self.snapshot(),
+                        governor=session,
+                        files=[VoiceArchiveFile("live", self.path, self.digest)],
+                        disclosure_allowed=lambda *_: True,
+                        context_review=review,
+                    )
+        finally:
+            finish_review.set()
+
+        self.assertTrue(review_started.is_set())
+        self.assertEqual([0, 1], review_rounds)
+        self.assertEqual(1, len(self.provider.requests))
+        self.assertEqual(1, self.mcp.call_count)
+        self.assertEqual(VoiceSessionGovernor.inspect_claim(self.runtime.db, self.scope, "delegation-1"),
+                         "uncertain")
 
     def test_governed_revocation_during_provider_call_suppresses_result(self):
         disconnects = []
@@ -765,3 +841,4 @@ class VoiceAuthorityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
