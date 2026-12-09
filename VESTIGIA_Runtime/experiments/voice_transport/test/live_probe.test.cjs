@@ -57,6 +57,11 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
     send(raw) {
       const event = JSON.parse(raw); record.messages.push(event);
       if (event.type === "session.start") setImmediate(() => this.emit("message", Buffer.from(JSON.stringify({ type: "session.started", session: { id: "session_fake" } }))));
+      if (event.type === "session.commentary.append" && record.autoCommentaryAck) {
+        setImmediate(() => this.emit("message", Buffer.from(JSON.stringify({
+          type: "session.commentary.appended", client_event_id: event.event_id,
+        }))));
+      }
       if (event.type === "session.close" && !noFinal) setImmediate(() => this.emit("message", Buffer.from(JSON.stringify({ type: "session.closed", usage: { seconds: 1 } }))));
     }
     close() { this.readyState = 3; record.socketClosed = true; this.emit("close"); }
@@ -83,6 +88,10 @@ test("Live streams only after session.started and closes with confirmed usage", 
   assert.equal(result.latestUsageSeconds, 1);
   assert.equal(result.inputPackets, 1);
   assert.equal(result.outputChunks, 1);
+  assert.equal(result.deliveryEvidence.outputAudioDeltas, 1);
+  assert.equal(result.deliveryEvidence.queuedOutputChunks, 1);
+  assert.equal(result.deliveryEvidence.queuedOutputPcmBytes, result.deliveryEvidence.decodedOutputPcmBytes);
+  assert.equal(result.deliveryEvidence.heardByParticipant, "unknown");
   assert.deepEqual(env.record.subscribed, [PERSON]);
   assert.equal(env.record.messages[0].type, "session.start");
   assert.equal(env.record.messages[0].session.store, false);
@@ -116,6 +125,8 @@ test("observed audience changes stop output before the next audio chunk is queue
   const result = await runLiveProbe({ ...options, seconds: 1 }, "discord-fake", "openai-fake", env.deps);
   assert.equal(result.reason, "membership_changed");
   assert.equal(result.outputChunks, 0);
+  assert.equal(result.deliveryEvidence.queuedOutputChunks, 0);
+  assert.equal(result.deliveryEvidence.heardByParticipant, "unknown");
   assert.equal(env.record.connectionDestroyed, true);
 });
 
@@ -129,6 +140,7 @@ test("missing provider finalization is reported as unconfirmed", async () => {
 
 test("an explicitly injected coordinator receives Live events and returns a fixture result", async () => {
   const env = fakeEnvironment();
+  env.record.autoCommentaryAck = true;
   const calls = [];
   env.deps.createDelegation = (args) => new LiveDelegationCoordinator({ ...args, settleMs: 1,
     backend: { readOnly: true, persistsTranscripts: false, async run(request) { calls.push(request); return { text: "Fixture result." }; } } });
@@ -136,6 +148,10 @@ test("an explicitly injected coordinator receives Live events and returns a fixt
     const emit = (event) => env.record.socket.emit("message", Buffer.from(JSON.stringify(event)));
     emit({ type: "session.input_transcript.delta", event_id: "evt_1", delta: "Find the fixture", start_ms: 10, end_ms: 100 });
     emit({ type: "session.delegation.created", offset_ms: 150, delegation: { id: "del_1", target: "client" } });
+    setTimeout(() => {
+      emit({ type: "session.output_transcript.delta", event_id: "evt_out_1", delta: "Here is the fixture result.", start_ms: 160, end_ms: 240 });
+      emit({ type: "session.output_audio.delta", delta: Buffer.alloc(100, 1).toString("base64") });
+    }, 10);
   });
   const result = await runLiveProbe({ ...options, seconds: 0.12 }, "discord-fake", "openai-fake", env.deps);
   assert.equal(result.finalized, true);
@@ -143,6 +159,12 @@ test("an explicitly injected coordinator receives Live events and returns a fixt
   assert.equal(calls[0].fragments[0].text, "Find the fixture");
   assert.ok(env.record.messages.some((event) => event.type === "session.commentary.append" &&
     event.delegation_id === "del_1" && event.content === "Fixture result."));
+  assert.deepEqual(result.deliveryEvidence.commentaryAppends,
+    { sentToTransport: 0, providerAccepted: 1, unknownAtClose: 0, sendFailed: 0 });
+  assert.equal(result.deliveryEvidence.generatedOutputTranscriptFragments, 1);
+  assert.equal(result.deliveryEvidence.generatedOutputTranscriptDelivery, "unknown");
+  assert.equal(result.deliveryEvidence.queuedOutputChunks, 1);
+  assert.equal(result.deliveryEvidence.heardByParticipant, "unknown");
 });
 
 test("the injected seam receives observed membership and can stop the transport on worker failure", async () => {

@@ -53,11 +53,34 @@ test("a delayed transcript is assembled in delivery order with uncertain spoken 
   assert.equal(observed.sends[0].delegation_id, "del_1");
   assert.equal(observed.sends[0].content, "The fixture says hello.");
   const state = coordinator.delegations.get("del_1");
-  assert.equal(state.commentaryAcknowledged, false);
+  assert.deepEqual(state.commentaryEvents.map((event) => event.status), ["sent_to_transport"]);
+  assert.deepEqual(coordinator.deliverySummary(), {
+    commentaryAppends: { sentToTransport: 1, providerAccepted: 0, unknownAtClose: 0, sendFailed: 0 },
+    generatedOutputTranscriptFragments: 1,
+    generatedOutputTranscriptDelivery: "unknown",
+    heardByParticipant: "unknown",
+  });
   coordinator.handle({ type: "session.commentary.appended", client_event_id: observed.sends[0].event_id });
-  assert.equal(state.commentaryAcknowledged, true); // accepted as context, not proof of speech or playback
+  assert.deepEqual(state.commentaryEvents.map((event) => event.status), ["provider_accepted"]);
+  assert.equal(coordinator.fragments.find((x) => x.kind === "generated_audio_transcript").delivery, "unknown");
+  assert.equal(coordinator.deliverySummary().heardByParticipant, "unknown");
   coordinator.close();
   assert.equal(coordinator.fragments.length, 0);
+});
+
+test("an unacknowledged commentary append stays unknown after close and ignores a late ack", async () => {
+  const { coordinator, observed } = setup();
+  coordinator.handle(transcript("evt_1", "Find the fixture", 100, 300));
+  coordinator.handle(delegation());
+  await wait();
+  const request = coordinator.delegations.get("del_1");
+  const eventId = observed.sends[0].event_id;
+  coordinator.close("interrupted");
+  assert.deepEqual(request.commentaryEvents.map((event) => event.status), ["unknown_at_close"]);
+  coordinator.handle({ type: "session.commentary.appended", client_event_id: eventId });
+  assert.deepEqual(coordinator.deliverySummary().commentaryAppends,
+    { sentToTransport: 0, providerAccepted: 0, unknownAtClose: 1, sendFailed: 0 });
+  assert.equal(coordinator.deliverySummary().heardByParticipant, "unknown");
 });
 
 test("duplicate event and delegation IDs never repeat backend inference", async () => {

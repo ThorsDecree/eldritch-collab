@@ -38,6 +38,7 @@ class LiveDelegationCoordinator {
     this.lastOffset = -1;
     this.pending = null;
     this.closed = false;
+    this.lastDeliverySummary = null;
   }
 
   handle(event) {
@@ -49,8 +50,8 @@ class LiveDelegationCoordinator {
       return this._schedule(event);
     }
     if (event.type === "session.commentary.appended" && typeof event.client_event_id === "string") {
-      const request = this.commentaryEvents.get(event.client_event_id);
-      if (request) request.commentaryAcknowledged = true;
+      const commentary = this.commentaryEvents.get(event.client_event_id);
+      if (commentary?.status === "sent_to_transport") commentary.status = "provider_accepted";
     }
   }
 
@@ -96,7 +97,7 @@ class LiveDelegationCoordinator {
     // lacks a transcript. A delayed fragment from it must not be reused as a
     // future task. Keep the previous boundary on this request while it waits.
     const request = { id, offset, lowerBound: this.lastOffset, state: "received",
-      controller: new AbortController(), timer: null, commentaryAcknowledged: false };
+      controller: new AbortController(), timer: null, commentaryEvents: [] };
     this.lastOffset = offset;
     this.delegations.set(id, request);
     if (!this._authorized()) { request.state = "unauthorized"; return; }
@@ -170,9 +171,31 @@ class LiveDelegationCoordinator {
   _send(request, content) {
     if (!this._authorized() || request.controller.signal.aborted) return;
     const eventId = `voice_commentary_${randomUUID()}`;
-    this.commentaryEvents.set(eventId, request);
+    const commentary = { eventId, status: "sent_to_transport" };
+    request.commentaryEvents.push(commentary);
+    this.commentaryEvents.set(eventId, commentary);
     try { this.send({ type: "session.commentary.append", event_id: eventId, delegation_id: request.id, content }); }
-    catch { this.close("send_failed"); }
+    catch { commentary.status = "send_failed"; this.commentaryEvents.delete(eventId); this.close("send_failed"); }
+  }
+
+  deliverySummary() {
+    if (this.lastDeliverySummary) return structuredClone(this.lastDeliverySummary);
+    const commentary = { sentToTransport: 0, providerAccepted: 0, unknownAtClose: 0, sendFailed: 0 };
+    for (const request of this.delegations.values()) {
+      for (const event of request.commentaryEvents) {
+        if (event.status === "sent_to_transport") commentary.sentToTransport++;
+        else if (event.status === "provider_accepted") commentary.providerAccepted++;
+        else if (event.status === "unknown_at_close") commentary.unknownAtClose++;
+        else if (event.status === "send_failed") commentary.sendFailed++;
+      }
+    }
+    return {
+      commentaryAppends: commentary,
+      generatedOutputTranscriptFragments: this.fragments.filter((fragment) =>
+        fragment.kind === "generated_audio_transcript").length,
+      generatedOutputTranscriptDelivery: "unknown",
+      heardByParticipant: "unknown",
+    };
   }
 
   _finish(request, state) {
@@ -191,6 +214,10 @@ class LiveDelegationCoordinator {
       this.pending.state = "cancelled";
       this.pending = null;
     }
+    for (const commentary of this.commentaryEvents.values()) {
+      if (commentary.status === "sent_to_transport") commentary.status = "unknown_at_close";
+    }
+    this.lastDeliverySummary = this.deliverySummary();
     try { this.backend.close?.(); } catch {}
     // Drop all in-memory transcript text; no audio or transcript was written.
     this.fragments = [];

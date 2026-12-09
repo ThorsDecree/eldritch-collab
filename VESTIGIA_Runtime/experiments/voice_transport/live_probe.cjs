@@ -29,7 +29,8 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   let voiceReady = false, started = false, finalized = false, settled = false;
   let latestUsageSeconds = null, inputPackets = 0, outputChunks = 0, errorCode = null;
   let inputFramesSent = 0, inputAudioBytes = 0, maxInputPacketBytes = 0, peakQueueBytes = 0;
-  let outputSignalChunks = 0, playbackMilliseconds = 0;
+  let outputSignalChunks = 0, outputPcmBytes = 0, queuedOutputChunks = 0, queuedOutputPcmBytes = 0;
+  let playbackMilliseconds = 0, playbackDurationObserved = false, deliveryEvidence = null;
   const playerStates = new Set();
   let resolveFinal;
   const finalEvent = new Promise((resolve) => { resolveFinal = resolve; });
@@ -53,7 +54,27 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     queue.clear();
     try { stream?.destroy(); } catch {}
     try { decoder?.delete(); } catch {}
-    if (Number.isFinite(resource?.playbackDuration)) playbackMilliseconds = resource.playbackDuration;
+    if (Number.isFinite(resource?.playbackDuration)) {
+      playbackMilliseconds = resource.playbackDuration;
+      playbackDurationObserved = true;
+    }
+    let summary = null;
+    try { if (typeof coordinator?.deliverySummary === "function") summary = coordinator.deliverySummary(); } catch {}
+    deliveryEvidence = {
+      sessionStopReason: guard.reason,
+      commentaryAppends: summary?.commentaryAppends || null,
+      generatedOutputTranscriptFragments: summary?.generatedOutputTranscriptFragments ?? 0,
+      generatedOutputTranscriptDelivery: "unknown",
+      outputAudioDeltas: outputChunks,
+      outputSignalDeltas: outputSignalChunks,
+      decodedOutputPcmBytes: outputPcmBytes,
+      queuedOutputChunks,
+      queuedOutputPcmBytes,
+      localPlaybackMilliseconds: playbackMilliseconds,
+      localPlaybackDurationObserved: playbackDurationObserved,
+      localPlayerStates: [...playerStates],
+      heardByParticipant: "unknown",
+    };
     try { player?.stop(true); } catch {}
     try { output?.destroy(); } catch {}
     try { connection?.destroy(); } catch {}
@@ -216,8 +237,14 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
           const input = Buffer.from(event.delta, "base64");
           if (hasSignal(input)) outputSignalChunks++;
           const pcm = outputConverter.convert(input);
-          if (pcm.length && !output.write(pcm)) return guard.stop("output_buffer_exceeded");
           outputChunks++;
+          outputPcmBytes += pcm.length;
+          if (pcm.length) {
+            const accepted = output.write(pcm);
+            queuedOutputChunks++;
+            queuedOutputPcmBytes += pcm.length;
+            if (!accepted) return guard.stop("output_buffer_exceeded");
+          }
         } catch { guard.stop("output_decode_error"); }
       } else if (started && coordinator) {
         try { coordinator.handle(event); } catch { guard.stop("delegation_error"); }
@@ -238,7 +265,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   }
   return { reason: guard.reason, voiceReady, started, finalized, latestUsageSeconds, inputPackets, outputChunks, errorCode,
     inputFramesSent, inputAudioBytes, maxInputPacketBytes, peakQueueBytes, outputSignalChunks, playbackMilliseconds,
-    playerStates: [...playerStates] };
+    playerStates: [...playerStates], deliveryEvidence };
 }
 
 async function main() {
@@ -249,7 +276,7 @@ async function main() {
   if (!discordToken || !apiKey) { console.error("Set VOICE_TEST_TOKEN and OPENAI_API_KEY in the process environment."); process.exitCode = 2; return; }
   const result = await runLiveProbe(options, discordToken, apiKey);
   const estimatedCents = result.latestUsageSeconds === null ? "unknown" : (result.latestUsageSeconds * 5 / 60).toFixed(3);
-  console.log(`Live probe ended: ${result.reason}; voice_ready=${result.voiceReady}; live_started=${result.started}; finalized=${result.finalized}; seconds=${result.latestUsageSeconds ?? "unknown"}; estimated_cents=${estimatedCents}; input_packets=${result.inputPackets}; input_frames_sent=${result.inputFramesSent}; input_audio_bytes=${result.inputAudioBytes}; max_input_packet_bytes=${result.maxInputPacketBytes}; peak_queue_bytes=${result.peakQueueBytes}; output_chunks=${result.outputChunks}; output_signal_chunks=${result.outputSignalChunks}; playback_ms=${result.playbackMilliseconds}; player_states=${result.playerStates.join(",")}; error_code=${result.errorCode ?? "none"}`);
+  console.log(`Live probe ended: ${result.reason}; voice_ready=${result.voiceReady}; live_started=${result.started}; finalized=${result.finalized}; seconds=${result.latestUsageSeconds ?? "unknown"}; estimated_cents=${estimatedCents}; input_packets=${result.inputPackets}; input_frames_sent=${result.inputFramesSent}; input_audio_bytes=${result.inputAudioBytes}; max_input_packet_bytes=${result.maxInputPacketBytes}; peak_queue_bytes=${result.peakQueueBytes}; output_chunks=${result.outputChunks}; output_signal_chunks=${result.outputSignalChunks}; playback_ms=${result.playbackMilliseconds}; heard_delivery=${result.deliveryEvidence?.heardByParticipant ?? "unknown"}; player_states=${result.playerStates.join(",")}; error_code=${result.errorCode ?? "none"}`);
   if (!result.started || !result.finalized || !["duration_limit", "operator_cancelled", "budget_allowance"].includes(result.reason)) process.exitCode = 1;
 }
 
