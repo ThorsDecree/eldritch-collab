@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -180,6 +181,142 @@ class VoiceAuthorityTests(unittest.TestCase):
         self.assertIsNotNone(self.provider.requests[0].cache_breakpoint)
         self.assertEqual(self.runtime.db.recent_turns(self.runtime.resident_id, self.runtime.room_id, 10), [])
         self.context_retrieve.assert_not_called()
+
+    def test_prepared_voice_request_can_be_reviewed_without_holding_the_runtime_lock(self):
+        message = NormalizedMessage(content="Synthetic prepared speech.", interface="discord_voice",
+                                    speaker_id=self.scope.participant_id, room_id=self.scope.room_id)
+        authority = self.authority(context_review=lambda _preview: None)
+        preparation = self.runtime.prepare_voice_draft(message, authority=authority)
+        review = preparation.inspect()
+        self.assertEqual(self.provider.requests, [])
+        def acquire_runtime():
+            with self.runtime._lock:
+                return True
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            self.assertTrue(executor.submit(acquire_runtime).result(timeout=2))
+        self.provider.replies.append("Synthetic unspoken draft.")
+        result = self.runtime.complete_prepared_voice_draft(
+            preparation, authority=authority, grant=VoiceRequestGrant.for_review(review, approved=True))
+        self.assertEqual((result.text, result.delivery), ("Synthetic unspoken draft.", "unknown"))
+        self.assertEqual([(item.role, item.content) for item in review.messages],
+                         [(item["role"], item["content"]) for item in self.provider.requests[0].messages])
+        self.assertEqual(review.cache_breakpoint, self.provider.requests[0].cache_breakpoint)
+        with self.assertRaises(VoiceAccessDenied):
+            preparation.inspect()
+        self.assertEqual(self.runtime.db.recent_turns(self.runtime.resident_id, self.runtime.room_id, 10), [])
+
+    def test_prepared_voice_request_is_refused_if_context_or_destination_changes(self):
+        message = NormalizedMessage(content="Synthetic prepared speech.", interface="discord_voice",
+                                    speaker_id=self.scope.participant_id, room_id=self.scope.room_id)
+        authority = self.authority()
+        preparation = self.runtime.prepare_voice_draft(message, authority=authority)
+        grant = VoiceRequestGrant.for_review(preparation.inspect(), approved=True)
+        (self.runtime.home / "identity" / "identity_context.md").write_text(
+            "Synthetic changed private identity.", encoding="utf-8")
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime.complete_prepared_voice_draft(preparation, authority=authority, grant=grant)
+        self.assertEqual(self.provider.requests, [])
+
+        preparation = self.runtime.prepare_voice_draft(message, authority=authority)
+        grant = VoiceRequestGrant.for_review(preparation.inspect(), approved=True)
+        self.provider.admission_identity = lambda _route: {"provider": "fake", "model": "different-model"}
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime.complete_prepared_voice_draft(preparation, authority=authority, grant=grant)
+        self.assertEqual(self.provider.requests, [])
+
+    def test_preparation_rejects_wrong_grant_authority_revocation_cancel_and_expiry(self):
+        message = NormalizedMessage(content="Synthetic prepared speech.", interface="discord_voice",
+                                    speaker_id=self.scope.participant_id, room_id=self.scope.room_id)
+        active = {"value": True}
+        authority = self.authority(active=lambda *_: active["value"])
+        preparation = self.runtime.prepare_voice_draft(message, authority=authority)
+        review = preparation.inspect()
+        grant = VoiceRequestGrant.for_review(review, approved=True)
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime.complete_prepared_voice_draft(preparation, authority=authority,
+                                                       grant=VoiceRequestGrant("0" * 64))
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime.complete_prepared_voice_draft(preparation, authority=self.authority(), grant=grant)
+        active["value"] = False
+        with self.assertRaises(VoiceAccessDenied):
+            preparation.inspect()
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime.complete_prepared_voice_draft(preparation, authority=authority, grant=grant)
+        self.assertFalse(preparation.cancel())
+
+        active["value"] = True
+        preparation = self.runtime.prepare_voice_draft(message, authority=authority)
+        grant = VoiceRequestGrant.for_review(preparation.inspect(), approved=True)
+        self.assertTrue(preparation.cancel())
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime.complete_prepared_voice_draft(preparation, authority=authority, grant=grant)
+
+        with patch("vestigia.voice_preflight.monotonic") as clock:
+            clock.return_value = 100.0
+            preparation = self.runtime.prepare_voice_draft(message, authority=authority, lifetime_seconds=2)
+            grant = VoiceRequestGrant.for_review(preparation.inspect(), approved=True)
+            clock.return_value = 102.0
+            with self.assertRaises(VoiceAccessDenied):
+                self.runtime.complete_prepared_voice_draft(preparation, authority=authority, grant=grant)
+        self.assertEqual(self.provider.requests, [])
+
+    def test_concurrent_prepared_dispatch_uses_one_request(self):
+        message = NormalizedMessage(content="Synthetic prepared speech.", interface="discord_voice",
+                                    speaker_id=self.scope.participant_id, room_id=self.scope.room_id)
+        authority = self.authority()
+        preparation = self.runtime.prepare_voice_draft(message, authority=authority)
+        grant = VoiceRequestGrant.for_review(preparation.inspect(), approved=True)
+        self.provider.replies.append("One synthetic draft.")
+        def dispatch():
+            try:
+                return self.runtime.complete_prepared_voice_draft(preparation, authority=authority, grant=grant).text
+            except VoiceAccessDenied:
+                return "denied"
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(lambda _: dispatch(), range(2)))
+        self.assertCountEqual(results, ["One synthetic draft.", "denied"])
+        self.assertEqual(len(self.provider.requests), 1)
+
+    def test_preparation_refuses_review_and_dispatch_after_governor_revokes_audience(self):
+        session = self.governor()
+        self.assertEqual(session.claim("delegation-1").status, "claimed")
+        authority = self.authority(active=session.is_authorized)
+        message = NormalizedMessage(content="Synthetic prepared speech.", interface="discord_voice",
+                                    speaker_id=self.scope.participant_id, room_id=self.scope.room_id)
+        preparation = self.runtime.prepare_voice_draft(message, authority=authority)
+        grant = VoiceRequestGrant.for_review(preparation.inspect(), approved=True)
+        session.observe_members(guild_id="guild-1", channel_id="channel-1",
+                                member_ids=["human-1", "bot-1", "entrant"])
+        with self.assertRaises(VoiceAccessDenied):
+            preparation.inspect()
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime.complete_prepared_voice_draft(preparation, authority=authority, grant=grant)
+        self.assertEqual(self.provider.requests, [])
+        self.assertEqual(VoiceSessionGovernor.inspect_claim(self.runtime.db, self.scope, "delegation-1"),
+                         "uncertain")
+
+    def test_expiry_drops_the_preparations_own_reference_but_not_a_reviewers_copy(self):
+        message = NormalizedMessage(content="Synthetic prepared speech.", interface="discord_voice",
+                                    speaker_id=self.scope.participant_id, room_id=self.scope.room_id)
+        preparation = self.runtime.prepare_voice_draft(message, authority=self.authority(), lifetime_seconds=1)
+        review = preparation.inspect()
+        self.assertTrue(preparation._timer.finished.wait(5))
+        self.assertIsNone(preparation._values)
+        with self.assertRaises(VoiceAccessDenied):
+            preparation.inspect()
+        self.assertIn("Synthetic prepared speech.", " ".join(item.content for item in review.messages))
+
+    def test_prepared_grant_does_not_approve_a_later_tool_result(self):
+        message = NormalizedMessage(content="Synthetic prepared speech.", interface="discord_voice",
+                                    speaker_id=self.scope.participant_id, room_id=self.scope.room_id)
+        authority = self.authority(context_review=lambda _preview: None)
+        preparation = self.runtime.prepare_voice_draft(message, authority=authority)
+        grant = VoiceRequestGrant.for_review(preparation.inspect(), approved=True)
+        self.provider.replies.extend([self.envelope(self.action()), "must not run"])
+        with self.assertRaises(VoiceAccessDenied):
+            self.runtime.complete_prepared_voice_draft(preparation, authority=authority, grant=grant)
+        self.assertEqual(len(self.provider.requests), 1)
+        self.assertEqual(self.mcp.call_count, 1)
 
     def test_snapshot_uses_only_fresh_attributed_speech_and_preserves_spaces(self):
         snapshot = self.snapshot()

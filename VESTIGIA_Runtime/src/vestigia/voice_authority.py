@@ -146,7 +146,8 @@ class VoiceReadAuthority:
         if not isinstance(source, str) or not isinstance(path, str) or (source, path) not in self._files:
             raise VoiceAccessDenied("voice Archive file is not approved")
 
-    def authorize_model_call(self, request: Any, provider: Any, context: dict[str, Any]) -> None:
+    def authorize_model_call(self, request: Any, provider: Any, context: dict[str, Any], *,
+                             prepared_grant: VoiceRequestGrant | None = None) -> None:
         """Review the complete request and count this application-level call.
 
         The reviewer is a trusted host callback. Its grant does not establish
@@ -159,7 +160,7 @@ class VoiceReadAuthority:
         try:
             self.check_active(request.metadata)
             preview = preview_voice_request(self.scope, self.delegation_id, request, provider)
-            grant = self._context_review(preview)
+            grant = prepared_grant if prepared_grant is not None else self._context_review(preview)
             self.check_active(context)
             self.check_active(request.metadata)
             current = preview_voice_request(self.scope, self.delegation_id, request, provider)

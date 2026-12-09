@@ -237,7 +237,71 @@ class CoreRuntime:
         Runtime/provider/tool audit records may still be written. The caller
         must enforce real audience, consent, cancellation and disclosure policy.
         """
-        from .voice_authority import VoiceAccessDenied, VoiceDraft, VoiceReadAuthority
+        with self._lock:
+            route, metadata, assembly = self._assemble_voice_context(message, authority, model_route)
+            return self._finish_voice_draft(assembly, route, metadata, authority)
+
+    def prepare_voice_draft(self, message: NormalizedMessage, *, authority: Any,
+                            model_route: str = "default", lifetime_seconds: float = 60) -> Any:
+        """Prepare the first request for inspection after releasing the turn lock.
+
+        This is an in-memory experiment. The trusted caller owns session claims,
+        informed consent, expiry cleanup, and any later tool-result reviews.
+        """
+        from .voice_authority import VoiceAccessDenied
+        from .voice_disclosure import preview_voice_request
+        from .voice_preflight import VoiceDraftPreparation
+
+        with self._lock:
+            route, metadata, assembly = self._assemble_voice_context(message, authority, model_route)
+            request = self._first_voice_request(assembly, route, metadata)
+            try:
+                review = preview_voice_request(authority.scope, authority.delegation_id, request, self.provider)
+            except Exception:
+                raise VoiceAccessDenied("voice provider request cannot be reviewed") from None
+            authority.check_active(metadata)
+            return VoiceDraftPreparation(runtime=self, authority=authority, turn_id=assembly.turn_id,
+                                         content=message.content, model_route=route, preview=review,
+                                         lifetime_seconds=lifetime_seconds)
+
+    def complete_prepared_voice_draft(self, preparation: Any, *, authority: Any, grant: Any) -> Any:
+        """Reassemble a reviewed first request and dispatch it at most once."""
+        from .voice_authority import VoiceAccessDenied, VoiceReadAuthority
+        from .voice_disclosure import preview_voice_request
+        from .voice_preflight import VoiceDraftPreparation
+
+        if type(preparation) is not VoiceDraftPreparation or not isinstance(authority, VoiceReadAuthority):
+            raise VoiceAccessDenied("voice preparation and authority are required")
+        values = preparation._take(self, authority, grant)
+        with self._lock:
+            preparation._check_deadline()
+            message = NormalizedMessage(content=values.content, interface="discord_voice",
+                                        speaker_id=authority.scope.participant_id, room_id=authority.scope.room_id)
+            route, metadata, assembly = self._assemble_voice_context(
+                message, authority, values.model_route, turn_id=values.turn_id)
+            request = self._first_voice_request(assembly, route, metadata)
+            try:
+                current = preview_voice_request(authority.scope, authority.delegation_id, request, self.provider)
+            except Exception:
+                raise VoiceAccessDenied("voice provider request cannot be reviewed") from None
+            authority.check_active(metadata)
+            preparation._check_deadline()
+            if current.sha256 != values.preview.sha256:
+                raise VoiceAccessDenied("voice context or provider changed since review")
+            return self._finish_voice_draft(assembly, route, metadata, authority,
+                                            prepared_grant=grant, preparation=preparation)
+
+    @staticmethod
+    def _first_voice_request(assembly: ContextAssembly, route: str, metadata: dict[str, Any]) -> ProviderRequest:
+        return ProviderRequest(turn_id=assembly.turn_id, model_route=route,
+                               messages=tuple(dict(item) for item in assembly.messages),
+                               metadata={**metadata, "house_tool_round": 0, "runtime_earlier_tool_attempts": 0},
+                               cache_breakpoint=assembly.cache_breakpoint)
+
+    def _assemble_voice_context(self, message: NormalizedMessage, authority: Any, model_route: str,
+                                *, turn_id: str | None = None) -> tuple[str, dict[str, Any], ContextAssembly]:
+        """Assemble attributed context while the caller holds the Runtime lock."""
+        from .voice_authority import VoiceAccessDenied, VoiceReadAuthority
 
         if not isinstance(authority, VoiceReadAuthority) or not isinstance(message, NormalizedMessage):
             raise VoiceAccessDenied("voice authority and an attributed message are required")
@@ -263,35 +327,41 @@ class CoreRuntime:
             "voice_delegation_id": authority.delegation_id,
             "delivery_target": {"kind": "discord_voice_channel", "id": scope.channel_id},
         }
-        with self._lock:
-            if scope.resident_id != self.resident_id or scope.room_id != self.room_id:
-                raise VoiceAccessDenied("voice authority does not match the Runtime home")
-            if self.state in {RuntimeState.DORMANT.value, RuntimeState.ARCHIVED.value}:
-                raise VoiceAccessDenied("the resident is unavailable for voice delegation")
-            if self.first_statement_enabled:
-                raise VoiceAccessDenied("voice first-statement handling is not implemented")
-            authority.check_active(metadata)
-            turn_id = new_id("turn")
-            self.model_approval.admit(self.provider, route=route, turn_id=turn_id, phase="before_context")
-            authority.check_active(metadata)
-            voice_message = NormalizedMessage(
-                content=("[Automatic voice transcript: provisional, possibly incomplete or inaccurate. "
-                         "Do not assume generated audio was heard. Automatic external context is disabled; "
-                         "absence of retrieved context is not evidence of absence.]\n" + message.content),
-                speaker_role="user", speaker_id=message.speaker_id, interface="discord_voice", room_id=self.room_id,
-                participant_text=message.content,
-            )
-            assembly = self.assembler.assemble(voice_message, state=self.state, model_route=route,
-                                               turn_id=turn_id, persist_receipt=False)
-            if assembly.current_message != voice_message.content:
-                raise VoiceAccessDenied("voice transcript exceeds the context window")
-            authority.check_active(metadata)
-            reply, _receipts, _attachments, _reactions = self._complete_with_house_tools(
-                turn_id=turn_id, model_route=route, messages=assembly.messages, metadata=metadata,
-                context_assembly=assembly, voice_authority=authority,
-            )
-            authority.check_active(metadata)
-            return VoiceDraft(turn_id=turn_id, text=reply.text, provider=reply.provider, model=reply.model)
+        if scope.resident_id != self.resident_id or scope.room_id != self.room_id:
+            raise VoiceAccessDenied("voice authority does not match the Runtime home")
+        if self.state in {RuntimeState.DORMANT.value, RuntimeState.ARCHIVED.value}:
+            raise VoiceAccessDenied("the resident is unavailable for voice delegation")
+        if self.first_statement_enabled:
+            raise VoiceAccessDenied("voice first-statement handling is not implemented")
+        authority.check_active(metadata)
+        turn_id = turn_id or new_id("turn")
+        self.model_approval.admit(self.provider, route=route, turn_id=turn_id, phase="before_context")
+        authority.check_active(metadata)
+        voice_message = NormalizedMessage(
+            content=("[Automatic voice transcript: provisional, possibly incomplete or inaccurate. "
+                     "Do not assume generated audio was heard. Automatic external context is disabled; "
+                     "absence of retrieved context is not evidence of absence.]\n" + message.content),
+            speaker_role="user", speaker_id=message.speaker_id, interface="discord_voice", room_id=self.room_id,
+            participant_text=message.content,
+        )
+        assembly = self.assembler.assemble(voice_message, state=self.state, model_route=route,
+                                           turn_id=turn_id, persist_receipt=False)
+        if assembly.current_message != voice_message.content:
+            raise VoiceAccessDenied("voice transcript exceeds the context window")
+        authority.check_active(metadata)
+        return route, metadata, assembly
+
+    def _finish_voice_draft(self, assembly: ContextAssembly, route: str, metadata: dict[str, Any],
+                            authority: Any, *, prepared_grant: Any = None, preparation: Any = None) -> Any:
+        from .voice_authority import VoiceDraft
+
+        reply, _receipts, _attachments, _reactions = self._complete_with_house_tools(
+            turn_id=assembly.turn_id, model_route=route, messages=assembly.messages, metadata=metadata,
+            context_assembly=assembly, voice_authority=authority,
+            voice_prepared_grant=prepared_grant, voice_preparation=preparation,
+        )
+        authority.check_active(metadata)
+        return VoiceDraft(turn_id=assembly.turn_id, text=reply.text, provider=reply.provider, model=reply.model)
 
     def _chat_unlocked(self, message: NormalizedMessage, *, model_route: str = "default") -> RuntimeResult:
         from .composition import run_chat_middleware
@@ -912,9 +982,19 @@ class CoreRuntime:
         metadata: dict[str, Any],
         context_assembly: ContextAssembly | None = None,
         voice_authority: Any = None,
+        voice_prepared_grant: Any = None,
+        voice_preparation: Any = None,
     ) -> tuple[ProviderReply, list[str], list[Path], list[dict[str, Any]]]:
         """Run a bounded private local-tool loop before final resident speech."""
         from .voice_authority import VoiceAccessDenied, VoiceReadAuthority
+        from .voice_disclosure import VoiceRequestGrant
+        from .voice_preflight import VoiceDraftPreparation
+
+        if (voice_prepared_grant is None) != (voice_preparation is None):
+            raise VoiceAccessDenied("voice preparation and grant must be supplied together")
+        if voice_preparation is not None and (
+                type(voice_preparation) is not VoiceDraftPreparation or type(voice_prepared_grant) is not VoiceRequestGrant):
+            raise VoiceAccessDenied("invalid voice preparation or grant")
 
         is_voice = metadata.get("interface") == "discord_voice"
         if is_voice:
@@ -937,8 +1017,9 @@ class CoreRuntime:
                 return self._complete_with_house_tools_inner(
                     turn_id=turn_id, model_route=model_route, messages=messages, metadata=metadata,
                     context_assembly=context_assembly, voice_authority=voice_authority,
+                    voice_prepared_grant=voice_prepared_grant, voice_preparation=voice_preparation,
                 )
-        if voice_authority is not None:
+        if voice_authority is not None or voice_preparation is not None:
             raise VoiceAccessDenied("voice authority cannot be used by another interface")
         return self._complete_with_house_tools_inner(
             turn_id=turn_id, model_route=model_route, messages=messages, metadata=metadata,
@@ -954,6 +1035,8 @@ class CoreRuntime:
         metadata: dict[str, Any],
         context_assembly: ContextAssembly | None = None,
         voice_authority: Any = None,
+        voice_prepared_grant: Any = None,
+        voice_preparation: Any = None,
     ) -> tuple[ProviderReply, list[str], list[Path], list[dict[str, Any]]]:
         from .voice_authority import VoiceAccessDenied
 
@@ -1014,7 +1097,13 @@ class CoreRuntime:
                                       if context_assembly is not None else None),
                 )
                 if voice_authority is not None:
-                    voice_authority.authorize_model_call(request, self.provider, metadata)
+                    initial_grant = voice_prepared_grant if round_index == 0 else None
+                    if voice_preparation is not None and round_index == 0:
+                        voice_preparation._check_deadline()
+                    voice_authority.authorize_model_call(request, self.provider, metadata,
+                                                         prepared_grant=initial_grant)
+                    if voice_preparation is not None and round_index == 0:
+                        voice_preparation._check_deadline()
                 reply = self.provider.complete(request)
                 if voice_authority is not None:
                     voice_authority.check_active(metadata)
