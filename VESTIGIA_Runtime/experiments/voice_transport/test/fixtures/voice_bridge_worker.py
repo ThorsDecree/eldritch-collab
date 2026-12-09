@@ -14,7 +14,9 @@ from unittest.mock import patch
 MAX_FRAME = 128 * 1024
 ALLOWED_ENV = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH")
 IDENTITY_KEYS = {"sessionId", "guildId", "channelId", "participantId", "botId"}
-CONSENT_KEYS = {"participation", "external_audio_processing", "backend_inference", "audit_retention"}
+CONSENT_KEYS = {"participation", "external_audio_processing", "backend_inference", "audit_retention",
+                "transcript_retention", "room_history"}
+REQUIRED_CONSENT_KEYS = {"participation", "external_audio_processing", "backend_inference", "audit_retention"}
 LIMIT_KEYS = {"duration_seconds", "max_delegations", "max_model_calls", "model_calls_per_delegation",
               "allowance_microusd", "voice_rate_microusd_per_minute",
               "voice_finalization_reserve_seconds", "per_model_call_microusd"}
@@ -70,7 +72,8 @@ def main():
         raise ValueError("invalid synthetic session policy")
     consent_payload = session_policy["consent"]
     if (not isinstance(consent_payload, dict) or set(consent_payload) != CONSENT_KEYS or
-            any(value is not True for value in consent_payload.values())):
+            any(type(value) is not bool for value in consent_payload.values()) or
+            any(consent_payload[key] is not True for key in REQUIRED_CONSENT_KEYS)):
         raise ValueError("synthetic fixture requires explicit session consent")
     limits_payload = session_policy["limits"]
     if (not isinstance(limits_payload, dict) or set(limits_payload) != LIMIT_KEYS or
@@ -131,6 +134,8 @@ def main():
     complete = provider.complete
     def fixture_complete(request):
         if not provider.requests:
+            (root / "provider-context.json").write_text(
+                json.dumps(request.messages, ensure_ascii=False), encoding="utf-8")
             (root / "provider-entered").write_text("fixture", encoding="utf-8")
             if mode == "hold":
                 time.sleep(4)
@@ -152,7 +157,8 @@ def main():
             runtime, scope, bot_id=bot_id, runtime_target=runtime_target,
             limits=limits, consent=VoiceSessionConsent(**consent_payload), files=files,
             disclosure_allowed=lambda *_: True,
-            context_review=lambda preview: VoiceRequestGrant.for_review(preview, approved=True), emit=emit)
+            context_review=lambda preview: VoiceRequestGrant.for_review(preview, approved=True), emit=emit,
+            history_disclosure_allowed=lambda *_: True)
         try:
             emit({"type": "hello", "bootstrap_digest": bootstrap["bootstrap_digest"]})
             while True:

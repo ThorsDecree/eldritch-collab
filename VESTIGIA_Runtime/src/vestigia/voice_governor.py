@@ -29,6 +29,8 @@ class VoiceSessionConsent:
     external_audio_processing: bool = False
     backend_inference: bool = False
     audit_retention: bool = False
+    transcript_retention: bool = False
+    room_history: bool = False
 
 
 @dataclass(frozen=True)
@@ -106,8 +108,10 @@ class VoiceSessionGovernor:
 
     def __init__(self, db: ContinuityDB, scope: VoiceScope, bot_id: str, limits: VoiceSessionLimits,
                  audience_ok: Callable[[VoiceScope, str], bool], disconnect: Callable[[str], bool],
-                 clock: Callable[[], float], owner_hash: str, started_at: float) -> None:
+                 clock: Callable[[], float], owner_hash: str, started_at: float,
+                 consent: VoiceSessionConsent) -> None:
         self.db, self._scope, self._bot_id, self._limits = db, scope, bot_id, limits
+        self.consent = consent
         self._audience_ok, self._disconnect, self._clock = audience_ok, disconnect, clock
         self._session_key, self._scope_hash, self._owner_hash = _session_key(scope), _scope_hash(scope), owner_hash
         self._started_at = started_at
@@ -141,7 +145,10 @@ class VoiceSessionGovernor:
              audience_ok: Callable[[VoiceScope, str], bool], disconnect: Callable[[str], bool],
              clock: Callable[[], float] = time.monotonic,
              timer_factory: Callable[[float, Callable[[], None]], Any] = Timer) -> "VoiceSessionGovernor":
-        if not isinstance(consent, VoiceSessionConsent) or not all(value is True for value in asdict(consent).values()):
+        required_consent = ("participation", "external_audio_processing", "backend_inference", "audit_retention")
+        if (not isinstance(consent, VoiceSessionConsent) or
+                any(type(value) is not bool for value in asdict(consent).values()) or
+                any(getattr(consent, name) is not True for name in required_consent)):
             raise VoiceSessionDenied("explicit voice, provider, backend and audit consent are required")
         if not isinstance(scope, VoiceScope) or not all(_valid_id(value) for value in asdict(scope).values()):
             raise ValueError("invalid voice session scope")
@@ -160,7 +167,7 @@ class VoiceSessionGovernor:
         if not _valid_time(now) or not allowed:
             raise VoiceSessionDenied("voice audience could not be verified")
         owner_hash = sha256_text(secrets.token_hex(32))
-        session = cls(db, scope, bot_id, limits, audience_ok, disconnect, clock, owner_hash, float(now))
+        session = cls(db, scope, bot_id, limits, audience_ok, disconnect, clock, owner_hash, float(now), consent)
         with db.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='turns'").fetchone():

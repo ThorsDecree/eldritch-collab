@@ -30,8 +30,16 @@ function inspect(root) {
   const script = `import json,pathlib,sqlite3,sys
 p=pathlib.Path(sys.argv[1])/'home'/'memory'/'continuity.db'
 c=sqlite3.connect(p)
+tables={row[0] for row in c.execute("select name from sqlite_master where type='table'")}
+turns=c.execute('select interface,content,metadata_json from turns').fetchall()
+evidence=next((row for row in turns if row[0]=='voice_evidence'),None)
+context=(pathlib.Path(sys.argv[1])/'provider-context.json').read_text(encoding='utf-8') if (pathlib.Path(sys.argv[1])/'provider-context.json').exists() else ''
 print(json.dumps({'claims':c.execute('select status from voice_delegation_claims').fetchall(),
-'turns':c.execute('select count(*) from turns').fetchone()[0],
+'turns':len(turns), 'evidence_content':evidence[1] if evidence else None,
+'evidence_metadata':json.loads(evidence[2]) if evidence else None,
+'has_evidence_index':'voice_evidence_events' in tables,
+'evidence_events':c.execute('select count(*) from voice_evidence_events').fetchone()[0] if 'voice_evidence_events' in tables else 0,
+'current_input_occurrences':context.count('Find the lantern'),
 'reserved':c.execute('select reserved_model_calls from voice_session_governor').fetchone()[0],
 'receipts':c.execute('select count(*) from house_receipts').fetchone()[0]}))`;
   const result = spawnSync(python, ["-c", script, root], { env, encoding: "utf8", timeout: 10000 });
@@ -39,10 +47,10 @@ print(json.dumps({'claims':c.execute('select status from voice_delegation_claims
   return JSON.parse(result.stdout);
 }
 
-function setup(t, mode = "normal") {
+function setup(t, mode = "normal", consent) {
   const tmp = fs.realpathSync(os.tmpdir());
   const root = fs.mkdtempSync(path.join(tmp, "voice-bridge-fixture-"));
-  const child = launchSyntheticWorker({ root, mode, identity, pythonPath: python });
+  const child = launchSyntheticWorker({ root, mode, identity, pythonPath: python, consent });
   const state = { active: true, members: ["human-1", "bot-1"], sends: [], failures: 0 };
   let coordinator;
   const isAuthorized = () => state.active && state.members.length === 2 &&
@@ -69,6 +77,8 @@ function setup(t, mode = "normal") {
 function delegate(coordinator) {
   coordinator.handle({ type: "session.input_transcript.delta", event_id: "event-1",
     delta: "Find the lantern", start_ms: 10, end_ms: 100 });
+  coordinator.handle({ type: "session.output_transcript.delta", event_id: "event-out-1",
+    delta: "The synthetic light is blue.", start_ms: 110, end_ms: 140 });
   coordinator.handle({ type: "session.delegation.created", offset_ms: 150,
     delegation: { id: "delegation-1", target: "client" } });
 }
@@ -86,9 +96,34 @@ test("private pipes carry a synthetic delegation through the actual Runtime tool
   const db = inspect(root);
   assert.deepEqual(db.claims, [["completed"]]);
   assert.equal(db.reserved, 2);
-  assert.equal(db.turns, 0);
+  assert.equal(db.turns, 1);
+  assert.equal(db.has_evidence_index, true);
+  assert.equal(db.evidence_events, 2);
+  assert.equal(db.current_input_occurrences, 1);
+  assert.match(db.evidence_content, /automatically transcribed and provisional/);
+  assert.match(db.evidence_content, /provider-generated speech transcript; audience delivery unknown/);
+  assert.equal(db.evidence_metadata.delivery, "unknown");
+  assert.equal(db.evidence_metadata.audio_retained, false);
   assert.ok(db.receipts >= 1);
   assert.equal(state.sends.length, 1);
+});
+
+test("transcript persistence remains off unless both optional consents are present", async (t) => {
+  for (const consent of [
+    { transcript_retention: false, room_history: true },
+    { transcript_retention: true, room_history: false },
+  ]) {
+    await t.test(JSON.stringify(consent), async (subtest) => {
+      const { root, state, coordinator } = setup(subtest, "normal", consent);
+      delegate(coordinator);
+      await until(() => state.sends.length > 0 || !state.active, "fixture result");
+      assert.equal(state.active, true);
+      const db = inspect(root);
+      assert.equal(db.turns, 0);
+      assert.equal(db.has_evidence_index, false);
+      assert.equal(db.evidence_events, 0);
+    });
+  }
 });
 
 test("an observed entrant suppresses an in-flight result and leaves an uncertain claim", async (t) => {

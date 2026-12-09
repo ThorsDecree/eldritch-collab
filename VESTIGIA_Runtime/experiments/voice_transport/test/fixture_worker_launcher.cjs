@@ -18,6 +18,8 @@ const SYNTHETIC_SESSION_POLICY = {
     external_audio_processing: true,
     backend_inference: true,
     audit_retention: true,
+    transcript_retention: true,
+    room_history: true,
   },
   limits: {
     duration_seconds: 15,
@@ -45,7 +47,7 @@ function canonicalJson(value) {
   return JSON.stringify(value);
 }
 
-function launchSyntheticWorker({ root, mode = "normal", identity, pythonPath =
+function launchSyntheticWorker({ root, mode = "normal", identity, consent = {}, pythonPath =
   process.env.VOICE_BRIDGE_TEST_PYTHON || "python" } = {}) {
   if (typeof root !== "string" || !["normal", "hold"].includes(mode) ||
       typeof pythonPath !== "string" || !pythonPath.trim() || pythonPath.length > 1024 ||
@@ -56,6 +58,17 @@ function launchSyntheticWorker({ root, mode = "normal", identity, pythonPath =
       !IDENTITY_KEYS.every((key) => typeof identity[key] === "string" && ID.test(identity[key])) ||
       identity.participantId === identity.botId) {
     throw new Error("invalid_synthetic_worker_identity");
+  }
+  const consentKeys = Object.keys(SYNTHETIC_SESSION_POLICY.consent);
+  if (!consent || typeof consent !== "object" || Array.isArray(consent) ||
+      Object.keys(consent).some((key) => !consentKeys.includes(key))) {
+    throw new Error("invalid_synthetic_worker_consent");
+  }
+  const consentPayload = { ...SYNTHETIC_SESSION_POLICY.consent, ...consent };
+  if (consentKeys.some((key) => typeof consentPayload[key] !== "boolean") ||
+      ["participation", "external_audio_processing", "backend_inference", "audit_retention"]
+        .some((key) => consentPayload[key] !== true)) {
+    throw new Error("invalid_synthetic_worker_consent");
   }
 
   let temporaryRoot;
@@ -88,7 +101,7 @@ function launchSyntheticWorker({ root, mode = "normal", identity, pythonPath =
       resident_id: "fixture-resident",
       room_id: "voice-fixture",
     },
-    session_policy: SYNTHETIC_SESSION_POLICY,
+    session_policy: { ...SYNTHETIC_SESSION_POLICY, consent: consentPayload },
   };
   const bootstrapDigest = crypto.createHash("sha256").update(canonicalJson(descriptor), "utf8").digest("hex");
   const bootstrap = Buffer.from(JSON.stringify({ ...descriptor, bootstrap_digest: bootstrapDigest }) + "\n", "utf8");

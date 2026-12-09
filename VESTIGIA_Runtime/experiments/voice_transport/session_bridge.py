@@ -7,14 +7,14 @@ process launcher or live CLI.
 from __future__ import annotations
 
 import math
-from threading import Event, Lock, Thread, current_thread
+from threading import Event, Lock, RLock, Thread, current_thread
 import time
 from typing import Any, Callable, Sequence
 
 from governed_preview import governed_preview
 from vestigia.runtime import CoreRuntime
 from vestigia.voice_authority import VoiceArchiveFile
-from vestigia.voice_continuity import VoiceScope
+from vestigia.voice_continuity import VoiceEvidence, VoiceScope
 from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionGovernor, VoiceSessionLimits
 from vestigia.voice_disclosure import VoiceRequestGrant, VoiceRequestPreview
 from runtime_target import VoiceRuntimeTarget
@@ -95,19 +95,28 @@ class GovernedSessionBridge:
                  limits: VoiceSessionLimits, consent: VoiceSessionConsent,
                  files: Sequence[VoiceArchiveFile], disclosure_allowed: Callable[[VoiceScope, str], bool],
                  context_review: Callable[[VoiceRequestPreview], VoiceRequestGrant | None],
-                 emit: Callable[[dict[str, Any]], None], lease_seconds: float = 2.0) -> None:
+                 emit: Callable[[dict[str, Any]], None],
+                 history_disclosure_allowed: Callable[[VoiceScope, tuple[VoiceEvidence, ...]], bool] | None = None,
+                 lease_seconds: float = 2.0) -> None:
         if not callable(emit) or not callable(disclosure_allowed) or not callable(context_review):
             raise ValueError("bridge callbacks are required")
+        if not isinstance(consent, VoiceSessionConsent):
+            raise ValueError("voice session consent is required")
         if not isinstance(runtime_target, VoiceRuntimeTarget):
             raise ValueError("an explicit voice Runtime target is required")
         runtime_target.require_match(runtime, scope)
+        if (consent.transcript_retention and consent.room_history and
+                not callable(history_disclosure_allowed)):
+            raise ValueError("transcript and room-history consent require a history disclosure policy")
         self.runtime, self.scope, self.bot_id = runtime, scope, bot_id
         self.runtime_target = runtime_target
         self.limits, self.consent, self.files = limits, consent, tuple(files)
         self.disclosure_allowed, self.emit = disclosure_allowed, emit
+        self.history_disclosure_allowed = history_disclosure_allowed
         self.context_review = context_review
         self.lease = AudienceLease(scope, bot_id, seconds=lease_seconds)
         self._lock, self._write_lock = Lock(), Lock()
+        self._history_lock = RLock()
         self._closed = False
         self._working = False
         self._last_request_id = 0
@@ -124,14 +133,16 @@ class GovernedSessionBridge:
             return False
 
     def _disconnect(self, reason: str) -> bool:
-        self.lease.revoke()
+        with self._history_lock:
+            self.lease.revoke()
         with self._lock:
             self._closed = True
         self._halt.set()
         return self._send({"type": "stop", "reason": reason})
 
     def close(self, reason: str = "transport_error") -> None:
-        self.lease.revoke()
+        with self._history_lock:
+            self.lease.revoke()
         with self._lock:
             already_closed = self._closed
             if not already_closed:
@@ -165,7 +176,9 @@ class GovernedSessionBridge:
             return self.close()
         kind = message.get("type")
         if kind == "lease" and set(message) == {"type", "sequence", "identity", "members"}:
-            if not self.lease.refresh(message["sequence"], message["identity"], message["members"]):
+            with self._history_lock:
+                refreshed = self.lease.refresh(message["sequence"], message["identity"], message["members"])
+            if not refreshed:
                 return self.close("audience_changed")
             if self._governor is None:
                 try:
@@ -230,7 +243,9 @@ class GovernedSessionBridge:
                 return
             result = governed_preview(self.runtime, snapshot, governor=self._governor,
                                       files=self.files, disclosure_allowed=self.disclosure_allowed,
-                                      context_review=self.context_review)
+                                      context_review=self.context_review,
+                                      history_disclosure_allowed=self.history_disclosure_allowed,
+                                      history_lock=self._history_lock)
             with self._lock:
                 active = not self._closed
             if not active or not self.lease.allowed(self.scope, self.bot_id) or not self._governor.is_session_active():

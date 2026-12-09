@@ -82,6 +82,12 @@ class VoiceGovernorTests(unittest.TestCase):
         self.assertFalse(self.has_tables())
         self.assertEqual(self.disconnects, [])
 
+    def test_transcript_retention_and_room_history_are_separate_optional_consents(self):
+        consent = replace(self.consent, transcript_retention=True, room_history=False)
+        session = self.open(consent=consent)
+        self.assertTrue(session.consent.transcript_retention)
+        self.assertFalse(session.consent.room_history)
+
     def test_membership_change_stops_and_requests_disconnect_once(self):
         session = self.open()
         self.assertTrue(session.observe_members(guild_id="guild-1", channel_id="channel-1",
