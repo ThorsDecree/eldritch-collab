@@ -7,7 +7,7 @@ process launcher or live CLI.
 from __future__ import annotations
 
 import math
-from threading import Event, Lock, Thread
+from threading import Event, Lock, Thread, current_thread
 import time
 from typing import Any, Callable, Sequence
 
@@ -112,6 +112,7 @@ class GovernedSessionBridge:
         self._working = False
         self._last_request_id = 0
         self._governor: VoiceSessionGovernor | None = None
+        self._watch_thread: Thread | None = None
         self._halt = Event()
 
     def _send(self, message: dict[str, Any]) -> bool:
@@ -132,15 +133,23 @@ class GovernedSessionBridge:
     def close(self, reason: str = "transport_error") -> None:
         self.lease.revoke()
         with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            governor = self._governor
+            already_closed = self._closed
+            if not already_closed:
+                self._closed = True
+                governor = self._governor
+            else:
+                governor = None
+            watch_thread = self._watch_thread
         self._halt.set()
-        if governor is not None:
-            governor.stop(reason)
-        else:
-            self._send({"type": "stop", "reason": reason})
+        if not already_closed:
+            if governor is not None:
+                governor.stop(reason)
+            else:
+                self._send({"type": "stop", "reason": reason})
+        # A second close must not let fixture cleanup (or a host shutdown) race
+        # the watchdog's in-flight governor stop and its SQLite connection.
+        if watch_thread is not None and watch_thread is not current_thread():
+            watch_thread.join()
 
     def _watch(self) -> None:
         while not self._halt.wait(min(0.1, self.lease.seconds / 4)):
@@ -166,14 +175,17 @@ class GovernedSessionBridge:
                     )
                 except Exception:
                     return self.close()
+                watch_thread = Thread(target=self._watch, daemon=True,
+                                      name="voice-lease-watchdog")
                 with self._lock:
                     closed = self._closed
                     if not closed:
                         self._governor = governor
+                        self._watch_thread = watch_thread
+                        watch_thread.start()
                 if closed:
                     governor.stop("transport_error")
                     return
-                Thread(target=self._watch, daemon=True, name="voice-lease-watchdog").start()
                 if not self._send({"type": "lease_ack", "sequence": message["sequence"]}):
                     return self.close()
                 if not self._send({"type": "ready"}):

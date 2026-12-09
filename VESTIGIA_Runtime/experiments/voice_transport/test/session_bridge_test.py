@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 import sys
 import tempfile
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -137,10 +137,31 @@ class GovernedBridgeTests(unittest.TestCase):
     def test_missing_heartbeat_requests_stop_without_followup_work(self):
         self.bridge.lease.seconds = 0.35
         self.start()
+        governor = self.bridge._governor
+        disconnect = governor._disconnect
+        disconnect_entered, release_disconnect = Event(), Event()
+        self.addCleanup(release_disconnect.set)
+        def blocked_disconnect(reason):
+            result = disconnect(reason)
+            disconnect_entered.set()
+            release_disconnect.wait(2)
+            return result
+        governor._disconnect = blocked_disconnect
         self.assertEqual(self.events.get(timeout=2), {"type": "stop", "reason": "transport_error"})
+        self.assertTrue(disconnect_entered.wait(2))
         self.heartbeat(2)
         with self.assertRaises(Empty):
             self.events.get(timeout=0.15)
+        watcher = self.bridge._watch_thread
+        self.assertIsNotNone(watcher)
+        close_returned = Event()
+        closer = Thread(target=lambda: (self.bridge.close(), close_returned.set()), daemon=True)
+        closer.start()
+        self.assertFalse(close_returned.wait(0.05))
+        release_disconnect.set()
+        closer.join(timeout=2)
+        self.assertTrue(close_returned.is_set())
+        self.assertFalse(watcher.is_alive())
 
     def test_nonsequential_or_concurrent_requests_close_the_session(self):
         self.start()
