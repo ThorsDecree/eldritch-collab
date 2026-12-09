@@ -2,9 +2,14 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { PassThrough } = require("node:stream");
 const { runLiveProbe } = require("../live_probe.cjs");
 const { LiveDelegationCoordinator } = require("../delegation.cjs");
+const { createRuntimeDelegationFactory } = require("../runtime_delegation.cjs");
+const { launchSyntheticWorker } = require("./fixture_worker_launcher.cjs");
 
 const GUILD = "100000000000000001", CHANNEL = "100000000000000002";
 const PERSON = "100000000000000003", BOT = "100000000000000004", OTHER = "100000000000000005";
@@ -190,4 +195,82 @@ test("an entrant stops an injected pending backend before a stale cache can rela
   assert.equal(signal.aborted, true);
   assert.equal(closed, true);
   assert.equal(env.record.messages.some((event) => event.type === "session.commentary.append"), false);
+});
+
+test("Runtime delegation factory refuses an unobserved audience before launching a worker", () => {
+  let launches = 0;
+  const createDelegation = createRuntimeDelegationFactory({ launchWorker() { launches += 1; } });
+  assert.throws(() => createDelegation({
+    sessionId: "session_fixture",
+    guildId: GUILD,
+    channelId: CHANNEL,
+    participantId: PERSON,
+    botId: BOT,
+    send() {},
+    isAuthorized: () => true,
+    readMembers: () => [PERSON, BOT, OTHER],
+    onFailure() {},
+  }), /runtime_delegation_session_not_private/);
+  assert.equal(launches, 0);
+});
+
+test("Live delegation crosses RuntimeChannel into a disposable Runtime and returns its reply", async (t) => {
+  const env = fakeEnvironment();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "voice-bridge-fixture-"));
+  let child;
+  t.after(async () => {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await Promise.race([
+        new Promise((resolve) => child.once("exit", resolve)),
+        new Promise((resolve) => setTimeout(resolve, 2000)),
+      ]);
+    }
+    const resolved = path.resolve(root);
+    const boundary = path.resolve(os.tmpdir()) + path.sep;
+    assert.ok(resolved.toLowerCase().startsWith(boundary.toLowerCase()));
+    assert.ok(path.basename(resolved).startsWith("voice-bridge-fixture-"));
+    fs.rmSync(resolved, { recursive: true, force: true });
+  });
+
+  env.deps.createDelegation = createRuntimeDelegationFactory({
+    settleMs: 1,
+    channelOptions: { startupMs: 12000, requestMs: 10000 },
+    launchWorker: ({ identity }) => {
+      child = launchSyntheticWorker({
+        root,
+        identity,
+        pythonPath: process.env.VOICE_BRIDGE_TEST_PYTHON || "python",
+      });
+      return child;
+    },
+  });
+  env.deps.log = () => setImmediate(() => {
+    const emit = (event) => env.record.socket.emit("message", Buffer.from(JSON.stringify(event)));
+    emit({ type: "session.input_transcript.delta", event_id: "evt_runtime_1",
+      delta: "Find the lantern", start_ms: 10, end_ms: 100 });
+    emit({ type: "session.delegation.created", offset_ms: 150,
+      delegation: { id: "del_runtime_1", target: "client" } });
+  });
+
+  const running = runLiveProbe({ ...options, seconds: 10 }, "discord-fake", "openai-fake", env.deps);
+  const deadline = Date.now() + 12000;
+  while (!env.record.messages.some((event) => event.type === "session.commentary.append")) {
+    if (Date.now() >= deadline) throw new Error("Runtime reply did not return to the Live session");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const commentary = env.record.messages.find((event) => event.type === "session.commentary.append");
+  assert.equal(commentary.delegation_id, "del_runtime_1");
+  assert.equal(commentary.content, "The synthetic lantern is blue.");
+
+  env.record.client.emit("voiceStateUpdate", { id: PERSON, channelId: CHANNEL },
+    { id: PERSON, channelId: null });
+  const result = await running;
+  assert.equal(result.reason, "membership_changed");
+  assert.equal(result.finalized, true);
+  const exitDeadline = Date.now() + 3000;
+  while (child.exitCode === null && child.signalCode === null && Date.now() < exitDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(child.exitCode !== null || child.signalCode !== null, "synthetic Runtime worker did not stop");
 });
