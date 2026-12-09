@@ -146,12 +146,24 @@ class VoiceReadAuthority:
         if not isinstance(source, str) or not isinstance(path, str) or (source, path) not in self._files:
             raise VoiceAccessDenied("voice Archive file is not approved")
 
-    def authorize_model_call(self, request: Any, provider: Any, context: dict[str, Any], *,
-                             prepared_grant: VoiceRequestGrant | None = None) -> None:
+    def authorize_model_call(
+        self,
+        request: Any,
+        provider: Any,
+        context: dict[str, Any],
+        *,
+        prepared_grant: VoiceRequestGrant | None = None,
+        review_dispatch: Callable[
+            [Callable[[VoiceRequestPreview], VoiceRequestGrant | None], VoiceRequestPreview],
+            VoiceRequestGrant | None,
+        ] | None = None,
+    ) -> None:
         """Review the complete request and count this application-level call.
 
         The reviewer is a trusted host callback. Its grant does not establish
         actual human consent or prevent SDK retries and in-flight requests.
+        ``review_dispatch`` may invoke it on another thread while releasing a
+        caller's Runtime lock; such callbacks must be thread-safe.
         """
         self.check_active(context)
         with self._lock:
@@ -160,7 +172,12 @@ class VoiceReadAuthority:
         try:
             self.check_active(request.metadata)
             preview = preview_voice_request(self.scope, self.delegation_id, request, provider)
-            grant = prepared_grant if prepared_grant is not None else self._context_review(preview)
+            if prepared_grant is not None:
+                grant = prepared_grant
+            elif review_dispatch is not None:
+                grant = review_dispatch(self._context_review, preview)
+            else:
+                grant = self._context_review(preview)
             self.check_active(context)
             self.check_active(request.metadata)
             current = preview_voice_request(self.scope, self.delegation_id, request, provider)

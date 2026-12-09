@@ -363,6 +363,43 @@ class CoreRuntime:
         authority.check_active(metadata)
         return VoiceDraft(turn_id=assembly.turn_id, text=reply.text, provider=reply.provider, model=reply.model)
 
+    def _review_voice_request_outside_lock(self, reviewer: Any, preview: Any) -> Any:
+        """Wait for trusted voice review while the home lock is released.
+
+        The reviewer gets a private preview on a daemon thread. Condition.wait
+        releases all recursive acquisitions of this Runtime's RLock while the
+        callback runs, then restores them before the caller revalidates state.
+        A timed-out callback may continue running with its preview, but cannot
+        authorize a provider call after this method fails closed.
+        """
+        from .voice_authority import VoiceAccessDenied
+
+        condition = threading.Condition(self._lock)
+        outcome: dict[str, Any] = {}
+
+        def run_review() -> None:
+            try:
+                outcome["grant"] = reviewer(preview)
+            except BaseException as exc:
+                outcome["error"] = exc
+            with condition:
+                outcome["done"] = True
+                condition.notify_all()
+
+        with condition:
+            thread = threading.Thread(
+                target=run_review,
+                name="vestigia-voice-request-review",
+                daemon=True,
+            )
+            thread.start()
+            completed = condition.wait_for(lambda: outcome.get("done") is True, timeout=60)
+        if not completed:
+            raise VoiceAccessDenied("voice provider request review timed out")
+        if "error" in outcome:
+            raise VoiceAccessDenied("voice provider request review failed") from None
+        return outcome.get("grant")
+
     def _chat_unlocked(self, message: NormalizedMessage, *, model_route: str = "default") -> RuntimeResult:
         from .composition import run_chat_middleware
 
@@ -1101,7 +1138,12 @@ class CoreRuntime:
                     if voice_preparation is not None and round_index == 0:
                         voice_preparation._check_deadline()
                     voice_authority.authorize_model_call(request, self.provider, metadata,
-                                                         prepared_grant=initial_grant)
+                                                         prepared_grant=initial_grant,
+                                                         review_dispatch=self._review_voice_request_outside_lock)
+                    if (context_assembly is None or self.state in {
+                            RuntimeState.DORMANT.value, RuntimeState.ARCHIVED.value
+                    } or context_assembly.state != self.state):
+                        raise VoiceAccessDenied("Runtime state changed during voice request review")
                     if voice_preparation is not None and round_index == 0:
                         voice_preparation._check_deadline()
                 reply = self.provider.complete(request)
