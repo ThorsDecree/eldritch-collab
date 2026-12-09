@@ -2,17 +2,17 @@
 // Run separately from the Node-only suite; this requires the Runtime Python dependencies.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { spawn, spawnSync } = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { LiveDelegationCoordinator } = require("../delegation.cjs");
 const { RuntimeChannel } = require("../runtime_channel.cjs");
+const { launchSyntheticWorker } = require("./fixture_worker_launcher.cjs");
 
 const python = process.env.VOICE_BRIDGE_TEST_PYTHON || "python";
 const identity = { sessionId: "session-1", guildId: "guild-1", channelId: "channel-1",
   participantId: "human-1", botId: "bot-1" };
-const worker = path.join(__dirname, "fixtures", "voice_bridge_worker.py");
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const env = Object.fromEntries(["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH"]
   .filter((key) => process.env[key]).map((key) => [key, process.env[key]]));
@@ -42,8 +42,7 @@ print(json.dumps({'claims':c.execute('select status from voice_delegation_claims
 function setup(t, mode = "normal") {
   const tmp = fs.realpathSync(os.tmpdir());
   const root = fs.mkdtempSync(path.join(tmp, "voice-bridge-fixture-"));
-  const child = spawn(python, [worker, root, mode, identity.sessionId, identity.guildId,
-    identity.channelId, identity.participantId, identity.botId], { env, stdio: ["pipe", "pipe", "ignore"] });
+  const child = launchSyntheticWorker({ root, mode, identity, pythonPath: python });
   const state = { active: true, members: ["human-1", "bot-1"], sends: [], failures: 0 };
   let coordinator;
   const isAuthorized = () => state.active && state.members.length === 2 &&

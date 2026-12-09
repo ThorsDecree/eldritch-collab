@@ -1,0 +1,77 @@
+"use strict";
+
+// Test-only launcher for the synthetic Python worker. It does not start a
+// resident Runtime, provider, Discord connection, or Live session.
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
+const MAX_BOOTSTRAP = 8 * 1024;
+const IDENTITY_KEYS = ["sessionId", "guildId", "channelId", "participantId", "botId"];
+const ENV_KEYS = ["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH"];
+
+function launchSyntheticWorker({ root, mode = "normal", identity, pythonPath =
+  process.env.VOICE_BRIDGE_TEST_PYTHON || "python" } = {}) {
+  if (typeof root !== "string" || !["normal", "hold"].includes(mode) ||
+      typeof pythonPath !== "string" || !pythonPath.trim() || pythonPath.length > 1024 ||
+      /[\0\r\n]/.test(pythonPath)) {
+    throw new Error("invalid_synthetic_worker_configuration");
+  }
+  if (!identity || Object.keys(identity).length !== IDENTITY_KEYS.length ||
+      !IDENTITY_KEYS.every((key) => typeof identity[key] === "string" && ID.test(identity[key])) ||
+      identity.participantId === identity.botId) {
+    throw new Error("invalid_synthetic_worker_identity");
+  }
+
+  let temporaryRoot;
+  let fixtureRoot;
+  let worker;
+  try {
+    temporaryRoot = fs.realpathSync(os.tmpdir());
+    fixtureRoot = fs.realpathSync(root);
+    worker = fs.realpathSync(path.join(__dirname, "fixtures", "voice_bridge_worker.py"));
+    const relative = path.relative(temporaryRoot, fixtureRoot);
+    if (!fs.statSync(fixtureRoot).isDirectory() || path.isAbsolute(relative) ||
+        relative.startsWith(`..${path.sep}`) || relative === ".." ||
+        path.dirname(fixtureRoot).toLowerCase() !== temporaryRoot.toLowerCase() ||
+        !path.basename(fixtureRoot).startsWith("voice-bridge-fixture-") ||
+        !worker.toLowerCase().startsWith(`${path.resolve(__dirname).toLowerCase()}${path.sep}`)) {
+      throw new Error("fixture_path_outside_boundary");
+    }
+  } catch {
+    throw new Error("invalid_synthetic_worker_paths");
+  }
+
+  const bootstrap = Buffer.from(JSON.stringify({
+    type: "initialize",
+    root: fixtureRoot,
+    mode,
+    identity,
+  }) + "\n", "utf8");
+  if (bootstrap.length > MAX_BOOTSTRAP) throw new Error("synthetic_worker_bootstrap_too_large");
+
+  const env = Object.fromEntries(ENV_KEYS.filter((key) => process.env[key])
+    .map((key) => [key, process.env[key]]));
+  const child = spawn(pythonPath, ["-u", worker], {
+    cwd: temporaryRoot,
+    env,
+    shell: false,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  // The channel attaches its own failure handlers immediately after this
+  // function returns. Keep early spawn/pipe errors handled if bootstrap fails.
+  child.on("error", () => {});
+  child.stdin.on("error", () => {});
+  try {
+    if (!child.stdin.write(bootstrap)) throw new Error("synthetic_worker_bootstrap_backpressure");
+  } catch {
+    try { child.kill(); } catch {}
+    throw new Error("synthetic_worker_bootstrap_failed");
+  }
+  return child;
+}
+
+module.exports = { launchSyntheticWorker };

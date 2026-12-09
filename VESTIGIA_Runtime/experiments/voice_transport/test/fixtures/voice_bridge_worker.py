@@ -5,9 +5,22 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
+import tempfile
 import time
 from unittest.mock import patch
+
+MAX_FRAME = 128 * 1024
+ALLOWED_ENV = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH")
+IDENTITY_KEYS = {"sessionId", "guildId", "channelId", "participantId", "botId"}
+ID = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
+
+# Defense in depth: this fixture never needs ambient provider or Archive
+# credentials, even if someone invokes it outside its normal test launcher.
+_kept_env = {key: os.environ[key] for key in ALLOWED_ENV if key in os.environ}
+os.environ.clear()
+os.environ.update(_kept_env)
 
 transport_root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(transport_root))
@@ -25,22 +38,37 @@ from vestigia.voice_continuity import VoiceScope
 from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionLimits
 from vestigia.voice_disclosure import VoiceRequestGrant
 
-MAX_FRAME = 128 * 1024
-
-
 def emit(message):
     sys.stdout.buffer.write(json.dumps(message, separators=(",", ":")).encode("utf-8") + b"\n")
     sys.stdout.buffer.flush()
 
 
 def main():
-    root, mode, session_id, guild_id, channel_id, participant_id, bot_id = sys.argv[1:]
-    root = Path(root)
+    raw = sys.stdin.buffer.readline(MAX_FRAME + 1)
+    if not raw or len(raw) > MAX_FRAME or not raw.endswith(b"\n"):
+        raise ValueError("invalid worker bootstrap frame")
+    bootstrap = json.loads(raw.decode("utf-8"))
+    if (not isinstance(bootstrap, dict) or set(bootstrap) != {"type", "root", "mode", "identity"} or
+            bootstrap["type"] != "initialize" or bootstrap["mode"] not in {"normal", "hold"}):
+        raise ValueError("invalid worker bootstrap")
+    identity = bootstrap["identity"]
+    if (not isinstance(identity, dict) or set(identity) != IDENTITY_KEYS or
+            any(not isinstance(identity[key], str) or not ID.fullmatch(identity[key]) for key in IDENTITY_KEYS) or
+            identity["participantId"] == identity["botId"]):
+        raise ValueError("invalid worker identity")
+    root_value = bootstrap["root"]
+    if not isinstance(root_value, str) or len(root_value) > 4096:
+        raise ValueError("invalid worker root")
+    root = Path(root_value).resolve(strict=True)
+    temporary_root = Path(tempfile.gettempdir()).resolve(strict=True)
+    if (not root.is_dir() or root.parent != temporary_root or
+            not root.name.startswith("voice-bridge-fixture-")):
+        raise ValueError("worker root outside fixture boundary")
+    mode = bootstrap["mode"]
+    session_id, guild_id, channel_id = identity["sessionId"], identity["guildId"], identity["channelId"]
+    participant_id, bot_id = identity["participantId"], identity["botId"]
     archive = root / "archive"
     archive.mkdir(parents=True, exist_ok=True)
-    keep = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH") if key in os.environ}
-    os.environ.clear()
-    os.environ.update(keep)
     os.environ.update({"VESTIGIA_CONTEXT_MCP_ENABLED": "true", "VESTIGIA_CONTEXT_MCP_LIVE_ARCHIVE_ROOT": str(archive),
                        "VESTIGIA_CURATION_ENABLED": "false"})
     content = "The synthetic lantern is blue."
