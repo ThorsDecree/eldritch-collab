@@ -195,7 +195,8 @@ and privacy does not silently change. The v1 hash-bound route remains available 
 high assurance. Platform acceptance remains a separate delivery event.
 
 `attention.tray` carries selected references as expiring working context without promoting them
-to memory. `search.session` preserves scoped progressive result cards across refinements.
+to memory. `search.session` searches documents (including the workspace shelf), pictures,
+memories, or recent conversation, and preserves scoped progressive result cards across refinements.
 `retrieval.inspect` explains deterministic inclusion, scoring, and omission without claiming
 which supplied text causally produced a model response.
 """

@@ -131,7 +131,7 @@ FIELDS: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "identity.compare": ({"draft_id": ID, "content": S(), "path": S()}, ()),
     "identity.provenance": ({"path": S(), "limit": LIMIT_100}, ()),
     "attention.tray": ({"mode": S(enum=["list", "add", "remove", "clear"]), "reference": REF, "object_id": ID, "image_id": ID, "memory_id": ID, "path": REF, "item_id": ID, "label": S(maxLength=240), "note": S(maxLength=2000), "hours": I(minimum=1, maximum=168)}, ()),
-    "search.session": ({"mode": S(enum=["start", "refine", "inspect", "close"]), "session_id": ID, "query": S(minLength=1), "scope": S(enum=["everything", "pictures", "scrolls", "memories", "recent_conversation"]), "limit": I(minimum=1, maximum=20)}, ()),
+    "search.session": ({"mode": S(enum=["start", "refine", "inspect", "close"]), "session_id": ID, "query": S(minLength=1), "scope": S(enum=["everything", "pictures", "documents", "scrolls", "memories", "recent_conversation"]), "limit": I(minimum=1, maximum=20)}, ()),
     "retrieval.inspect": ({"turn_id": ID}, ()),
     "memory.experiment": ({
         "mode": S(enum=["run", "list", "inspect", "delete"]),
@@ -254,6 +254,22 @@ EXAMPLES: dict[str, tuple[dict[str, Any], ...]] = {
     "attention.tray": (
         {"action": "attention.tray", "mode": "list", "after": "continue"},
         {"action": "attention.tray", "mode": "add", "reference": "receipt_...", "label": "Help result to recover", "hours": 24, "after": "continue"},
+    ),
+    "search.session": (
+        {
+            "action": "search.session",
+            "mode": "start",
+            "query": "continuity boundaries",
+            "scope": "documents",
+            "after": "continue",
+        },
+        {
+            "action": "search.session",
+            "mode": "refine",
+            "session_id": "search_...",
+            "query": "archive consent",
+            "after": "continue",
+        },
     ),
     "memory.experiment": (
         {
