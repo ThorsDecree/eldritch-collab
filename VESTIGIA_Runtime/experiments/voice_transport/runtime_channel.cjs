@@ -11,7 +11,8 @@ const MAX_RESPONSE = 16 * 1024;
 
 class RuntimeChannel {
   constructor({ child, identity, isAuthorized, readMembers, onFatal, heartbeatMs = 250,
-    leaseMs = 1800, startupMs = 5000, requestMs = 10000, expectedBootstrapDigest }) {
+    leaseMs = 1800, startupMs = 5000, requestMs = 10000, shutdownMs = 1800,
+    expectedBootstrapDigest }) {
     const keys = ["sessionId", "guildId", "channelId", "participantId", "botId"];
     if (!identity || Object.keys(identity).length !== keys.length ||
         !keys.every((key) => typeof identity[key] === "string" && ID.test(identity[key])) ||
@@ -22,7 +23,8 @@ class RuntimeChannel {
         !Number.isInteger(heartbeatMs) || heartbeatMs < 50 || heartbeatMs > 1000 ||
         !Number.isInteger(leaseMs) || leaseMs < heartbeatMs * 2 || leaseMs > 2000 ||
         !Number.isInteger(startupMs) || startupMs < leaseMs || startupMs > 30000 ||
-        !Number.isInteger(requestMs) || requestMs < 100 || requestMs > 30000) {
+        !Number.isInteger(requestMs) || requestMs < 100 || requestMs > 30000 ||
+        !Number.isInteger(shutdownMs) || shutdownMs < 100 || shutdownMs > 5000) {
       throw new Error("invalid_runtime_channel");
     }
     this.child = child;
@@ -32,10 +34,16 @@ class RuntimeChannel {
     this.onFatal = onFatal;
     this.leaseMs = leaseMs;
     this.requestMs = requestMs;
+    this.shutdownMs = shutdownMs;
     this.expectedBootstrapDigest = expectedBootstrapDigest;
     this.readOnly = true;
     this.persistsTranscripts = false;
     this.closed = false;
+    this.closing = false;
+    this.childExited = false;
+    this.shutdownAck = null;
+    this.shutdownTimedOut = false;
+    this.shutdownTimer = null;
     this.ready = false;
     this.hello = false;
     this.busy = false;
@@ -56,7 +64,11 @@ class RuntimeChannel {
     child.stdin.on("close", () => this._fail());
     child.stdin.on("drain", () => { this.backpressureSince = null; });
     child.on("error", () => this._fail());
-    child.on("exit", () => this._fail());
+    child.on("exit", () => {
+      this.childExited = true;
+      clearTimeout(this.shutdownTimer);
+      this._fail();
+    });
     this.startupTimer = setTimeout(() => this._fail(), startupMs);
     this.heartbeatTimer = setInterval(() => this._heartbeat(), heartbeatMs);
     this._heartbeat();
@@ -116,10 +128,17 @@ class RuntimeChannel {
   }
 
   _data(chunk) {
-    if (this.closed) return;
+    if (this.closing && this.shutdownAck !== null) return;
+    if (this.closed && !this.closing) return;
     if (!Buffer.isBuffer(chunk)) return this._fail();
     this.buffer = Buffer.concat([this.buffer, chunk]);
-    if (this.buffer.length > MAX_RESPONSE) return this._fail();
+    if (this.buffer.length > MAX_RESPONSE) {
+      if (this.closing) {
+        this.buffer = Buffer.alloc(0);
+        return;
+      }
+      return this._fail();
+    }
     let newline;
     while ((newline = this.buffer.indexOf(10)) !== -1) {
       const line = this.buffer.subarray(0, newline);
@@ -134,6 +153,17 @@ class RuntimeChannel {
   _message(message) {
     if (!message || typeof message !== "object" || Array.isArray(message)) { this._fail(); return false; }
     const keys = Object.keys(message).sort().join(",");
+    if (this.closing) {
+      if (!this.shutdownTimedOut && this.shutdownAck === null && message.type === "shutdown_ack" &&
+          keys === "bridge_closed,delegations_drained,type" &&
+          typeof message.bridge_closed === "boolean" && typeof message.delegations_drained === "boolean") {
+        this.shutdownAck = { bridge_closed: message.bridge_closed,
+          delegations_drained: message.delegations_drained };
+      }
+      // A closing worker cannot resume the channel. Ignore late results and
+      // lease traffic while still accepting its bounded shutdown receipt.
+      return true;
+    }
     if (message.type === "hello" && keys === "bootstrap_digest,type" &&
         message.bootstrap_digest === this.expectedBootstrapDigest && !this.hello) {
       this.hello = true;
@@ -214,6 +244,7 @@ class RuntimeChannel {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.closing = true;
     clearInterval(this.heartbeatTimer);
     clearTimeout(this.startupTimer);
     this.rejectReady(new Error("runtime_channel_closed"));
@@ -223,10 +254,15 @@ class RuntimeChannel {
       this.pending = null;
     }
     this.buffer = Buffer.alloc(0);
-    try { this.child.stdin.end('{"type":"stop"}\n'); } catch {}
     const child = this.child;
-    const killTimer = setTimeout(() => { try { child.kill(); } catch {} }, 500);
-    killTimer.unref?.();
+    if (!this.childExited) {
+      this.shutdownTimer = setTimeout(() => {
+        this.shutdownTimedOut = true;
+        try { child.kill(); } catch {}
+      }, this.shutdownMs);
+      this.shutdownTimer.unref?.();
+    }
+    try { this.child.stdin.end('{"type":"stop"}\n'); } catch {}
   }
 }
 

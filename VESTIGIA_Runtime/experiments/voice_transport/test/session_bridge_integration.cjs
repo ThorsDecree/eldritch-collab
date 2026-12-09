@@ -84,7 +84,7 @@ function delegate(coordinator) {
 }
 
 test("private pipes carry a synthetic delegation through the actual Runtime tool loop", async (t) => {
-  const { root, state, coordinator } = setup(t);
+  const { child, root, state, channel, coordinator } = setup(t);
   delegate(coordinator);
   await until(() => state.sends.length > 0 || !state.active, "fixture result");
   assert.equal(state.active, true);
@@ -106,6 +106,10 @@ test("private pipes carry a synthetic delegation through the actual Runtime tool
   assert.equal(db.evidence_metadata.audio_retained, false);
   assert.ok(db.receipts >= 1);
   assert.equal(state.sends.length, 1);
+  coordinator.close("test_complete");
+  await until(() => channel.shutdownAck !== null, "worker shutdown acknowledgement");
+  assert.deepEqual(channel.shutdownAck, { bridge_closed: true, delegations_drained: true });
+  await until(() => child.exitCode !== null || child.signalCode !== null, "orderly worker exit");
 });
 
 test("transcript persistence remains off unless both optional consents are present", async (t) => {
@@ -137,6 +141,7 @@ test("an observed entrant suppresses an in-flight result and leaves an uncertain
   await until(() => child.exitCode !== null || child.signalCode !== null, "worker exit", 3000);
   assert.equal(channel.closed, true);
   assert.deepEqual(state.sends, []);
+  assert.deepEqual(channel.shutdownAck, { bridge_closed: true, delegations_drained: false });
   const db = inspect(root);
   assert.deepEqual(db.claims, [["claimed"]]);
   assert.equal(db.turns, 0);

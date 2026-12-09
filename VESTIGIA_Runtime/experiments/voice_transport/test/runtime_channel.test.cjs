@@ -19,7 +19,8 @@ async function until(predicate) {
   }
 }
 
-function setup({ respond = true, acknowledge = true } = {}) {
+function setup({ respond = true, acknowledge = true, shutdownAck = true, delegationsDrained = true,
+  shutdownMs = 1500 } = {}) {
   const child = new EventEmitter();
   child.stdout = new PassThrough();
   child.stdin = new EventEmitter();
@@ -41,10 +42,17 @@ function setup({ respond = true, acknowledge = true } = {}) {
     }
     return true;
   };
-  child.stdin.end = () => { child.ended = true; };
+  child.stdin.end = (raw) => {
+    child.ended = true;
+    assert.equal(JSON.parse(raw.toString()).type, "stop");
+    if (shutdownAck) setImmediate(() => {
+      send({ type: "shutdown_ack", bridge_closed: true, delegations_drained: delegationsDrained });
+      if (delegationsDrained) setImmediate(() => child.emit("exit", 0));
+    });
+  };
   const channel = new RuntimeChannel({ child, identity, isAuthorized: () => state.allowed,
     readMembers: () => state.members, onFatal: () => { state.failures++; },
-    heartbeatMs: 100, leaseMs: 400, startupMs: 1500, requestMs: 2000,
+    heartbeatMs: 100, leaseMs: 400, startupMs: 1500, requestMs: 2000, shutdownMs,
     expectedBootstrapDigest: bootstrapDigest });
   setImmediate(() => send({ type: "hello", bootstrap_digest: bootstrapDigest }));
   return { child, channel, seen, state, send };
@@ -124,10 +132,35 @@ test("scope mismatch and cancellation never dispatch to the worker", async (t) =
   assert.equal(second.state.failures, 1);
 });
 
-test("a backend close drops even an idle worker", async () => {
-  const { channel, child } = setup();
+test("a worker acknowledges shutdown after its session drains", async () => {
+  const { channel, child } = setup({ shutdownMs: 300 });
   await channel.readyPromise;
   channel.close();
   assert.equal(child.ended, true);
   assert.equal(channel.closed, true);
+  await until(() => channel.shutdownAck !== null);
+  assert.deepEqual(channel.shutdownAck, { bridge_closed: true, delegations_drained: true });
+  await wait(10);
+  assert.equal(channel.shutdownTimedOut, false);
+  assert.equal(child.killed, undefined);
+});
+
+test("the parent enforces its kill deadline when shutdown is unacknowledged or undrained", async () => {
+  const missing = setup({ shutdownAck: false, shutdownMs: 100 });
+  await missing.channel.readyPromise;
+  missing.channel.close();
+  await until(() => missing.child.killed === true);
+  assert.equal(missing.channel.shutdownAck, null);
+  assert.equal(missing.channel.shutdownTimedOut, true);
+  missing.send({ type: "shutdown_ack", bridge_closed: true, delegations_drained: true });
+  await wait(10);
+  assert.equal(missing.channel.shutdownAck, null);
+
+  const undrained = setup({ delegationsDrained: false, shutdownMs: 100 });
+  await undrained.channel.readyPromise;
+  undrained.channel.close();
+  await until(() => undrained.channel.shutdownAck !== null);
+  assert.deepEqual(undrained.channel.shutdownAck, { bridge_closed: true, delegations_drained: false });
+  await until(() => undrained.child.killed === true);
+  assert.equal(undrained.channel.shutdownTimedOut, true);
 });

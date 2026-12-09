@@ -19,6 +19,8 @@ from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionGovernor, V
 from vestigia.voice_disclosure import VoiceRequestGrant, VoiceRequestPreview
 from runtime_target import VoiceRuntimeTarget
 
+_DELEGATION_DRAIN_SECONDS = 0.75
+
 
 class AudienceLease:
     """Short-lived observed membership from one trusted transport connection."""
@@ -122,6 +124,8 @@ class GovernedSessionBridge:
         self._last_request_id = 0
         self._governor: VoiceSessionGovernor | None = None
         self._watch_thread: Thread | None = None
+        self._delegation_thread: Thread | None = None
+        self._close_deadline: float | None = None
         self._halt = Event()
 
     def _send(self, message: dict[str, Any]) -> bool:
@@ -140,7 +144,7 @@ class GovernedSessionBridge:
         self._halt.set()
         return self._send({"type": "stop", "reason": reason})
 
-    def close(self, reason: str = "transport_error") -> None:
+    def close(self, reason: str = "transport_error") -> bool:
         with self._history_lock:
             self.lease.revoke()
         with self._lock:
@@ -150,7 +154,11 @@ class GovernedSessionBridge:
                 governor = self._governor
             else:
                 governor = None
+            if self._close_deadline is None:
+                self._close_deadline = time.monotonic() + _DELEGATION_DRAIN_SECONDS
             watch_thread = self._watch_thread
+            delegation_thread = self._delegation_thread
+            close_deadline = self._close_deadline
         self._halt.set()
         if not already_closed:
             if governor is not None:
@@ -161,6 +169,12 @@ class GovernedSessionBridge:
         # the watchdog's in-flight governor stop and its SQLite connection.
         if watch_thread is not None and watch_thread is not current_thread():
             watch_thread.join()
+        if delegation_thread is None:
+            return True
+        if delegation_thread is current_thread():
+            return False
+        delegation_thread.join(max(0.0, close_deadline - time.monotonic()))
+        return not delegation_thread.is_alive()
 
     def _watch(self) -> None:
         while not self._halt.wait(min(0.1, self.lease.seconds / 4)):
@@ -222,8 +236,14 @@ class GovernedSessionBridge:
                 return self.close()
             if not self.runtime_target.matches(self.runtime, self.scope):
                 return self.close("runtime_target_changed")
-            Thread(target=self._run, args=(request_id, snapshot), daemon=True,
-                   name="voice-delegation").start()
+            delegation_thread = Thread(target=self._run, args=(request_id, snapshot), daemon=True,
+                                        name="voice-delegation")
+            with self._lock:
+                if self._closed:
+                    self._working = False
+                    return
+                self._delegation_thread = delegation_thread
+                delegation_thread.start()
             return
         if kind == "stop" and set(message) == {"type"}:
             return self.close("operator_stop")

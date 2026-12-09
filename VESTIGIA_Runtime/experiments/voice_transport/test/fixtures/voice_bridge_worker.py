@@ -175,7 +175,9 @@ def main():
                 if isinstance(message, dict) and message.get("type") == "stop":
                     break
         finally:
-            bridge.close()
+            delegations_drained = bridge.close()
+            emit({"type": "shutdown_ack", "bridge_closed": True,
+                  "delegations_drained": delegations_drained})
 
 
 if __name__ == "__main__":
