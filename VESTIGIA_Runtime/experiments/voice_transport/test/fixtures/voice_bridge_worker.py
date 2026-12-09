@@ -37,6 +37,7 @@ from vestigia.voice_authority import VoiceArchiveFile
 from vestigia.voice_continuity import VoiceScope
 from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionLimits
 from vestigia.voice_disclosure import VoiceRequestGrant
+from runtime_target import VoiceRuntimeTarget
 
 def emit(message):
     sys.stdout.buffer.write(json.dumps(message, separators=(",", ":")).encode("utf-8") + b"\n")
@@ -48,7 +49,8 @@ def main():
     if not raw or len(raw) > MAX_FRAME or not raw.endswith(b"\n"):
         raise ValueError("invalid worker bootstrap frame")
     bootstrap = json.loads(raw.decode("utf-8"))
-    if (not isinstance(bootstrap, dict) or set(bootstrap) != {"type", "root", "mode", "identity"} or
+    if (not isinstance(bootstrap, dict) or set(bootstrap) !=
+            {"type", "root", "mode", "identity", "runtime_target"} or
             bootstrap["type"] != "initialize" or bootstrap["mode"] not in {"normal", "hold"}):
         raise ValueError("invalid worker bootstrap")
     identity = bootstrap["identity"]
@@ -64,6 +66,15 @@ def main():
     if (not root.is_dir() or root.parent != temporary_root or
             not root.name.startswith("voice-bridge-fixture-")):
         raise ValueError("worker root outside fixture boundary")
+    target_payload = bootstrap["runtime_target"]
+    if (not isinstance(target_payload, dict) or
+            set(target_payload) != {"runtime_id", "home_path", "resident_id", "room_id"} or
+            target_payload["runtime_id"] != "synthetic-fixture" or
+            target_payload["resident_id"] != "fixture-resident" or
+            target_payload["room_id"] != "voice-fixture" or
+            not isinstance(target_payload["home_path"], str) or
+            Path(target_payload["home_path"]).resolve() != (root / "home").resolve()):
+        raise ValueError("invalid synthetic Runtime target")
     mode = bootstrap["mode"]
     session_id, guild_id, channel_id = identity["sessionId"], identity["guildId"], identity["channelId"]
     participant_id, bot_id = identity["participantId"], identity["botId"]
@@ -95,12 +106,15 @@ def main():
                 items=(), budget_tokens=500, required=False, authority="archive_record_scoped")), \
             patch("subprocess.Popen", side_effect=AssertionError("fixture cannot start subprocesses")), \
             patch("socket.socket", side_effect=AssertionError("fixture cannot open sockets")):
-        home = initialize_home(root / "home", name="Fixture Resident")
+        home = initialize_home(root / "home", name="Fixture Resident",
+                               resident_id="fixture-resident", room_id="voice-fixture")
         runtime = CoreRuntime(load_config(home), provider=provider, fake=True)
+        runtime_target = VoiceRuntimeTarget.from_mapping(target_payload)
         scope = VoiceScope("fixture", session_id, runtime.resident_id, runtime.room_id,
                            guild_id, channel_id, participant_id)
         bridge = GovernedSessionBridge(
-            runtime, scope, bot_id=bot_id, limits=VoiceSessionLimits(15, 2, 4, 2, 5000, 1200, 20, 1000),
+            runtime, scope, bot_id=bot_id, runtime_target=runtime_target,
+            limits=VoiceSessionLimits(15, 2, 4, 2, 5000, 1200, 20, 1000),
             consent=VoiceSessionConsent(True, True, True, True), files=[VoiceArchiveFile("live", "Shared/lantern.md", digest)],
             disclosure_allowed=lambda *_: True,
             context_review=lambda preview: VoiceRequestGrant.for_review(preview, approved=True), emit=emit)

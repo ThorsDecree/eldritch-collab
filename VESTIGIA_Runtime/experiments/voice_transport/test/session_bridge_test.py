@@ -20,6 +20,7 @@ from vestigia.voice_authority import VoiceDraft
 from vestigia.voice_disclosure import VoiceRequestGrant
 from vestigia.voice_continuity import VoiceScope
 from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionLimits
+from runtime_target import VoiceRuntimeTarget
 
 
 class AudienceLeaseTests(unittest.TestCase):
@@ -67,15 +68,29 @@ class GovernedBridgeTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="voice-bridge-fixture-")
         self.addCleanup(temporary.cleanup)
-        db = ContinuityDB(Path(temporary.name) / "continuity.db")
+        home = Path(temporary.name) / "home"
+        db = ContinuityDB(home / "memory" / "continuity.db")
         db.initialize()
         self.scope = VoiceScope("fixture", "session-1", "resident-1", "room-1",
                                 "guild-1", "channel-1", "human-1")
         self.identity = {"sessionId": "session-1", "guildId": "guild-1", "channelId": "channel-1",
                          "participantId": "human-1", "botId": "bot-1"}
         self.events = Queue()
+        runtime = SimpleNamespace(
+            db=db,
+            home=home,
+            config=SimpleNamespace(home_path=home),
+            resident_id=self.scope.resident_id,
+            room_id=self.scope.room_id,
+        )
+        runtime_target = VoiceRuntimeTarget(
+            runtime_id="session-bridge-fixture",
+            home_path=home,
+            resident_id=self.scope.resident_id,
+            room_id=self.scope.room_id,
+        )
         self.bridge = GovernedSessionBridge(
-            SimpleNamespace(db=db), self.scope, bot_id="bot-1",
+            runtime, self.scope, bot_id="bot-1", runtime_target=runtime_target,
             limits=VoiceSessionLimits(30, 2, 4, 2, 5000, 1200, 20, 1000),
             consent=VoiceSessionConsent(True, True, True, True), files=[],
             disclosure_allowed=lambda *_: True,

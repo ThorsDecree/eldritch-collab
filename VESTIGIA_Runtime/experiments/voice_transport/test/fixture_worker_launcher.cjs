@@ -49,6 +49,12 @@ function launchSyntheticWorker({ root, mode = "normal", identity, pythonPath =
     root: fixtureRoot,
     mode,
     identity,
+    runtime_target: {
+      runtime_id: "synthetic-fixture",
+      home_path: path.join(fixtureRoot, "home"),
+      resident_id: "fixture-resident",
+      room_id: "voice-fixture",
+    },
   }) + "\n", "utf8");
   if (bootstrap.length > MAX_BOOTSTRAP) throw new Error("synthetic_worker_bootstrap_too_large");
 

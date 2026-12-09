@@ -1,7 +1,8 @@
 """Experimental transport-state bridge for the governed Runtime preview.
 
-The host must supply a trusted private channel, consent, disclosure policy and
-Runtime. This module provides no listener, process launcher or live CLI.
+The host must supply a trusted private channel, explicit Runtime target,
+consent, disclosure policy and Runtime. This module provides no listener,
+process launcher or live CLI.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from vestigia.voice_authority import VoiceArchiveFile
 from vestigia.voice_continuity import VoiceScope
 from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionGovernor, VoiceSessionLimits
 from vestigia.voice_disclosure import VoiceRequestGrant, VoiceRequestPreview
+from runtime_target import VoiceRuntimeTarget
 
 
 class AudienceLease:
@@ -89,13 +91,18 @@ class GovernedSessionBridge:
     """
 
     def __init__(self, runtime: CoreRuntime, scope: VoiceScope, *, bot_id: str,
+                 runtime_target: VoiceRuntimeTarget,
                  limits: VoiceSessionLimits, consent: VoiceSessionConsent,
                  files: Sequence[VoiceArchiveFile], disclosure_allowed: Callable[[VoiceScope, str], bool],
                  context_review: Callable[[VoiceRequestPreview], VoiceRequestGrant | None],
                  emit: Callable[[dict[str, Any]], None], lease_seconds: float = 2.0) -> None:
         if not callable(emit) or not callable(disclosure_allowed) or not callable(context_review):
             raise ValueError("bridge callbacks are required")
+        if not isinstance(runtime_target, VoiceRuntimeTarget):
+            raise ValueError("an explicit voice Runtime target is required")
+        runtime_target.require_match(runtime, scope)
         self.runtime, self.scope, self.bot_id = runtime, scope, bot_id
+        self.runtime_target = runtime_target
         self.limits, self.consent, self.files = limits, consent, tuple(files)
         self.disclosure_allowed, self.emit = disclosure_allowed, emit
         self.context_review = context_review
@@ -188,6 +195,8 @@ class GovernedSessionBridge:
                     self._last_request_id = request_id
             if not available or not self.lease.allowed(self.scope, self.bot_id):
                 return self.close()
+            if not self.runtime_target.matches(self.runtime, self.scope):
+                return self.close("runtime_target_changed")
             Thread(target=self._run, args=(request_id, snapshot), daemon=True,
                    name="voice-delegation").start()
             return
@@ -204,12 +213,18 @@ class GovernedSessionBridge:
                     self._working = False
                 released = True
         try:
+            if not self.runtime_target.matches(self.runtime, self.scope):
+                self.close("runtime_target_changed")
+                return
             result = governed_preview(self.runtime, snapshot, governor=self._governor,
                                       files=self.files, disclosure_allowed=self.disclosure_allowed,
                                       context_review=self.context_review)
             with self._lock:
                 active = not self._closed
             if not active or not self.lease.allowed(self.scope, self.bot_id) or not self._governor.is_session_active():
+                return
+            if not self.runtime_target.matches(self.runtime, self.scope):
+                self.close("runtime_target_changed")
                 return
             response = {"type": "result", "requestId": request_id, "status": result.status}
             if result.status == "completed" and result.draft is not None:
