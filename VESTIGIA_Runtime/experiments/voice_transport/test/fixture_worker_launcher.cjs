@@ -11,6 +11,29 @@ const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 const MAX_BOOTSTRAP = 8 * 1024;
 const IDENTITY_KEYS = ["sessionId", "guildId", "channelId", "participantId", "botId"];
 const ENV_KEYS = ["SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH"];
+const SYNTHETIC_SESSION_POLICY = {
+  consent: {
+    participation: true,
+    external_audio_processing: true,
+    backend_inference: true,
+    audit_retention: true,
+  },
+  limits: {
+    duration_seconds: 15,
+    max_delegations: 2,
+    max_model_calls: 4,
+    model_calls_per_delegation: 2,
+    allowance_microusd: 5000,
+    voice_rate_microusd_per_minute: 1200,
+    voice_finalization_reserve_seconds: 20,
+    per_model_call_microusd: 1000,
+  },
+  archive_files: [{
+    source: "live",
+    path: "Shared/lantern.md",
+    sha256: "5ca7bd890ea89477f903b4aae7a1c6a6e4be4009e779e058c1b894a54eb8f740",
+  }],
+};
 
 function launchSyntheticWorker({ root, mode = "normal", identity, pythonPath =
   process.env.VOICE_BRIDGE_TEST_PYTHON || "python" } = {}) {
@@ -55,6 +78,7 @@ function launchSyntheticWorker({ root, mode = "normal", identity, pythonPath =
       resident_id: "fixture-resident",
       room_id: "voice-fixture",
     },
+    session_policy: SYNTHETIC_SESSION_POLICY,
   }) + "\n", "utf8");
   if (bootstrap.length > MAX_BOOTSTRAP) throw new Error("synthetic_worker_bootstrap_too_large");
 
@@ -81,3 +105,4 @@ function launchSyntheticWorker({ root, mode = "normal", identity, pythonPath =
 }
 
 module.exports = { launchSyntheticWorker };
+

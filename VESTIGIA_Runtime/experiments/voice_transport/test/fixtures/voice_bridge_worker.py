@@ -14,6 +14,10 @@ from unittest.mock import patch
 MAX_FRAME = 128 * 1024
 ALLOWED_ENV = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH")
 IDENTITY_KEYS = {"sessionId", "guildId", "channelId", "participantId", "botId"}
+CONSENT_KEYS = {"participation", "external_audio_processing", "backend_inference", "audit_retention"}
+LIMIT_KEYS = {"duration_seconds", "max_delegations", "max_model_calls", "model_calls_per_delegation",
+              "allowance_microusd", "voice_rate_microusd_per_minute",
+              "voice_finalization_reserve_seconds", "per_model_call_microusd"}
 ID = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
 
 # Defense in depth: this fixture never needs ambient provider or Archive
@@ -50,9 +54,30 @@ def main():
         raise ValueError("invalid worker bootstrap frame")
     bootstrap = json.loads(raw.decode("utf-8"))
     if (not isinstance(bootstrap, dict) or set(bootstrap) !=
-            {"type", "root", "mode", "identity", "runtime_target"} or
+            {"type", "root", "mode", "identity", "runtime_target", "session_policy"} or
             bootstrap["type"] != "initialize" or bootstrap["mode"] not in {"normal", "hold"}):
         raise ValueError("invalid worker bootstrap")
+    session_policy = bootstrap["session_policy"]
+    if not isinstance(session_policy, dict) or set(session_policy) != {"consent", "limits", "archive_files"}:
+        raise ValueError("invalid synthetic session policy")
+    consent_payload = session_policy["consent"]
+    if (not isinstance(consent_payload, dict) or set(consent_payload) != CONSENT_KEYS or
+            any(value is not True for value in consent_payload.values())):
+        raise ValueError("synthetic fixture requires explicit session consent")
+    limits_payload = session_policy["limits"]
+    if (not isinstance(limits_payload, dict) or set(limits_payload) != LIMIT_KEYS or
+            any(type(value) is not int for value in limits_payload.values())):
+        raise ValueError("invalid synthetic session limits")
+    limits = VoiceSessionLimits(**limits_payload)
+    archive_payload = session_policy["archive_files"]
+    if not isinstance(archive_payload, list) or len(archive_payload) != 1:
+        raise ValueError("invalid synthetic Archive grants")
+    archive_grant = archive_payload[0]
+    if (not isinstance(archive_grant, dict) or set(archive_grant) != {"source", "path", "sha256"} or
+            archive_grant["source"] != "live" or archive_grant["path"] != "Shared/lantern.md" or
+            not isinstance(archive_grant["sha256"], str) or
+            not re.fullmatch(r"[0-9a-f]{64}", archive_grant["sha256"])):
+        raise ValueError("invalid synthetic Archive grant")
     identity = bootstrap["identity"]
     if (not isinstance(identity, dict) or set(identity) != IDENTITY_KEYS or
             any(not isinstance(identity[key], str) or not ID.fullmatch(identity[key]) for key in IDENTITY_KEYS) or
@@ -84,6 +109,9 @@ def main():
                        "VESTIGIA_CURATION_ENABLED": "false"})
     content = "The synthetic lantern is blue."
     digest = hashlib.sha256(content.encode()).hexdigest()
+    if archive_grant["sha256"] != digest:
+        raise ValueError("synthetic Archive grant digest mismatch")
+    files = [VoiceArchiveFile(**archive_grant)]
     tool_result = {"tool": "archive.read_text", "structured_content": {
         "source": "live", "path": "Shared/lantern.md", "content": content, "size": len(content.encode()),
         "byte_start": 0, "byte_end": len(content.encode()), "content_sha256": digest,
@@ -114,8 +142,7 @@ def main():
                            guild_id, channel_id, participant_id)
         bridge = GovernedSessionBridge(
             runtime, scope, bot_id=bot_id, runtime_target=runtime_target,
-            limits=VoiceSessionLimits(15, 2, 4, 2, 5000, 1200, 20, 1000),
-            consent=VoiceSessionConsent(True, True, True, True), files=[VoiceArchiveFile("live", "Shared/lantern.md", digest)],
+            limits=limits, consent=VoiceSessionConsent(**consent_payload), files=files,
             disclosure_allowed=lambda *_: True,
             context_review=lambda preview: VoiceRequestGrant.for_review(preview, approved=True), emit=emit)
         try:
@@ -142,3 +169,4 @@ if __name__ == "__main__":
         main()
     except Exception:
         sys.exit(1)
+
