@@ -6,7 +6,7 @@ This directory contains an experimental, standalone voice probe. It is not a rel
 
 - `probe.cjs` performs a short Discord send or receive check.
 - `live_probe.cjs` performs a separately consented GPT-Live session in a restricted test channel. It defaults to a stock voice; an optional private profile can select a saved custom voice. A bounded custom-voice canary has run; the participant reported clear, responsive speech. The probe reported a local playback error, so machine delivery remains unknown.
-- `runtime_host.py` can bind a caller-supplied Runtime home, explicit session policy, and review callbacks to the governed bridge. It does not launch the worker or connect it to `live_probe.cjs`; the CLI remains disconnected from Runtime. The canary did not read the Archive or use Runtime tools.
+- `runtime_worker_launcher.cjs` starts a minimized Python worker with an explicit Runtime target, env-file path, consent record, limits, and one to 32 Archive file grants. `runtime_worker.py` binds that session to the governed bridge over bounded JSON-lines IPC. A trusted caller may inject this path into `live_probe.cjs`; the ordinary CLI remains disconnected from Runtime. The standalone canary did not read the Archive or use Runtime tools.
 
 Use a dedicated test bot and a private channel with one consenting participant. Make the audio processing, AI-generated speech, and any data retention clear to the participant. The Live probe requests `store: false`; that setting is not a Zero Data Retention guarantee. Check the provider's current data controls and make sure the participant explicitly agrees before sending audio. Do not use another person's voice or recordings without their consent.
 
@@ -47,9 +47,42 @@ Remove-Item Env:\VOICE_TEST_TOKEN, Env:\OPENAI_API_KEY, Env:\OPENAI_PROJECT_ID
 
 Keep the profile, voice description, script hint, provider identifiers, and credentials out of Git and chat. The custom probe selects a saved voice; it does not create one or connect it to Runtime. The successful standalone session confirmed that the configured project could start this Live path. It did not validate the Runtime integration.
 
+## Experimental Runtime worker wiring
+
+Only a trusted host should compose the worker with the Live probe. The launcher's process environment is allowlisted and excludes Discord credentials, provider API keys, `NODE_OPTIONS`, and `PYTHONPATH`; the Python worker reads configuration only from the explicitly selected env file inside the selected Runtime home. No secret value crosses the worker protocol. Bootstrap consent, session identity, limits, and one to 32 pinned Archive file grants are required; this module does not collect consent or choose files for the caller.
+
+```js
+const { runLiveProbe } = require("./live_probe.cjs");
+const { createRuntimeDelegationFactory } = require("./runtime_delegation.cjs");
+const { createRuntimeWorkerLauncher } = require("./runtime_worker_launcher.cjs");
+
+const createDelegation = createRuntimeDelegationFactory({
+  launchWorker: createRuntimeWorkerLauncher({
+    pythonExecutable: ABSOLUTE_PYTHON_PATH,
+    runtimeTarget: EXPLICIT_RUNTIME_TARGET,
+    envFile: ENV_FILE_INSIDE_RUNTIME_HOME,
+    consent: SESSION_CONSENT_RECORD,
+    limits: SESSION_LIMITS,
+    archiveFiles: EXPLICIT_PINNED_ARCHIVE_FILE_GRANTS,
+  }),
+  reviewRequest: async (preview, { identity, signal }) => {
+    // Present the exact request to an authorized reviewer. Return true only
+    // after explicit approval; never log or persist this in-memory preview.
+    return await presentForReview(preview, { identity, signal });
+  },
+});
+
+const result = await runLiveProbe(options, discordToken, apiKey, {
+  ...dependencies,
+  createDelegation,
+});
+```
+
+The reviewer receives the full provider destination and exact messages in memory. If the host omits the reviewer, every Runtime provider request is denied. Review frames are size-limited and tied to the preview digest; cancellation, stale review replies, identity mismatch, or audience change fail closed. This wiring is opt-in and is not loaded by the standalone CLI.
+
 ## Merge and Runtime roadmap
 
-1. Finish the trusted host around `runtime_host.py`: launch the worker with a minimized environment, connect its bounded IPC channel to `live_probe.cjs`, and provide audience updates and cancellation. The factory now validates explicit consent flags and lease bounds and binds the selected Runtime home and env file to the governed bridge.
+1. Review and exercise the process launch and JSON-lines protocol, especially bootstrap digest handling, review timeout, cancellation, malformed frames, and shutdown draining.
 2. Review the integrated session lifecycle and its stop behavior before a separately consented, short Runtime canary. Audience change and consent withdrawal must stop the session; time and request limits must hold; context must be reviewed per turn. The voice profile remains private and separate from Runtime identity instructions.
 
 This experiment remains draft-stage until those Runtime boundaries are implemented and reviewed.

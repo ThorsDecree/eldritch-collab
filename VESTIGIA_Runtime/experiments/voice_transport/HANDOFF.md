@@ -12,8 +12,8 @@ Updated 2026-12-10 after PR [#162](https://github.com/ThorsDecree/eldritch-colla
 
 ## Next steps
 
-1. Finish the trusted host around `runtime_host.py`: the factory now validates consent flags and lease bounds, binds an explicit Runtime home and env file to the governed bridge, and still does not launch a worker or connect it to the Live probe. Add a minimized child environment, bounded IPC, audience updates, and cancellation. Keep the standalone CLI disconnected from Runtime by default.
-2. Review and exercise the integrated boundaries before a short Runtime canary: audience change and consent withdrawal stop the session; time and request limits hold; context is reviewed per turn; output status distinguishes provider acceptance, transport playback, and unknown human delivery.
+1. The opt-in host now has a minimized worker launcher, bounded JSON-lines IPC, digest-bound bootstrap, audience leases, exact-request review replies, and shutdown acknowledgement. The standalone CLI remains disconnected. Review and exercise worker launch, malformed frames, review timeout, cancellation, and shutdown drain before any Runtime canary.
+2. Review the integrated boundaries before a short Runtime canary: audience change and consent withdrawal stop the session; time and request limits hold; context is reviewed per turn; output status distinguishes provider acceptance, transport playback, and unknown human delivery.
 
 Public checkpoint material omits the exact prompt, script hint, provider identifiers, credentials, and granular private test details.
 

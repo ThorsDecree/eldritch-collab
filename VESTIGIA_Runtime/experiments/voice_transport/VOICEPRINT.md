@@ -22,5 +22,5 @@ Jeff reports that Liora authored and approved a provider-side candidate. A priva
 
 ## Next steps
 
-Runtime integration remains a separate step requiring a trusted session host, an explicit Runtime target, consent and disclosure, controlled context access, retention choices, bounded limits, reliable cancellation, and honest delivery status.
+An opt-in worker and governed bridge now provide a first Runtime connection seam. Before a Runtime canary, the process and IPC lifecycle still needs review and exercise, with explicit Runtime targeting, consent, controlled context access, retention choices, bounded limits, reliable cancellation, and honest delivery status.
 

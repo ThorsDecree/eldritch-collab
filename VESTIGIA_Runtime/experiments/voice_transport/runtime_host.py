@@ -68,10 +68,11 @@ def create_runtime_voice_bridge(
     if not isinstance(limits, VoiceSessionLimits):
         raise ValueError("explicit voice session limits are required")
     if (isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float)) or
-            not math.isfinite(lease_seconds) or not 0.2 <= lease_seconds <= 5):
+            lease_seconds < 0.2 or lease_seconds > 5 or not math.isfinite(lease_seconds)):
         raise ValueError("audience lease must be between 0.2 and 5 seconds")
-    if not isinstance(archive_files, Sequence) or isinstance(archive_files, (str, bytes)):
-        raise ValueError("explicit Archive read grants are required; pass an empty sequence for none")
+    if (not isinstance(archive_files, Sequence) or isinstance(archive_files, (str, bytes)) or
+            not 1 <= len(archive_files) <= 32):
+        raise ValueError("between one and 32 explicit Archive read grants are required")
     selected_files = tuple(archive_files)
     if any(not isinstance(item, VoiceArchiveFile) for item in selected_files):
         raise ValueError("Archive read grants must be explicit VoiceArchiveFile records")
