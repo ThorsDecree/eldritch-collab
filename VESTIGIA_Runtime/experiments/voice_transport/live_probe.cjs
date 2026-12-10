@@ -67,6 +67,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   const inputConverter = new Stereo48ToMono24();
   const outputConverter = new Mono24ToStereo48();
   let guild, connection, stream, decoder, player, resource, output, socket, inputTimer, closeTimer, coordinator;
+  let workerShutdown = null, workerShutdownEvidence = null;
   let voiceReady = false, started = false, finalized = false, settled = false;
   let latestUsageSeconds = null, inputPackets = 0, outputChunks = 0, errorCode = null;
   const localErrors = [];
@@ -91,7 +92,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     settleFinal();
   }
   const guard = makeGuard(options.seconds, () => {
-    try { coordinator?.close("session_stopped"); } catch {}
+    try { workerShutdown = coordinator?.close("session_stopped") ?? workerShutdown; } catch {}
     clearInterval(inputTimer);
     queue.clear();
     try { stream?.destroy(); } catch {}
@@ -324,13 +325,18 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   } finally {
     guard.stop("finished");
     await finalEvent;
+    if (workerShutdown) {
+      try { workerShutdownEvidence = await workerShutdown; }
+      catch { workerShutdownEvidence = { ack: null, timedOut: true, childExited: false }; }
+      if (deliveryEvidence) deliveryEvidence.runtimeWorkerShutdown = workerShutdownEvidence;
+    }
     process.removeListener("SIGINT", stopBySignal);
     process.removeListener("SIGTERM", stopBySignal);
     consentSignal?.removeEventListener("abort", withdrawConsent);
   }
   return { reason: guard.reason, voiceReady, started, finalized, latestUsageSeconds, inputPackets, outputChunks, errorCode,
     inputFramesSent, inputAudioBytes, maxInputPacketBytes, peakQueueBytes, outputSignalChunks, playbackMilliseconds,
-    playerStates: [...playerStates], localErrors, deliveryEvidence };
+    playerStates: [...playerStates], localErrors, deliveryEvidence, runtimeWorkerShutdown: workerShutdownEvidence };
 }
 
 async function main() {
@@ -354,8 +360,14 @@ async function main() {
   }
   const result = await runLiveProbe(options, discordToken, apiKey, { liveSessionSettings, openaiProjectId });
   const estimatedCents = result.latestUsageSeconds === null ? "unknown" : (result.latestUsageSeconds * 5 / 60).toFixed(3);
-  console.log(`Live probe ended: ${result.reason}; voice_ready=${result.voiceReady}; live_started=${result.started}; finalized=${result.finalized}; seconds=${result.latestUsageSeconds ?? "unknown"}; estimated_cents=${estimatedCents}; input_packets=${result.inputPackets}; input_frames_sent=${result.inputFramesSent}; input_audio_bytes=${result.inputAudioBytes}; max_input_packet_bytes=${result.maxInputPacketBytes}; peak_queue_bytes=${result.peakQueueBytes}; output_chunks=${result.outputChunks}; output_signal_chunks=${result.outputSignalChunks}; playback_ms=${result.playbackMilliseconds}; heard_delivery=${result.deliveryEvidence?.heardByParticipant ?? "unknown"}; player_states=${result.playerStates.join(",")}; provider_error_code=${result.errorCode ?? "none"}; local_errors=${JSON.stringify(result.localErrors)}`);
-  if (!result.started || !result.finalized ||
+  console.log(`Live probe ended: ${result.reason}; voice_ready=${result.voiceReady}; live_started=${result.started}; finalized=${result.finalized}; seconds=${result.latestUsageSeconds ?? "unknown"}; estimated_cents=${estimatedCents}; input_packets=${result.inputPackets}; input_frames_sent=${result.inputFramesSent}; input_audio_bytes=${result.inputAudioBytes}; max_input_packet_bytes=${result.maxInputPacketBytes}; peak_queue_bytes=${result.peakQueueBytes}; output_chunks=${result.outputChunks}; output_signal_chunks=${result.outputSignalChunks}; playback_ms=${result.playbackMilliseconds}; heard_delivery=${result.deliveryEvidence?.heardByParticipant ?? "unknown"}; worker_shutdown=${JSON.stringify(result.runtimeWorkerShutdown)}; player_states=${result.playerStates.join(",")}; provider_error_code=${result.errorCode ?? "none"}; local_errors=${JSON.stringify(result.localErrors)}`);
+  const workerDrained = result.runtimeWorkerShutdown === null ||
+    (result.runtimeWorkerShutdown?.ack?.bridge_closed === true &&
+      result.runtimeWorkerShutdown?.ack?.delegations_drained === true &&
+      result.runtimeWorkerShutdown?.timedOut === false &&
+      result.runtimeWorkerShutdown?.childExited === true &&
+      result.runtimeWorkerShutdown?.childClosed === true);
+  if (!result.started || !result.finalized || !workerDrained ||
       !["duration_limit", "operator_cancelled", "consent_withdrawn", "budget_allowance"].includes(result.reason)) {
     process.exitCode = 1;
   }

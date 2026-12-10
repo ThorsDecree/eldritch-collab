@@ -47,9 +47,13 @@ class RuntimeChannel {
     this.closed = false;
     this.closing = false;
     this.childExited = false;
+    this.childClosed = false;
     this.shutdownAck = null;
     this.shutdownTimedOut = false;
     this.shutdownTimer = null;
+    this.shutdownSettled = false;
+    this.shutdownResult = null;
+    this.shutdownPromise = new Promise((resolve) => { this.resolveShutdown = resolve; });
     this.ready = false;
     this.hello = false;
     this.busy = false;
@@ -74,8 +78,14 @@ class RuntimeChannel {
     child.on("error", () => this._fail());
     child.on("exit", () => {
       this.childExited = true;
+      if (!this.closing) this._fail();
+    });
+    child.on("close", () => {
+      this.childExited = true;
+      this.childClosed = true;
       clearTimeout(this.shutdownTimer);
-      this._fail();
+      if (this.closing) this._finishShutdown();
+      else this._fail();
     });
     this.startupTimer = setTimeout(() => this._fail(), startupMs);
     this.heartbeatTimer = setInterval(() => this._heartbeat(), heartbeatMs);
@@ -259,15 +269,16 @@ class RuntimeChannel {
     const controller = new AbortController();
     const pending = { reviewId: message.reviewId, sha256: preview.sha256, controller, timer: null };
     this.pendingReview = pending;
-    const finish = (approved) => {
+    const finish = (approved, abortReview = false) => {
       if (this.pendingReview !== pending || this.closed || this.closing) return;
       clearTimeout(pending.timer);
       this.pendingReview = null;
+      if (abortReview || !this._leaseCurrent()) pending.controller.abort();
       if (!this._leaseCurrent()) return this._fail();
       this._write({ type: "review_result", reviewId: pending.reviewId,
         approved: approved === true, sha256: pending.sha256 });
     };
-    pending.timer = setTimeout(() => finish(false), this.reviewMs);
+    pending.timer = setTimeout(() => finish(false, true), this.reviewMs);
     Promise.resolve().then(() => this.reviewRequest(structuredClone(preview), {
       identity: this.identity,
       signal: controller.signal,
@@ -310,8 +321,21 @@ class RuntimeChannel {
     try { this.onFatal(); } catch {}
   }
 
+  _finishShutdown() {
+    if (this.shutdownSettled) return;
+    this.shutdownSettled = true;
+    clearTimeout(this.shutdownTimer);
+    this.shutdownResult = {
+      ack: this.shutdownAck ? { ...this.shutdownAck } : null,
+      timedOut: this.shutdownTimedOut,
+      childExited: this.childExited,
+      childClosed: this.childClosed,
+    };
+    this.resolveShutdown(this.shutdownResult);
+  }
+
   close() {
-    if (this.closed) return;
+    if (this.closing) return this.shutdownPromise;
     this.closed = true;
     this.closing = true;
     clearInterval(this.heartbeatTimer);
@@ -329,14 +353,18 @@ class RuntimeChannel {
     }
     this.buffer = Buffer.alloc(0);
     const child = this.child;
-    if (!this.childExited) {
+    if (!this.childClosed) {
       this.shutdownTimer = setTimeout(() => {
         this.shutdownTimedOut = true;
-        try { child.kill(); } catch {}
+        if (!this.childExited) {
+          try { child.kill(); } catch {}
+        }
+        this._finishShutdown();
       }, this.shutdownMs);
       this.shutdownTimer.unref?.();
-    }
+    } else this._finishShutdown();
     try { this.child.stdin.end('{"type":"stop"}\n'); } catch {}
+    return this.shutdownPromise;
   }
 }
 

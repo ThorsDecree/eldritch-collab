@@ -39,6 +39,7 @@ class LiveDelegationCoordinator {
     this.pending = null;
     this.closed = false;
     this.lastDeliverySummary = null;
+    this.shutdownPromise = null;
   }
 
   handle(event) {
@@ -103,7 +104,7 @@ class LiveDelegationCoordinator {
     if (!this._authorized()) { request.state = "unauthorized"; return; }
     if (this.pending) {
       request.state = "busy";
-      this._send(request, "I’m still working on the previous request. Please ask again when it finishes.");
+      this._send(request, "I'm still working on the previous request. Please ask again when it finishes.");
       return;
     }
     this.pending = request;
@@ -114,7 +115,7 @@ class LiveDelegationCoordinator {
   async _dispatch(request) {
     if (!this._canContinue(request)) return this._finish(request, "cancelled");
     if (this.backend.persistsTranscripts && !this.retainTranscript) {
-      this._send(request, "Transcript retention has not been enabled for this session, so I can’t send that request to the backend.");
+      this._send(request, "Transcript retention has not been enabled for this session, so I can't send that request to the backend.");
       return this._finish(request, "retention_not_consented");
     }
     const relevant = this.fragments.filter((fragment) => fragment.startMs <= request.offset);
@@ -143,7 +144,7 @@ class LiveDelegationCoordinator {
       }, request.controller.signal);
       if (!this._canContinue(request)) return this._finish(request, "cancelled");
       if (!result || typeof result.text !== "string" || !result.text.trim()) {
-        this._send(request, "I couldn’t get a usable result from the backend.");
+        this._send(request, "I couldn't get a usable result from the backend.");
         return this._finish(request, "invalid_result");
       }
       // Keep a conservative byte limit for the provider's 500-token limit.
@@ -155,7 +156,7 @@ class LiveDelegationCoordinator {
       this._send(request, result.text);
       this._finish(request, "completed");
     } catch {
-      if (this._canContinue(request)) this._send(request, "I couldn’t complete that request.");
+      if (this._canContinue(request)) this._send(request, "I couldn't complete that request.");
       this._finish(request, "failed");
     }
   }
@@ -205,7 +206,7 @@ class LiveDelegationCoordinator {
   }
 
   close(reason = "closed") {
-    if (this.closed) return;
+    if (this.closed) return this.shutdownPromise ?? Promise.resolve(null);
     this.closed = true;
     this.closeReason = reason;
     if (this.pending) {
@@ -218,12 +219,15 @@ class LiveDelegationCoordinator {
       if (commentary.status === "sent_to_transport") commentary.status = "unknown_at_close";
     }
     this.lastDeliverySummary = this.deliverySummary();
-    try { this.backend.close?.(); } catch {}
+    try {
+      this.shutdownPromise = Promise.resolve(this.backend.close?.()).catch(() => null);
+    } catch { this.shutdownPromise = Promise.resolve(null); }
     // Drop all in-memory transcript text; no audio or transcript was written.
     this.fragments = [];
     this.events.clear();
     this.commentaryEvents.clear();
     this.textBytes = 0;
+    return this.shutdownPromise;
   }
 }
 
@@ -232,3 +236,4 @@ function validId(value) {
 }
 
 module.exports = { LiveDelegationCoordinator };
+

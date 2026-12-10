@@ -22,5 +22,5 @@ Jeff reports that Liora authored and approved a provider-side candidate. A priva
 
 ## Next steps
 
-An opt-in worker and governed bridge now provide a first Runtime connection seam. The trusted Live host can pass a consent-withdrawal `AbortSignal`; aborting it stops audio and Runtime delegation and requests provider finalization. Before a Runtime canary, review this path with process/IPC lifecycle, explicit Runtime targeting, controlled context access, retention choices, bounded limits, cancellation, and delivery status.
+An opt-in worker and governed bridge now provide a first Runtime connection seam. The trusted Live host can pass a consent-withdrawal `AbortSignal`; aborting it stops audio and Runtime delegation and requests provider finalization. The probe now awaits the bounded worker shutdown receipt and stdio closure, and reports incomplete drains. Before a Runtime canary, CI/review must exercise this path with process/IPC lifecycle, explicit Runtime targeting, controlled context access, retention choices, bounded limits, cancellation, and delivery status.
 

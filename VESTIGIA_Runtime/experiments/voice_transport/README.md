@@ -81,11 +81,13 @@ const result = await runLiveProbe(options, discordToken, apiKey, {
 });
 ```
 
-The reviewer receives the full provider destination and exact messages in memory. If the host omits the reviewer, every Runtime provider request is denied. Review frames are size-limited and tied to the preview digest; cancellation, stale review replies, identity mismatch, or audience change fail closed. A trusted host can withdraw session consent by aborting `consentSignal`, which stops audio capture/playback, closes Runtime delegation, and requests provider finalization. The standalone CLI does not create or accept this Runtime consent signal.
+The reviewer receives the full provider destination and exact messages in memory. If the host omits the reviewer, every Runtime provider request is denied. Review frames are size-limited and tied to the preview digest; cancellation, stale review replies, identity mismatch, or audience change fail closed. Review timeout aborts the reviewer's signal. A trusted host can withdraw session consent by aborting `consentSignal`, which stops audio capture/playback, closes Runtime delegation, and requests provider finalization. The standalone CLI does not create or accept this Runtime consent signal.
+
+When a Runtime worker is connected, `runLiveProbe` waits for its bounded shutdown handshake and stdio closure before returning. Its result records whether the bridge closed, delegations drained, and the child exited without a timeout; an unconfirmed drain makes the probe fail rather than reporting a clean Runtime shutdown.
 
 ## Merge and Runtime roadmap
 
-1. Review and exercise the process launch and JSON-lines protocol, especially bootstrap digest handling, review timeout, cancellation, malformed frames, and shutdown draining.
+1. CI/review must exercise the process launch and JSON-lines protocol, especially bootstrap digest handling, review timeout and reviewer cancellation, malformed frames, and the bounded shutdown handshake/drain.
 2. Review the integrated session lifecycle and its stop behavior before a separately consented, short Runtime canary. Audience change and consent withdrawal must stop the session; time and request limits must hold; context must be reviewed per turn; output status must distinguish provider acceptance, local playback evidence, and unknown human delivery. The voice profile remains private and separate from Runtime identity instructions.
 
 This experiment remains draft-stage until those Runtime boundaries are implemented and reviewed.
