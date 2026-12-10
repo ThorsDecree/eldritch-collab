@@ -61,8 +61,11 @@ Remove-Item Env:\VOICE_TEST_TOKEN, Env:\OPENAI_API_KEY
 To select a resident-authored prompt voice, pass a local profile and the active binding ID, for example:
 
 ```powershell
+$env:VOICE_TEST_TOKEN = Read-Host -MaskInput 'Dedicated Discord test bot token'
+$env:OPENAI_API_KEY = Read-Host -MaskInput 'OpenAI project API key'
 $env:OPENAI_PROJECT_ID = Read-Host 'OpenAI project ID'
 node live_probe.cjs --guild GUILD_ID --channel CHANNEL_ID --participant USER_ID --seconds 20 --budget-cents 3 --consent --test-bot --external-consent --voice-profile .\voice-profile.local.json --voice-binding liora-approved --voice-instructions-file .\voice-instructions.local.txt
+Remove-Item Env:\VOICE_TEST_TOKEN, Env:\OPENAI_API_KEY, Env:\OPENAI_PROJECT_ID
 ```
 
 The profile is validated against its current revision and digest before the Discord client starts. It must contain an active OpenAI GPT-Live binding for the saved voice. For this custom path, set `OPENAI_PROJECT_ID` to the creating project and use its project-scoped API key authorized for both custom voice creation and GPT-Live; the probe sends the matching `OpenAI-Project` header and refuses to start if the project ID is missing. GPT-Live accepts prompt-created voices; other speech endpoints do not. The optional instruction file carries the separate resident-authored language-model prompt. These local files are excluded by `.gitignore`; their contents, the provider voice ID, and the exact voice description are not logged or published by this probe. The probe sends the description and instructions to OpenAI in the session configuration and still requires `--external-consent`.
