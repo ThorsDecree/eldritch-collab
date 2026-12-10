@@ -6,7 +6,7 @@ This directory contains an experimental, standalone voice probe. It is not a rel
 
 - `probe.cjs` performs a short Discord send or receive check.
 - `live_probe.cjs` performs a separately consented GPT-Live session in a restricted test channel. It defaults to a stock voice; an optional private profile can select a saved custom voice. A bounded custom-voice canary has run; the participant reported clear, responsive speech. The probe reported a local playback error, so machine delivery remains unknown.
-- The delegation and Runtime pieces in this experiment are not launched by the CLI and are not connected to a live Runtime. The canary did not read the Archive or use Runtime tools.
+- `runtime_host.py` can bind a caller-supplied Runtime home, explicit session policy, and review callbacks to the governed bridge. It does not launch the worker or connect it to `live_probe.cjs`; the CLI remains disconnected from Runtime. The canary did not read the Archive or use Runtime tools.
 
 Use a dedicated test bot and a private channel with one consenting participant. Make the audio processing, AI-generated speech, and any data retention clear to the participant. The Live probe requests `store: false`; that setting is not a Zero Data Retention guarantee. Check the provider's current data controls and make sure the participant explicitly agrees before sending audio. Do not use another person's voice or recordings without their consent.
 
@@ -49,9 +49,8 @@ Keep the profile, voice description, script hint, provider identifiers, and cred
 
 ## Merge and Runtime roadmap
 
-1. Improve the probe's local playback diagnostics. Keep local errors distinct from provider errors, and keep human-heard delivery as unknown unless the participant reports it.
-2. Connect the experimental Runtime bridge behind a trusted host. It must supply an explicit Runtime target, session consent and disclosure, a private audience lease, reviewed context access, bounded time/request/cost limits, and reliable cancellation. Keep the standalone CLI disconnected from Runtime by default.
-3. Review the integrated session lifecycle and its stop behavior before a separately consented, short Runtime canary. The voice profile remains private and separate from Runtime identity instructions.
+1. Finish the trusted host around `runtime_host.py`: launch the worker with a minimized environment, connect its bounded IPC channel to `live_probe.cjs`, and provide audience updates and cancellation. The factory now validates explicit consent flags and lease bounds and binds the selected Runtime home and env file to the governed bridge.
+2. Review the integrated session lifecycle and its stop behavior before a separately consented, short Runtime canary. Audience change and consent withdrawal must stop the session; time and request limits must hold; context must be reviewed per turn. The voice profile remains private and separate from Runtime identity instructions.
 
 This experiment remains draft-stage until those Runtime boundaries are implemented and reviewed.
 

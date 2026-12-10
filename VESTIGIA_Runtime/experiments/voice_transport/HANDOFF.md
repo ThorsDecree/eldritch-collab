@@ -12,9 +12,8 @@ Updated 2026-12-10 after PR [#162](https://github.com/ThorsDecree/eldritch-colla
 
 ## Next steps
 
-1. Improve local playback diagnostics so an error is attributed to its stage without claiming whether the participant heard the speech. Provider error codes and local transport errors must remain distinct.
-2. Compose the existing experimental Runtime authority, disclosure, continuity, governor, and transport pieces behind a trusted host that supplies the explicit Runtime target, consent state, private audience lease, provider configuration, and cancellation hooks. The standalone CLI must remain disconnected from Runtime by default.
-3. Review and exercise the integrated boundaries before a short Runtime canary: audience change and consent withdrawal stop the session; time and request limits hold; context is reviewed per turn; output status distinguishes provider acceptance, transport playback, and unknown human delivery.
+1. Finish the trusted host around `runtime_host.py`: the factory now validates consent flags and lease bounds, binds an explicit Runtime home and env file to the governed bridge, and still does not launch a worker or connect it to the Live probe. Add a minimized child environment, bounded IPC, audience updates, and cancellation. Keep the standalone CLI disconnected from Runtime by default.
+2. Review and exercise the integrated boundaries before a short Runtime canary: audience change and consent withdrawal stop the session; time and request limits hold; context is reviewed per turn; output status distinguishes provider acceptance, transport playback, and unknown human delivery.
 
 Public checkpoint material omits the exact prompt, script hint, provider identifiers, credentials, and granular private test details.
 
