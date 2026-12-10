@@ -5,8 +5,8 @@ This directory contains an experimental, standalone voice probe. It is not a rel
 ## What the probes do
 
 - `probe.cjs` performs a short Discord send or receive check.
-- `live_probe.cjs` performs a separately consented GPT-Live session in a restricted test channel. It defaults to a stock voice; an optional private profile can select a saved custom voice.
-- The delegation and Runtime pieces in this experiment are not launched by the CLI and are not connected to a live Runtime.
+- `live_probe.cjs` performs a separately consented GPT-Live session in a restricted test channel. It defaults to a stock voice; an optional private profile can select a saved custom voice. A bounded custom-voice canary has run; the participant reported clear, responsive speech. The probe reported a local playback error, so machine delivery remains unknown.
+- The delegation and Runtime pieces in this experiment are not launched by the CLI and are not connected to a live Runtime. The canary did not read the Archive or use Runtime tools.
 
 Use a dedicated test bot and a private channel with one consenting participant. Make the audio processing, AI-generated speech, and any data retention clear to the participant. The Live probe requests `store: false`; that setting is not a Zero Data Retention guarantee. Check the provider's current data controls and make sure the participant explicitly agrees before sending audio. Do not use another person's voice or recordings without their consent.
 
@@ -45,13 +45,13 @@ node live_probe.cjs --guild GUILD_ID --channel CHANNEL_ID --participant USER_ID 
 Remove-Item Env:\VOICE_TEST_TOKEN, Env:\OPENAI_API_KEY, Env:\OPENAI_PROJECT_ID
 ```
 
-Keep the profile, voice description, script hint, provider identifiers, and credentials out of Git and chat. The custom probe selects a saved voice; it does not create one or connect it to Runtime. Verify the selected voice and project authorization in a separately consented session.
+Keep the profile, voice description, script hint, provider identifiers, and credentials out of Git and chat. The custom probe selects a saved voice; it does not create one or connect it to Runtime. The successful standalone session confirmed that the configured project could start this Live path. It did not validate the Runtime integration.
 
 ## Merge and Runtime roadmap
 
-1. Review the latest CI and resolve any failures or review feedback.
-2. Merge the experimental probe and profile work while keeping it opt-in.
-3. Use the standalone custom-voice probe for the first bounded canary.
-4. Build and review the Runtime connection separately. It needs explicit session and audience consent, controlled identity/context access, retention choices, clear speech disclosure, reliable cancellation, and honest delivery status before a resident conversation is routed through it.
+1. Improve the probe's local playback diagnostics. Keep local errors distinct from provider errors, and keep human-heard delivery as unknown unless the participant reports it.
+2. Connect the experimental Runtime bridge behind a trusted host. It must supply an explicit Runtime target, session consent and disclosure, a private audience lease, reviewed context access, bounded time/request/cost limits, and reliable cancellation. Keep the standalone CLI disconnected from Runtime by default.
+3. Review the integrated session lifecycle and its stop behavior before a separately consented, short Runtime canary. The voice profile remains private and separate from Runtime identity instructions.
 
 This experiment remains draft-stage until those Runtime boundaries are implemented and reviewed.
+

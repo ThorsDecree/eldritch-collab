@@ -63,6 +63,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   let guild, connection, stream, decoder, player, resource, output, socket, inputTimer, closeTimer, coordinator;
   let voiceReady = false, started = false, finalized = false, settled = false;
   let latestUsageSeconds = null, inputPackets = 0, outputChunks = 0, errorCode = null;
+  const localErrors = [];
   let inputFramesSent = 0, inputAudioBytes = 0, maxInputPacketBytes = 0, peakQueueBytes = 0;
   let outputSignalChunks = 0, outputPcmBytes = 0, queuedOutputChunks = 0, queuedOutputPcmBytes = 0;
   let playbackMilliseconds = 0, playbackDurationObserved = false, deliveryEvidence = null;
@@ -108,6 +109,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       localPlaybackMilliseconds: playbackMilliseconds,
       localPlaybackDurationObserved: playbackDurationObserved,
       localPlayerStates: [...playerStates],
+      localErrors: structuredClone(localErrors),
       heardByParticipant: "unknown",
     };
     try { player?.stop(true); } catch {}
@@ -116,10 +118,20 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     try { client.destroy(); } catch {}
     closeProvider();
   });
+  function recordLocalError(stage, error) {
+    if (!guard.active || localErrors.length >= 4) return;
+    // Keep diagnostics useful without copying arbitrary provider or transport
+    // error messages into logs; those may include session or content data.
+    const name = typeof error?.name === "string" && /^[A-Za-z0-9_$.-]{1,60}$/.test(error.name)
+      ? error.name : "Error";
+    const code = typeof error?.code === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(error.code)
+      ? error.code : null;
+    localErrors.push({ stage, name, code });
+  }
   const stopBySignal = () => guard.stop("operator_cancelled");
   process.once("SIGINT", stopBySignal);
   process.once("SIGTERM", stopBySignal);
-  client.on("error", () => guard.stop("discord_gateway_error"));
+  client.on("error", (error) => { recordLocalError("discord_gateway", error); guard.stop("discord_gateway_error"); });
   client.on("shardDisconnect", () => guard.stop("discord_gateway_disconnected"));
   client.on("voiceStateUpdate", (oldState, newState) => {
     if (!guild || !client.user || !guard.active) return;
@@ -152,7 +164,10 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       options.participant, client.user.id)) throw new Error("participant_not_alone");
     connection = transport.joinVoiceChannel({ guildId: options.guild, channelId: options.channel,
       adapterCreator: guild.voiceAdapterCreator, selfDeaf: false, selfMute: false });
-    connection.on("error", () => guard.stop("voice_connection_error"));
+    connection.on("error", (error) => {
+      recordLocalError("discord_voice_connection", error);
+      guard.stop("voice_connection_error");
+    });
     connection.on("stateChange", (_old, next) => {
       if (guard.active && (next.status === transport.VoiceConnectionStatus.Disconnected ||
         next.status === transport.VoiceConnectionStatus.Destroyed)) guard.stop("voice_connection_lost");
@@ -225,7 +240,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
           }
           decoder = new Decoder(48000, 2, Decoder.Application.AUDIO);
           stream = connection.receiver.subscribe(options.participant, { end: { behavior: transport.EndBehaviorType.Manual } });
-          stream.on("error", () => guard.stop("receive_error"));
+          stream.on("error", (error) => { recordLocalError("discord_receive_stream", error); guard.stop("receive_error"); });
           stream.on("data", (packet) => {
             if (!guard.active || !enforceParticipants(guild.voiceStates.cache.values(), options.channel,
               options.participant, client.user.id, guard, true)) return;
@@ -240,9 +255,9 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
             } catch { guard.stop("decode_error"); }
           });
           output = new PassThrough({ highWaterMark: 384000 });
-          output.on("error", () => guard.stop("playback_error"));
+          output.on("error", (error) => { recordLocalError("audio_output_stream", error); guard.stop("playback_error"); });
           player = transport.createAudioPlayer();
-          player.on("error", () => guard.stop("playback_error"));
+          player.on("error", (error) => { recordLocalError("discord_audio_player", error); guard.stop("playback_error"); });
           player.on("stateChange", (_old, next) => { if (next?.status) playerStates.add(next.status); });
           connection.subscribe(player);
           resource = transport.createAudioResource(output, { inputType: transport.StreamType.Raw });
@@ -265,7 +280,10 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
             catch { guard.stop("provider_send_error"); }
           }, 10);
           log("Live test active. Your audio is being sent to OpenAI; the probe itself does not save audio or transcripts.");
-        } catch { guard.stop("audio_setup_error"); }
+        } catch (error) {
+          recordLocalError("audio_setup", error);
+          guard.stop("audio_setup_error");
+        }
       } else if (event.type === "session.output_audio.delta" && started) {
         if (!enforceParticipants(guild.voiceStates.cache.values(), options.channel,
           options.participant, client.user.id, guard, true)) return;
@@ -302,7 +320,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   }
   return { reason: guard.reason, voiceReady, started, finalized, latestUsageSeconds, inputPackets, outputChunks, errorCode,
     inputFramesSent, inputAudioBytes, maxInputPacketBytes, peakQueueBytes, outputSignalChunks, playbackMilliseconds,
-    playerStates: [...playerStates], deliveryEvidence };
+    playerStates: [...playerStates], localErrors, deliveryEvidence };
 }
 
 async function main() {
@@ -326,9 +344,10 @@ async function main() {
   }
   const result = await runLiveProbe(options, discordToken, apiKey, { liveSessionSettings, openaiProjectId });
   const estimatedCents = result.latestUsageSeconds === null ? "unknown" : (result.latestUsageSeconds * 5 / 60).toFixed(3);
-  console.log(`Live probe ended: ${result.reason}; voice_ready=${result.voiceReady}; live_started=${result.started}; finalized=${result.finalized}; seconds=${result.latestUsageSeconds ?? "unknown"}; estimated_cents=${estimatedCents}; input_packets=${result.inputPackets}; input_frames_sent=${result.inputFramesSent}; input_audio_bytes=${result.inputAudioBytes}; max_input_packet_bytes=${result.maxInputPacketBytes}; peak_queue_bytes=${result.peakQueueBytes}; output_chunks=${result.outputChunks}; output_signal_chunks=${result.outputSignalChunks}; playback_ms=${result.playbackMilliseconds}; heard_delivery=${result.deliveryEvidence?.heardByParticipant ?? "unknown"}; player_states=${result.playerStates.join(",")}; error_code=${result.errorCode ?? "none"}`);
+  console.log(`Live probe ended: ${result.reason}; voice_ready=${result.voiceReady}; live_started=${result.started}; finalized=${result.finalized}; seconds=${result.latestUsageSeconds ?? "unknown"}; estimated_cents=${estimatedCents}; input_packets=${result.inputPackets}; input_frames_sent=${result.inputFramesSent}; input_audio_bytes=${result.inputAudioBytes}; max_input_packet_bytes=${result.maxInputPacketBytes}; peak_queue_bytes=${result.peakQueueBytes}; output_chunks=${result.outputChunks}; output_signal_chunks=${result.outputSignalChunks}; playback_ms=${result.playbackMilliseconds}; heard_delivery=${result.deliveryEvidence?.heardByParticipant ?? "unknown"}; player_states=${result.playerStates.join(",")}; provider_error_code=${result.errorCode ?? "none"}; local_errors=${JSON.stringify(result.localErrors)}`);
   if (!result.started || !result.finalized || !["duration_limit", "operator_cancelled", "budget_allowance"].includes(result.reason)) process.exitCode = 1;
 }
 
 if (require.main === module) main().catch(() => { console.error("Live probe failed."); process.exitCode = 1; });
 module.exports = { runLiveProbe };
+
