@@ -5,25 +5,43 @@ const { parseArgs } = require("./policy.cjs");
 // allowance. This is an estimate, not a provider-side financial guarantee.
 function parseLiveArgs(args) {
   let budgetCents = "5", externalConsent = false;
+  let voiceProfilePath = null, voiceBindingId = null, voiceInstructionsFile = null;
   const transportArgs = [];
-  let seenBudget = false;
+  const seen = new Set();
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--external-consent") {
       if (externalConsent) throw new Error("duplicate --external-consent");
       externalConsent = true;
     } else if (args[i] === "--budget-cents") {
-      if (seenBudget || !args[i + 1]) throw new Error("missing or duplicate --budget-cents");
-      seenBudget = true;
+      if (seen.has(args[i]) || !args[i + 1]) throw new Error("missing or duplicate --budget-cents");
+      seen.add(args[i]);
       budgetCents = args[++i];
+    } else if (["--voice-profile", "--voice-binding", "--voice-instructions-file"].includes(args[i])) {
+      const flag = args[i];
+      if (seen.has(flag) || !args[i + 1] || args[i + 1].startsWith("--")) {
+        throw new Error("missing or duplicate local voice setting");
+      }
+      seen.add(flag);
+      const value = args[++i];
+      if (flag === "--voice-profile") voiceProfilePath = value;
+      else if (flag === "--voice-binding") voiceBindingId = value;
+      else voiceInstructionsFile = value;
     } else transportArgs.push(args[i]);
   }
   if (!externalConsent) throw new Error("--external-consent is required");
   if (!/^[1-5]$/.test(budgetCents)) throw new Error("--budget-cents must be an integer from 1 to 5");
+  if ((voiceProfilePath === null) !== (voiceBindingId === null)) {
+    throw new Error("--voice-profile and --voice-binding must be used together");
+  }
+  if (voiceInstructionsFile !== null && voiceProfilePath === null) {
+    throw new Error("--voice-instructions-file requires a bound voice profile");
+  }
   const options = parseArgs(["--mode", "receive", ...transportArgs]);
   if (options.seconds > 30) throw new Error("Live probe duration may not exceed 30 seconds");
   const estimatedMaximumCents = (options.seconds + 5) * 5 / 60;
   if (estimatedMaximumCents > Number(budgetCents)) throw new Error("duration exceeds estimated budget allowance");
-  return { ...options, budgetCents: Number(budgetCents), estimatedMaximumCents };
+  return { ...options, budgetCents: Number(budgetCents), estimatedMaximumCents,
+    voiceProfilePath, voiceBindingId, voiceInstructionsFile };
 }
 
 // 20 ms frames of 24 kHz, mono PCM16. The bound fails closed rather than
@@ -57,17 +75,26 @@ class AudioPacer {
   }
 }
 
-function sessionStart() {
-  return {
-    type: "session.start",
-    session: {
-      model: "gpt-live-1.1",
-      store: false,
-      instructions: "You are a brief voice connection test. Tell the listener you are an AI-generated stock voice. Respond naturally and briefly to the listener. You have no tools, no access to private files, and no memory of earlier conversations. Do not claim otherwise. Wait for the listener to speak.",
-      audio: { format: { type: "audio/pcm", rate: 24000 }, output: { voice: "marin" } },
-      delegation: { type: "client" },
-    },
+function sessionStart(liveSettings = null) {
+  const session = {
+    model: "gpt-live-1.1",
+    store: false,
+    instructions: "You are a brief voice connection test. Tell the listener you are an AI-generated stock voice. Respond naturally and briefly to the listener. You have no tools, no access to private files, and no memory of earlier conversations. Do not claim otherwise. Wait for the listener to speak.",
+    audio: { format: { type: "audio/pcm", rate: 24000 }, output: { voice: "marin" } },
+    delegation: { type: "client" },
   };
+  if (liveSettings !== null) {
+    const voice = liveSettings?.audio?.output?.voice;
+    if (!["gpt-live-1", "gpt-live-1.1"].includes(liveSettings.model) ||
+        typeof liveSettings.instructions !== "string" || !liveSettings.instructions.trim() ||
+        !voice || typeof voice !== "object" || typeof voice.id !== "string" || !voice.id.trim()) {
+      throw new Error("invalid_live_voice_settings");
+    }
+    session.model = liveSettings.model;
+    session.instructions = liveSettings.instructions;
+    session.audio.output.voice = structuredClone(voice);
+  }
+  return { type: "session.start", session };
 }
 
 module.exports = { parseLiveArgs, InputQueue, AudioPacer, sessionStart };
