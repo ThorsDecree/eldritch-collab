@@ -235,7 +235,8 @@ class RuntimeChannel {
       scope.session_id === this.identity.sessionId && scope.guild_id === this.identity.guildId &&
       scope.channel_id === this.identity.channelId && scope.participant_id === this.identity.participantId &&
       [scope.provider, scope.resident_id, scope.room_id].every((value) => typeof value === "string" && ID.test(value)) &&
-      preview.delegation_id === this.pending?.delegationId && ID.test(preview.turn_id) &&
+      preview.delegation_id === this.pending?.delegationId &&
+      typeof preview.turn_id === "string" && ID.test(preview.turn_id) &&
       typeof preview.model_route === "string" && preview.model_route.length <= 300 &&
       typeof preview.provider === "string" && preview.provider.length <= 300 &&
       typeof preview.model === "string" && preview.model.length <= 300 &&

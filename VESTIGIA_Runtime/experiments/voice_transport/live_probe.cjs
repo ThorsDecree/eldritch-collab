@@ -56,6 +56,12 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   const channelTypes = dependencies.ChannelType || ChannelType;
   const log = dependencies.log || console.log;
   const liveSessionSettings = dependencies.liveSessionSettings ?? null;
+  const consentSignal = dependencies.consentSignal ?? null;
+  if (consentSignal !== null && (typeof consentSignal.aborted !== "boolean" ||
+      typeof consentSignal.addEventListener !== "function" ||
+      typeof consentSignal.removeEventListener !== "function")) {
+    throw localVoiceError("invalid_consent_signal");
+  }
   const client = new DiscordClient({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
   const queue = new InputQueue();
   const inputConverter = new Stereo48ToMono24();
@@ -129,8 +135,11 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     localErrors.push({ stage, name, code });
   }
   const stopBySignal = () => guard.stop("operator_cancelled");
+  const withdrawConsent = () => guard.stop("consent_withdrawn");
   process.once("SIGINT", stopBySignal);
   process.once("SIGTERM", stopBySignal);
+  consentSignal?.addEventListener("abort", withdrawConsent, { once: true });
+  if (consentSignal?.aborted) withdrawConsent();
   client.on("error", (error) => { recordLocalError("discord_gateway", error); guard.stop("discord_gateway_error"); });
   client.on("shardDisconnect", () => guard.stop("discord_gateway_disconnected"));
   client.on("voiceStateUpdate", (oldState, newState) => {
@@ -317,6 +326,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     await finalEvent;
     process.removeListener("SIGINT", stopBySignal);
     process.removeListener("SIGTERM", stopBySignal);
+    consentSignal?.removeEventListener("abort", withdrawConsent);
   }
   return { reason: guard.reason, voiceReady, started, finalized, latestUsageSeconds, inputPackets, outputChunks, errorCode,
     inputFramesSent, inputAudioBytes, maxInputPacketBytes, peakQueueBytes, outputSignalChunks, playbackMilliseconds,
@@ -345,7 +355,10 @@ async function main() {
   const result = await runLiveProbe(options, discordToken, apiKey, { liveSessionSettings, openaiProjectId });
   const estimatedCents = result.latestUsageSeconds === null ? "unknown" : (result.latestUsageSeconds * 5 / 60).toFixed(3);
   console.log(`Live probe ended: ${result.reason}; voice_ready=${result.voiceReady}; live_started=${result.started}; finalized=${result.finalized}; seconds=${result.latestUsageSeconds ?? "unknown"}; estimated_cents=${estimatedCents}; input_packets=${result.inputPackets}; input_frames_sent=${result.inputFramesSent}; input_audio_bytes=${result.inputAudioBytes}; max_input_packet_bytes=${result.maxInputPacketBytes}; peak_queue_bytes=${result.peakQueueBytes}; output_chunks=${result.outputChunks}; output_signal_chunks=${result.outputSignalChunks}; playback_ms=${result.playbackMilliseconds}; heard_delivery=${result.deliveryEvidence?.heardByParticipant ?? "unknown"}; player_states=${result.playerStates.join(",")}; provider_error_code=${result.errorCode ?? "none"}; local_errors=${JSON.stringify(result.localErrors)}`);
-  if (!result.started || !result.finalized || !["duration_limit", "operator_cancelled", "budget_allowance"].includes(result.reason)) process.exitCode = 1;
+  if (!result.started || !result.finalized ||
+      !["duration_limit", "operator_cancelled", "consent_withdrawn", "budget_allowance"].includes(result.reason)) {
+    process.exitCode = 1;
+  }
 }
 
 if (require.main === module) main().catch(() => { console.error("Live probe failed."); process.exitCode = 1; });

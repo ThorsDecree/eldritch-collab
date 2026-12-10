@@ -13,7 +13,7 @@ Updated 2026-12-10 after PR [#162](https://github.com/ThorsDecree/eldritch-colla
 ## Next steps
 
 1. The opt-in host now has a minimized worker launcher, bounded JSON-lines IPC, digest-bound bootstrap, audience leases, exact-request review replies, and shutdown acknowledgement. The standalone CLI remains disconnected. Review and exercise worker launch, malformed frames, review timeout, cancellation, and shutdown drain before any Runtime canary.
-2. Review the integrated boundaries before a short Runtime canary: audience change and consent withdrawal stop the session; time and request limits hold; context is reviewed per turn; output status distinguishes provider acceptance, transport playback, and unknown human delivery.
+2. `runLiveProbe` now accepts a trusted host-provided consent-withdrawal `AbortSignal`; aborting it stops audio, closes Runtime delegation, and requests provider finalization. Review this path with audience changes, time/request limits, per-turn context review, and delivery evidence before a short Runtime canary. Delivery evidence keeps provider acceptance, local playback observations, and unknown human delivery distinct.
 
 Public checkpoint material omits the exact prompt, script hint, provider identifiers, credentials, and granular private test details.
 
