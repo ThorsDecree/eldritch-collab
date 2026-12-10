@@ -39,9 +39,9 @@ Discord requires DAVE for ordinary voice channels. The pinned `@discordjs/voice`
 
 On 2026-12-07, one private Discord test confirmed both an audible tone and decoded participant audio; see [DISCOVERY.md](DISCOVERY.md). That single test does not qualify DAVE receive reliability across hosts, transitions, or repeated sessions.
 
-## Optional stock-voice Live probe
+## Optional GPT-Live voice probe
 
-`live_probe.cjs` is a separate experimental test after the two Discord-only checks. It sends the consenting participant's audio to OpenAI GPT-Live and plays a stock AI-generated voice back in the same restricted channel. Its CLI has **no resident identity context, Archive, Runtime tools, delegation backend, or persistent conversation history**. The CLI ignores transcript events rather than saving them locally. It is not a resident voice or a Runtime integration.
+`live_probe.cjs` is a separate experimental test after the two Discord-only checks. By default it sends the consenting participant's audio to OpenAI GPT-Live and plays a stock AI-generated voice back in the same restricted channel. An explicit local profile can instead select an already-saved, prompt-created custom voice. The CLI still has **no resident identity context, Archive, Runtime tools, delegation backend, or persistent conversation history**. The CLI ignores transcript events rather than saving them locally. Selecting a resident voice does not connect the Runtime or make this a Runtime integration.
 
 This probe explicitly requests `store: false`, disabling the provider's stored-session/recording feature. That is not a promise of zero retention: [OpenAI's data controls](https://developers.openai.com/api/docs/guides/your-data) describe standard abuse-monitoring logs retained up to 30 days, potentially including customer content, unless approved data controls apply. Explain this to the participant and obtain their explicit agreement before sending their audio. Use no third-party voice samples or recordings.
 
@@ -57,6 +57,14 @@ Remove-Item Env:\VOICE_TEST_TOKEN, Env:\OPENAI_API_KEY
 ```
 
 `--external-consent` confirms that the sole participant understands their audio goes to OpenAI and agrees to this specific session. `--budget-cents` is a whole number from 1 to 5; configurations whose estimated duration plus the finalization reserve exceed it are refused. The terminal reports whether Live started, whether `session.closed` confirmed finalization, usage seconds when reported, and aggregate audio counts. A missing `session.closed` means final usage is unconfirmed. Press Ctrl+C to stop. A successful local playback queue is not evidence the listener heard the output.
+
+To select a resident-authored prompt voice, pass a local profile and the active binding ID, for example:
+
+```powershell
+node live_probe.cjs --guild GUILD_ID --channel CHANNEL_ID --participant USER_ID --seconds 20 --budget-cents 3 --consent --test-bot --external-consent --voice-profile .\voice-profile.local.json --voice-binding liora-approved --voice-instructions-file .\voice-instructions.local.txt
+```
+
+The profile is validated against its current revision and digest before the Discord client starts. It must contain an active OpenAI GPT-Live binding for the saved voice; use the project-scoped API key from the project that created the voice and that is authorized for both custom voice creation and GPT-Live. GPT-Live accepts prompt-created voices; other speech endpoints do not. The optional instruction file carries the separate resident-authored language-model prompt. These local files are excluded by `.gitignore`; their contents, the provider voice ID, and the exact voice description are not logged or published by this probe. The probe sends the description and instructions to OpenAI in the session configuration and still requires `--external-consent`.
 
 ## Experimental delegation seam
 
