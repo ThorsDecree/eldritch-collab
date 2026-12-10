@@ -10,37 +10,79 @@
     "residentId",
     "revision",
     "displayName",
+    "promptAuthoring",
     "voiceDescription",
+    "scriptHint",
     "auditionPassage",
     "authorship",
     "providerBindings"
   ],
   "properties": {
-    "schemaVersion": { "const": 1 },
-    "profileId": { "type": "string", "minLength": 1, "maxLength": 128 },
-    "residentId": { "type": "string", "minLength": 1, "maxLength": 128 },
-    "revision": { "type": "integer", "minimum": 1 },
-    "displayName": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "schemaVersion": {
+      "const": 1
+    },
+    "profileId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "residentId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "displayName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
     "voiceDescription": {
       "type": "string",
       "maxLength": 2000,
       "description": "The exact resident-authored text used for prompt-based voice creation."
     },
     "auditionPassage": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "maxLength": 2000,
       "description": "Optional resident-authored text reserved for a separately governed Live audition."
     },
     "authorship": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["state", "authorId", "authoredAt"],
+      "required": [
+        "state",
+        "authorId",
+        "authoredAt"
+      ],
       "properties": {
         "state": {
-          "enum": ["awaiting_resident", "resident_authored", "coauthored"]
+          "enum": [
+            "awaiting_resident",
+            "resident_authored",
+            "coauthored"
+          ]
         },
-        "authorId": { "type": ["string", "null"], "maxLength": 128 },
-        "authoredAt": { "type": ["string", "null"], "format": "date-time" }
+        "authorId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "authoredAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
       }
     },
     "providerBindings": {
@@ -61,17 +103,221 @@
           "boundAt"
         ],
         "properties": {
-          "bindingId": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "provider": { "type": "string", "minLength": 1, "maxLength": 64 },
-          "apiFamily": { "type": "string", "minLength": 1, "maxLength": 64 },
-          "sessionModel": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "voiceId": { "type": "string", "minLength": 1, "maxLength": 256 },
-          "profileRevision": { "type": "integer", "minimum": 1 },
-          "profileSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-          "status": { "enum": ["active", "disabled", "revoked"] },
-          "boundAt": { "type": "string", "format": "date-time" }
+          "bindingId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "provider": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "apiFamily": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "sessionModel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "voiceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "profileRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "profileSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "disabled",
+              "revoked"
+            ]
+          },
+          "boundAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    },
+    "promptAuthoring": {
+      "description": "How the exact voiceDescription was authored; assembled mode may retain the prompt controls.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "controls"
+          ],
+          "properties": {
+            "mode": {
+              "const": "written"
+            },
+            "controls": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "controls"
+          ],
+          "properties": {
+            "mode": {
+              "const": "assembled"
+            },
+            "controls": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "accent",
+                "age",
+                "presentation",
+                "timbre",
+                "texture",
+                "pitch",
+                "loudness",
+                "speechRate",
+                "distinctiveness",
+                "personality"
+              ],
+              "properties": {
+                "accent": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 128
+                },
+                "age": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 128
+                },
+                "presentation": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 128
+                },
+                "timbre": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 128
+                },
+                "texture": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 128
+                },
+                "pitch": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "loudness": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "speechRate": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "distinctiveness": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "personality": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 2000
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "scriptHint": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 2000,
+      "description": "Optional exact sample line sent as script_hint during voice creation.",
+      "minLength": 1
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "authorship": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "resident_authored",
+                  "coauthored"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          }
+        },
+        "required": [
+          "authorship"
+        ]
+      },
+      "then": {
+        "properties": {
+          "promptAuthoring": {
+            "type": "object"
+          }
         }
       }
     }
-  }
+  ]
 }

@@ -4,7 +4,9 @@
   "residentId": "resident-id",
   "revision": 1,
   "displayName": "Resident voice draft",
+  "promptAuthoring": null,
   "voiceDescription": "",
+  "scriptHint": null,
   "auditionPassage": null,
   "authorship": {
     "state": "awaiting_resident",

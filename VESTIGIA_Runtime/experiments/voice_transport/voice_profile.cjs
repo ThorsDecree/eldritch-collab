@@ -4,9 +4,17 @@ const { createHash } = require("node:crypto");
 
 const PROFILE_KEYS = [
   "schemaVersion", "profileId", "residentId", "revision", "displayName",
-  "voiceDescription", "auditionPassage", "authorship", "providerBindings",
+  "voiceDescription", "scriptHint", "auditionPassage", "promptAuthoring",
+  "authorship", "providerBindings",
 ];
 const AUTHORSHIP_KEYS = ["state", "authorId", "authoredAt"];
+const PROMPT_AUTHORING_KEYS = ["mode", "controls"];
+const ASSEMBLY_CONTROL_KEYS = [
+  "accent", "age", "presentation", "timbre", "texture", "pitch",
+  "loudness", "speechRate", "distinctiveness", "personality",
+];
+const TEXT_CONTROL_KEYS = ["accent", "age", "presentation", "timbre", "texture"];
+const SLIDER_CONTROL_KEYS = ["pitch", "loudness", "speechRate", "distinctiveness"];
 const BINDING_KEYS = [
   "bindingId", "provider", "apiFamily", "sessionModel", "voiceId",
   "profileRevision", "profileSha256", "status", "boundAt",
@@ -46,6 +54,38 @@ function isDateTime(value) {
     /T/.test(value) && /(?:Z|[+-]\d{2}:\d{2})$/.test(value);
 }
 
+function validatePromptAuthoring(value, authorshipState) {
+  if (value === null) {
+    if (authorshipState !== "awaiting_resident") fail("missing_voice_prompt_authoring");
+    return;
+  }
+  exactKeys(value, PROMPT_AUTHORING_KEYS, "invalid_voice_prompt_authoring");
+  if (!["assembled", "written"].includes(value.mode)) {
+    fail("invalid_voice_prompt_authoring_mode");
+  }
+  if (value.mode === "written") {
+    if (value.controls !== null) fail("unexpected_assembled_voice_controls");
+    return;
+  }
+
+  exactKeys(value.controls, ASSEMBLY_CONTROL_KEYS, "invalid_voice_prompt_controls");
+  for (const key of TEXT_CONTROL_KEYS) {
+    const item = value.controls[key];
+    if (item !== null) nonblank(item, 128, "invalid_voice_prompt_control");
+  }
+  if (value.controls.personality !== null &&
+      (typeof value.controls.personality !== "string" ||
+       value.controls.personality.length > 2000)) {
+    fail("invalid_voice_prompt_personality");
+  }
+  for (const key of SLIDER_CONTROL_KEYS) {
+    const item = value.controls[key];
+    if (item !== null && (!Number.isSafeInteger(item) || item < 0 || item > 100)) {
+      fail("invalid_voice_prompt_slider");
+    }
+  }
+}
+
 function validateVoiceProfile(profile) {
   exactKeys(profile, PROFILE_KEYS, "invalid_voice_profile_shape");
   if (profile.schemaVersion !== 1) fail("unsupported_voice_profile_schema");
@@ -57,6 +97,9 @@ function validateVoiceProfile(profile) {
   nonblank(profile.displayName, 256, "invalid_voice_profile_display_name");
   if (typeof profile.voiceDescription !== "string" || profile.voiceDescription.length > 2000) {
     fail("invalid_voice_description");
+  }
+  if (profile.scriptHint !== null) {
+    nonblank(profile.scriptHint, 2000, "invalid_voice_script_hint");
   }
   if (profile.auditionPassage !== null &&
       (typeof profile.auditionPassage !== "string" || profile.auditionPassage.length > 2000)) {
@@ -78,6 +121,7 @@ function validateVoiceProfile(profile) {
       fail("resident_authorship_mismatch");
     }
   }
+  validatePromptAuthoring(profile.promptAuthoring, profile.authorship.state);
   if (!Array.isArray(profile.providerBindings) || profile.providerBindings.length > 16) {
     fail("invalid_voice_profile_bindings");
   }
@@ -115,7 +159,14 @@ function profileDigest(profile) {
     revision: profile.revision,
     displayName: profile.displayName,
     voiceDescription: profile.voiceDescription,
+    scriptHint: profile.scriptHint,
     auditionPassage: profile.auditionPassage,
+    promptAuthoring: profile.promptAuthoring === null ? null : {
+      mode: profile.promptAuthoring.mode,
+      controls: profile.promptAuthoring.controls === null ? null :
+        Object.fromEntries(ASSEMBLY_CONTROL_KEYS.map((key) =>
+          [key, profile.promptAuthoring.controls[key]])),
+    },
     authorship: {
       state: profile.authorship.state,
       authorId: profile.authorship.authorId,
@@ -141,6 +192,7 @@ function previewPromptVoiceCreation(profile, options = {}) {
     prompt: profile.voiceDescription,
     model,
   };
+  if (profile.scriptHint !== null) request.script_hint = profile.scriptHint;
   const profileSha256 = profileDigest(profile);
   const requestSha256 = createHash("sha256").update(JSON.stringify({
     scope: CREATE_SCOPE,
