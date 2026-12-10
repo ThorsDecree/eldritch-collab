@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VESTIGIA portable voice profile",
+  "description": "Provider-independent resident voice description with replaceable provider bindings. Credentials and audio samples are intentionally outside this schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "profileId",
+    "residentId",
+    "revision",
+    "displayName",
+    "voiceDescription",
+    "auditionPassage",
+    "authorship",
+    "providerBindings"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "profileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "residentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "revision": { "type": "integer", "minimum": 1 },
+    "displayName": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "voiceDescription": {
+      "type": "string",
+      "maxLength": 2000,
+      "description": "The exact resident-authored text used for prompt-based voice creation."
+    },
+    "auditionPassage": {
+      "type": ["string", "null"],
+      "maxLength": 2000,
+      "description": "Optional resident-authored text reserved for a separately governed Live audition."
+    },
+    "authorship": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "authorId", "authoredAt"],
+      "properties": {
+        "state": {
+          "enum": ["awaiting_resident", "resident_authored", "coauthored"]
+        },
+        "authorId": { "type": ["string", "null"], "maxLength": 128 },
+        "authoredAt": { "type": ["string", "null"], "format": "date-time" }
+      }
+    },
+    "providerBindings": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "bindingId",
+          "provider",
+          "apiFamily",
+          "sessionModel",
+          "voiceId",
+          "profileRevision",
+          "profileSha256",
+          "status",
+          "boundAt"
+        ],
+        "properties": {
+          "bindingId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "provider": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "apiFamily": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "sessionModel": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "voiceId": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "profileRevision": { "type": "integer", "minimum": 1 },
+          "profileSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "status": { "enum": ["active", "disabled", "revoked"] },
+          "boundAt": { "type": "string", "format": "date-time" }
+        }
+      }
+    }
+  }
+}
