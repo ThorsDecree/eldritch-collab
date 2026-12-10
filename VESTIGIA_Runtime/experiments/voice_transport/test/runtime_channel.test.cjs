@@ -24,7 +24,14 @@ function setup({ respond = true, acknowledge = true, shutdownAck = true, delegat
   const child = new EventEmitter();
   child.stdout = new PassThrough();
   child.stdin = new EventEmitter();
-  child.kill = () => { child.killed = true; };
+  child.kill = () => {
+    child.killed = true;
+    setImmediate(() => {
+      child.emit("exit", null, "SIGTERM");
+      child.stdout.end();
+      child.emit("close", null, "SIGTERM");
+    });
+  };
   const seen = [], state = { allowed: true, members: ["human-1", "bot-1"], failures: 0, request: null };
   let initialized = false;
   const send = (frame) => { if (!child.stdout.destroyed) child.stdout.write(JSON.stringify(frame) + "\n"); };
@@ -47,7 +54,11 @@ function setup({ respond = true, acknowledge = true, shutdownAck = true, delegat
     assert.equal(JSON.parse(raw.toString()).type, "stop");
     if (shutdownAck) setImmediate(() => {
       send({ type: "shutdown_ack", bridge_closed: true, delegations_drained: delegationsDrained });
-      if (delegationsDrained) setImmediate(() => child.emit("exit", 0));
+      if (delegationsDrained) setImmediate(() => {
+        child.emit("exit", 0, null);
+        child.stdout.end();
+        child.emit("close", 0, null);
+      });
     });
   };
   const channel = new RuntimeChannel({ child, identity, isAuthorized: () => state.allowed,
@@ -164,3 +175,4 @@ test("the parent enforces its kill deadline when shutdown is unacknowledged or u
   await until(() => undrained.child.killed === true);
   assert.equal(undrained.channel.shutdownTimedOut, true);
 });
+
