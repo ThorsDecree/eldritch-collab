@@ -162,8 +162,10 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       options.participant, client.user.id, guard, true)) throw new Stopped(guard.reason);
     voiceReady = true;
 
+    const providerHeaders = { Authorization: `Bearer ${apiKey}` };
+    if (dependencies.openaiProjectId) providerHeaders["OpenAI-Project"] = dependencies.openaiProjectId;
     socket = new Socket("wss://api.openai.com/v1/live/sessions", {
-      headers: { Authorization: `Bearer ${apiKey}` }, maxPayload: 1024 * 1024,
+      headers: providerHeaders, maxPayload: 1024 * 1024,
     });
     socket.on("open", () => {
       if (!guard.active) return socket.terminate();
@@ -316,7 +318,13 @@ async function main() {
     process.exitCode = 2;
     return;
   }
-  const result = await runLiveProbe(options, discordToken, apiKey, { liveSessionSettings });
+  const openaiProjectId = process.env.OPENAI_PROJECT_ID?.trim() || null;
+  if (liveSessionSettings && (!openaiProjectId || openaiProjectId.length > 256 || /[\\r\\n]/.test(openaiProjectId))) {
+    console.error("Set OPENAI_PROJECT_ID to the project that created the saved voice.");
+    process.exitCode = 2;
+    return;
+  }
+  const result = await runLiveProbe(options, discordToken, apiKey, { liveSessionSettings, openaiProjectId });
   const estimatedCents = result.latestUsageSeconds === null ? "unknown" : (result.latestUsageSeconds * 5 / 60).toFixed(3);
   console.log(`Live probe ended: ${result.reason}; voice_ready=${result.voiceReady}; live_started=${result.started}; finalized=${result.finalized}; seconds=${result.latestUsageSeconds ?? "unknown"}; estimated_cents=${estimatedCents}; input_packets=${result.inputPackets}; input_frames_sent=${result.inputFramesSent}; input_audio_bytes=${result.inputAudioBytes}; max_input_packet_bytes=${result.maxInputPacketBytes}; peak_queue_bytes=${result.peakQueueBytes}; output_chunks=${result.outputChunks}; output_signal_chunks=${result.outputSignalChunks}; playback_ms=${result.playbackMilliseconds}; heard_delivery=${result.deliveryEvidence?.heardByParticipant ?? "unknown"}; player_states=${result.playerStates.join(",")}; error_code=${result.errorCode ?? "none"}`);
   if (!result.started || !result.finalized || !["duration_limit", "operator_cancelled", "budget_allowance"].includes(result.reason)) process.exitCode = 1;
