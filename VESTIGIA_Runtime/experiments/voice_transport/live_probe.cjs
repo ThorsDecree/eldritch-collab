@@ -1,6 +1,7 @@
 "use strict";
 
 const { PassThrough } = require("node:stream");
+const fs = require("node:fs");
 const { Client, GatewayIntentBits, ChannelType, Events } = require("discord.js");
 const voice = require("@discordjs/voice");
 const OpusScript = require("opusscript");
@@ -8,10 +9,43 @@ const WebSocket = require("ws");
 const { participantsAreAllowed, enforceParticipants, makeGuard, hasSignal } = require("./policy.cjs");
 const { Stereo48ToMono24, Mono24ToStereo48 } = require("./audio.cjs");
 const { parseLiveArgs, InputQueue, AudioPacer, sessionStart } = require("./live_policy.cjs");
+const { buildLiveVoiceSessionSettings } = require("./voice_profile.cjs");
 
 class Stopped extends Error {}
 function whileActive(promise, guard) {
   return Promise.race([promise, guard.stopped.then((why) => { throw new Stopped(why); })]);
+}
+
+function localVoiceError(code) {
+  const error = new Error(code);
+  error.code = code;
+  return error;
+}
+
+function readLocalVoiceText(filePath, maxBytes, errorCode) {
+  let bytes;
+  try { bytes = fs.readFileSync(filePath); }
+  catch { throw localVoiceError(errorCode); }
+  if (bytes.length > maxBytes) throw localVoiceError(errorCode);
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/^\\uFEFF/, ""); }
+  catch { throw localVoiceError(errorCode); }
+}
+
+function loadLiveVoiceSettings(options) {
+  if (!options.voiceProfilePath) return null;
+  const profileText = readLocalVoiceText(options.voiceProfilePath, 65536, "voice_profile_unreadable");
+  let profile;
+  try { profile = JSON.parse(profileText); }
+  catch { throw localVoiceError("invalid_voice_profile_json"); }
+  let instructions;
+  if (options.voiceInstructionsFile) {
+    instructions = readLocalVoiceText(options.voiceInstructionsFile, 48000, "voice_instructions_unreadable");
+  } else {
+    instructions = "You are an AI-generated voice speaking in a brief, private connection test. " +
+      "Introduce yourself as an AI-generated voice, respond naturally and briefly, and wait for the listener to speak. " +
+      "You have no tools, private Archive access, or memory of earlier conversations. Do not claim otherwise.";
+  }
+  return buildLiveVoiceSessionSettings(profile, options.voiceBindingId, instructions);
 }
 
 async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
@@ -21,6 +55,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   const Decoder = dependencies.OpusScript || OpusScript;
   const channelTypes = dependencies.ChannelType || ChannelType;
   const log = dependencies.log || console.log;
+  const liveSessionSettings = dependencies.liveSessionSettings ?? null;
   const client = new DiscordClient({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
   const queue = new InputQueue();
   const inputConverter = new Stereo48ToMono24();
@@ -134,7 +169,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       if (!guard.active) return socket.terminate();
       if (!enforceParticipants(guild.voiceStates.cache.values(), options.channel,
         options.participant, client.user.id, guard, true)) return;
-      try { socket.send(JSON.stringify(sessionStart())); }
+      try { socket.send(JSON.stringify(sessionStart(liveSessionSettings))); }
       catch { guard.stop("provider_send_error"); }
     });
     socket.on("error", () => guard.stop("provider_connection_error"));
@@ -274,7 +309,14 @@ async function main() {
   catch (error) { console.error(`Invalid arguments: ${error.message}`); process.exitCode = 2; return; }
   const discordToken = process.env.VOICE_TEST_TOKEN, apiKey = process.env.OPENAI_API_KEY;
   if (!discordToken || !apiKey) { console.error("Set VOICE_TEST_TOKEN and OPENAI_API_KEY in the process environment."); process.exitCode = 2; return; }
-  const result = await runLiveProbe(options, discordToken, apiKey);
+  let liveSessionSettings = null;
+  try { liveSessionSettings = loadLiveVoiceSettings(options); }
+  catch (error) {
+    console.error(`Invalid local voice settings: ${error.code || "invalid_voice_profile"}`);
+    process.exitCode = 2;
+    return;
+  }
+  const result = await runLiveProbe(options, discordToken, apiKey, { liveSessionSettings });
   const estimatedCents = result.latestUsageSeconds === null ? "unknown" : (result.latestUsageSeconds * 5 / 60).toFixed(3);
   console.log(`Live probe ended: ${result.reason}; voice_ready=${result.voiceReady}; live_started=${result.started}; finalized=${result.finalized}; seconds=${result.latestUsageSeconds ?? "unknown"}; estimated_cents=${estimatedCents}; input_packets=${result.inputPackets}; input_frames_sent=${result.inputFramesSent}; input_audio_bytes=${result.inputAudioBytes}; max_input_packet_bytes=${result.maxInputPacketBytes}; peak_queue_bytes=${result.peakQueueBytes}; output_chunks=${result.outputChunks}; output_signal_chunks=${result.outputSignalChunks}; playback_ms=${result.playbackMilliseconds}; heard_delivery=${result.deliveryEvidence?.heardByParticipant ?? "unknown"}; player_states=${result.playerStates.join(",")}; error_code=${result.errorCode ?? "none"}`);
   if (!result.started || !result.finalized || !["duration_limit", "operator_cancelled", "budget_allowance"].includes(result.reason)) process.exitCode = 1;
