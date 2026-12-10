@@ -37,14 +37,14 @@ function loadLiveVoiceSettings(options) {
   let profile;
   try { profile = JSON.parse(profileText); }
   catch { throw localVoiceError("invalid_voice_profile_json"); }
-  let instructions;
-  if (options.voiceInstructionsFile) {
-    instructions = readLocalVoiceText(options.voiceInstructionsFile, 48000, "voice_instructions_unreadable");
-  } else {
-    instructions = "You are an AI-generated voice speaking in a brief, private connection test. " +
-      "Introduce yourself as an AI-generated voice, respond naturally and briefly, and wait for the listener to speak. " +
-      "You have no tools, private Archive access, or memory of earlier conversations. Do not claim otherwise.";
-  }
+  const requiredInstructions = "This is a brief AI-generated voice connection test. In your first spoken reply, " +
+    "briefly identify the speech as AI-generated, then respond naturally and briefly. You have no tools, no Archive or " +
+    "private-file access, and no memory of earlier conversations. Do not claim otherwise. Wait for the listener to speak.";
+  const residentInstructions = options.voiceInstructionsFile
+    ? readLocalVoiceText(options.voiceInstructionsFile, 48000, "voice_instructions_unreadable") : "";
+  const instructions = residentInstructions
+    ? requiredInstructions + "\n\nResident-authored session instructions:\n" + residentInstructions
+    : requiredInstructions;
   return buildLiveVoiceSessionSettings(profile, options.voiceBindingId, instructions);
 }
 
