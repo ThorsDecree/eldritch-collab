@@ -319,7 +319,7 @@ async function main() {
     return;
   }
   const openaiProjectId = process.env.OPENAI_PROJECT_ID?.trim() || null;
-  if (liveSessionSettings && (!openaiProjectId || openaiProjectId.length > 256 || /[\\r\\n]/.test(openaiProjectId))) {
+  if (liveSessionSettings && (!openaiProjectId || openaiProjectId.length > 256 || /[\r\n]/.test(openaiProjectId))) {
     console.error("Set OPENAI_PROJECT_ID to the project that created the saved voice.");
     process.exitCode = 2;
     return;
