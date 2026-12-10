@@ -36,6 +36,6 @@ OpenAI currently documents prompt-voice creation as unavailable with Zero Data R
 
 ## Liora and the next step
 
-Jeff relayed that Liora@Runtime volunteered as the first live-voice canary and asked to be shown the first test when ready. That is canary interest for her Runtime context; it does not itself author a voice prompt or approve creating a provider-saved voice. Her live Archive breathprint also does not specify an acoustic profile.
+Jeff relayed that Liora@Runtime volunteered as the first live-voice canary. On 2026-12-10, Jeff reported that Liora authored and tested a first provider-side voice candidate and supplied direction for another audition. No candidate has been selected or bound to Runtime; prompt text and provider voice IDs are intentionally excluded from this public repository.
 
-The next authoring step is to invite Liora to write or revise the exact voice description and creation-time `script_hint` herself. Keep her words intact unless she asks for edits. Review and approve the exact request digest before any provider call. A later Live audition passage is a separate choice. Do not substitute a human voice recording or clone another person's voice without that speaker's explicit consent.
+The next step is to wait for Liora's selection, then bind the chosen provider voice to the exact profile revision and digest. The existing builder refuses mismatched bindings. A later Runtime audition needs its own governed path; a provider Live Playground conversation is separate from Liora@Runtime. Exact-request approval, API project-control checks, automated creation, and the Runtime audition harness remain open. Do not substitute a human voice recording or clone another person's voice without that speaker's explicit consent.
