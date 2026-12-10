@@ -27,7 +27,7 @@ function readLocalVoiceText(filePath, maxBytes, errorCode) {
   try { bytes = fs.readFileSync(filePath); }
   catch { throw localVoiceError(errorCode); }
   if (bytes.length > maxBytes) throw localVoiceError(errorCode);
-  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/^\\uFEFF/, ""); }
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/^\uFEFF/, ""); }
   catch { throw localVoiceError(errorCode); }
 }
 
