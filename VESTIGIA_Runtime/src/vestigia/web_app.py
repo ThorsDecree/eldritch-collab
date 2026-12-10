@@ -125,6 +125,9 @@ def _write_web_profile(home: Path, *, human_name: str) -> None:
 
 
 def _display_speaker(turn: dict[str, Any], *, resident_name: str, human_name: str) -> str:
+    if (turn.get("interface") == "voice_evidence" and turn.get("speaker_role") == "system"
+            and turn.get("speaker_id") == "voice-evidence"):
+        return "Voice evidence"
     if turn.get("speaker_role") == "system" and turn.get("speaker_id") == "runtime":
         return "Runtime"
     return resident_name if turn.get("speaker_role") == "assistant" else human_name

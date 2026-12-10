@@ -56,6 +56,28 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
 
+      - name: Set up Node for the voice fixtures
+        if: matrix.package_smoke
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install voice fixture dependencies
+        if: matrix.package_smoke
+        working-directory: VESTIGIA_Runtime/experiments/voice_transport
+        run: npm ci --ignore-scripts
+
+      - name: Test voice transport and coordinator
+        if: matrix.package_smoke
+        working-directory: VESTIGIA_Runtime/experiments/voice_transport
+        run: npm test
+
+      - name: Test synthetic Node-to-Runtime bridge
+        if: matrix.package_smoke
+        working-directory: VESTIGIA_Runtime/experiments/voice_transport
+        run: node --test test/session_bridge_integration.cjs
+
       - name: Build distribution
         if: matrix.package_smoke
         run: |

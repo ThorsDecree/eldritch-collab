@@ -149,6 +149,8 @@ class ContextAssembly:
     # that produced this prompt, without re-running retrieval.
     source_results: tuple[Any, ...] = ()
     cache_breakpoint: PromptCacheBreakpoint | None = None
+    interface: str = ""
+    speaker_id: str = ""
 
 
 @dataclass(frozen=True)

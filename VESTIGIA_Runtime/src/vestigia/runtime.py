@@ -221,8 +221,184 @@ class CoreRuntime:
         return normalized
 
     def chat(self, message: NormalizedMessage, *, model_route: str = "default") -> RuntimeResult:
+        if message.interface == "discord_voice":
+            from .voice_authority import VoiceAccessDenied
+
+            raise VoiceAccessDenied("ordinary chat is not a voice-safe inference path")
         with self._lock:
             return self._chat_unlocked(message, model_route=model_route)
+
+    def preview_voice_draft(self, message: NormalizedMessage, *, authority: Any,
+                            model_route: str = "default") -> Any:
+        """Experimental, unwired voice draft; a trusted caller owns the session.
+
+        This does not save a voice turn, mark a draft as spoken, run chat
+        middleware, apply resident controls, or implement an audio adapter.
+        Runtime/provider/tool audit records may still be written. The caller
+        must enforce real audience, consent, cancellation and disclosure policy.
+        """
+        with self._lock:
+            route, metadata, assembly = self._assemble_voice_context(message, authority, model_route)
+            return self._finish_voice_draft(assembly, route, metadata, authority)
+
+    def prepare_voice_draft(self, message: NormalizedMessage, *, authority: Any,
+                            model_route: str = "default", lifetime_seconds: float = 60) -> Any:
+        """Prepare the first request for inspection after releasing the turn lock.
+
+        This is an in-memory experiment. The trusted caller owns session claims,
+        informed consent, expiry cleanup, and any later tool-result reviews.
+        """
+        from .voice_authority import VoiceAccessDenied
+        from .voice_disclosure import preview_voice_request
+        from .voice_preflight import VoiceDraftPreparation
+
+        with self._lock:
+            route, metadata, assembly = self._assemble_voice_context(message, authority, model_route)
+            request = self._first_voice_request(assembly, route, metadata)
+            try:
+                review = preview_voice_request(authority.scope, authority.delegation_id, request, self.provider)
+            except Exception:
+                raise VoiceAccessDenied("voice provider request cannot be reviewed") from None
+            authority.check_active(metadata)
+            return VoiceDraftPreparation(runtime=self, authority=authority, turn_id=assembly.turn_id,
+                                         content=message.content, model_route=route, preview=review,
+                                         lifetime_seconds=lifetime_seconds)
+
+    def complete_prepared_voice_draft(self, preparation: Any, *, authority: Any, grant: Any) -> Any:
+        """Reassemble a reviewed first request and dispatch it at most once."""
+        from .voice_authority import VoiceAccessDenied, VoiceReadAuthority
+        from .voice_disclosure import preview_voice_request
+        from .voice_preflight import VoiceDraftPreparation
+
+        if type(preparation) is not VoiceDraftPreparation or not isinstance(authority, VoiceReadAuthority):
+            raise VoiceAccessDenied("voice preparation and authority are required")
+        values = preparation._take(self, authority, grant)
+        with self._lock:
+            preparation._check_deadline()
+            message = NormalizedMessage(content=values.content, interface="discord_voice",
+                                        speaker_id=authority.scope.participant_id, room_id=authority.scope.room_id)
+            route, metadata, assembly = self._assemble_voice_context(
+                message, authority, values.model_route, turn_id=values.turn_id)
+            request = self._first_voice_request(assembly, route, metadata)
+            try:
+                current = preview_voice_request(authority.scope, authority.delegation_id, request, self.provider)
+            except Exception:
+                raise VoiceAccessDenied("voice provider request cannot be reviewed") from None
+            authority.check_active(metadata)
+            preparation._check_deadline()
+            if current.sha256 != values.preview.sha256:
+                raise VoiceAccessDenied("voice context or provider changed since review")
+            return self._finish_voice_draft(assembly, route, metadata, authority,
+                                            prepared_grant=grant, preparation=preparation)
+
+    @staticmethod
+    def _first_voice_request(assembly: ContextAssembly, route: str, metadata: dict[str, Any]) -> ProviderRequest:
+        return ProviderRequest(turn_id=assembly.turn_id, model_route=route,
+                               messages=tuple(dict(item) for item in assembly.messages),
+                               metadata={**metadata, "house_tool_round": 0, "runtime_earlier_tool_attempts": 0},
+                               cache_breakpoint=assembly.cache_breakpoint)
+
+    def _assemble_voice_context(self, message: NormalizedMessage, authority: Any, model_route: str,
+                                *, turn_id: str | None = None) -> tuple[str, dict[str, Any], ContextAssembly]:
+        """Assemble attributed context while the caller holds the Runtime lock."""
+        from .voice_authority import VoiceAccessDenied, VoiceReadAuthority
+
+        if not isinstance(authority, VoiceReadAuthority) or not isinstance(message, NormalizedMessage):
+            raise VoiceAccessDenied("voice authority and an attributed message are required")
+        scope = authority.scope
+        if (message.interface != "discord_voice" or message.speaker_role != "user" or
+                message.speaker_id != scope.participant_id or message.room_id != scope.room_id or
+                message.ambient_context or message.attachments or not isinstance(message.content, str) or
+                not message.content.strip()):
+            raise VoiceAccessDenied("voice message does not match the authorized participant")
+        try:
+            if len(message.content.encode("utf-8", errors="strict")) > 16000:
+                raise VoiceAccessDenied("voice transcript exceeds the input limit")
+        except UnicodeError:
+            raise VoiceAccessDenied("voice transcript encoding is invalid") from None
+        if not isinstance(model_route, str):
+            raise VoiceAccessDenied("voice model route is invalid")
+        route = model_route.strip().lower() or "default"
+        metadata = {
+            "interface": "discord_voice", "invocation": "voice_delegation",
+            "resident_id": scope.resident_id, "room_id": scope.room_id,
+            "guild_id": scope.guild_id, "channel_id": scope.channel_id,
+            "participant_id": scope.participant_id, "voice_session_id": scope.session_id,
+            "voice_delegation_id": authority.delegation_id,
+            "delivery_target": {"kind": "discord_voice_channel", "id": scope.channel_id},
+        }
+        if scope.resident_id != self.resident_id or scope.room_id != self.room_id:
+            raise VoiceAccessDenied("voice authority does not match the Runtime home")
+        if self.state in {RuntimeState.DORMANT.value, RuntimeState.ARCHIVED.value}:
+            raise VoiceAccessDenied("the resident is unavailable for voice delegation")
+        if self.first_statement_enabled:
+            raise VoiceAccessDenied("voice first-statement handling is not implemented")
+        authority.check_active(metadata)
+        turn_id = turn_id or new_id("turn")
+        self.model_approval.admit(self.provider, route=route, turn_id=turn_id, phase="before_context")
+        authority.check_active(metadata)
+        voice_message = NormalizedMessage(
+            content=("[Automatic voice transcript: provisional, possibly incomplete or inaccurate. "
+                     "Do not assume generated audio was heard. Automatic external context is disabled; "
+                     "absence of retrieved context is not evidence of absence.]\n" + message.content),
+            speaker_role="user", speaker_id=message.speaker_id, interface="discord_voice", room_id=self.room_id,
+            participant_text=message.content,
+        )
+        assembly = self.assembler.assemble(voice_message, state=self.state, model_route=route,
+                                           turn_id=turn_id, persist_receipt=False)
+        if assembly.current_message != voice_message.content:
+            raise VoiceAccessDenied("voice transcript exceeds the context window")
+        authority.check_active(metadata)
+        return route, metadata, assembly
+
+    def _finish_voice_draft(self, assembly: ContextAssembly, route: str, metadata: dict[str, Any],
+                            authority: Any, *, prepared_grant: Any = None, preparation: Any = None) -> Any:
+        from .voice_authority import VoiceDraft
+
+        reply, _receipts, _attachments, _reactions = self._complete_with_house_tools(
+            turn_id=assembly.turn_id, model_route=route, messages=assembly.messages, metadata=metadata,
+            context_assembly=assembly, voice_authority=authority,
+            voice_prepared_grant=prepared_grant, voice_preparation=preparation,
+        )
+        authority.check_active(metadata)
+        return VoiceDraft(turn_id=assembly.turn_id, text=reply.text, provider=reply.provider, model=reply.model)
+
+    def _review_voice_request_outside_lock(self, reviewer: Any, preview: Any) -> Any:
+        """Wait for trusted voice review while the home lock is released.
+
+        The reviewer gets a private preview on a daemon thread. Condition.wait
+        releases all recursive acquisitions of this Runtime's RLock while the
+        callback runs, then restores them before the caller revalidates state.
+        A timed-out callback may continue running with its preview, but cannot
+        authorize a provider call after this method fails closed.
+        """
+        from .voice_authority import VoiceAccessDenied
+
+        condition = threading.Condition(self._lock)
+        outcome: dict[str, Any] = {}
+
+        def run_review() -> None:
+            try:
+                outcome["grant"] = reviewer(preview)
+            except BaseException as exc:
+                outcome["error"] = exc
+            with condition:
+                outcome["done"] = True
+                condition.notify_all()
+
+        with condition:
+            thread = threading.Thread(
+                target=run_review,
+                name="vestigia-voice-request-review",
+                daemon=True,
+            )
+            thread.start()
+            completed = condition.wait_for(lambda: outcome.get("done") is True, timeout=60)
+        if not completed:
+            raise VoiceAccessDenied("voice provider request review timed out")
+        if "error" in outcome:
+            raise VoiceAccessDenied("voice provider request review failed") from None
+        return outcome.get("grant")
 
     def _chat_unlocked(self, message: NormalizedMessage, *, model_route: str = "default") -> RuntimeResult:
         from .composition import run_chat_middleware
@@ -842,13 +1018,78 @@ class CoreRuntime:
         messages: tuple[dict[str, str], ...],
         metadata: dict[str, Any],
         context_assembly: ContextAssembly | None = None,
+        voice_authority: Any = None,
+        voice_prepared_grant: Any = None,
+        voice_preparation: Any = None,
     ) -> tuple[ProviderReply, list[str], list[Path], list[dict[str, Any]]]:
         """Run a bounded private local-tool loop before final resident speech."""
+        from .voice_authority import VoiceAccessDenied, VoiceReadAuthority
+        from .voice_disclosure import VoiceRequestGrant
+        from .voice_preflight import VoiceDraftPreparation
+
+        if (voice_prepared_grant is None) != (voice_preparation is None):
+            raise VoiceAccessDenied("voice preparation and grant must be supplied together")
+        if voice_preparation is not None and (
+                type(voice_preparation) is not VoiceDraftPreparation or type(voice_prepared_grant) is not VoiceRequestGrant):
+            raise VoiceAccessDenied("invalid voice preparation or grant")
+
+        is_voice = metadata.get("interface") == "discord_voice"
+        if is_voice:
+            if not isinstance(voice_authority, VoiceReadAuthority):
+                raise VoiceAccessDenied("voice authority is required")
+            with self._lock:
+                if (voice_authority.scope.resident_id != self.resident_id or
+                        voice_authority.scope.room_id != self.room_id):
+                    raise VoiceAccessDenied("voice authority does not match the Runtime home")
+                if self.state in {RuntimeState.DORMANT.value, RuntimeState.ARCHIVED.value}:
+                    raise VoiceAccessDenied("the resident is unavailable for voice delegation")
+                if (context_assembly is None or context_assembly.interface != "discord_voice" or
+                        context_assembly.speaker_id != voice_authority.scope.participant_id or
+                        context_assembly.resident_id != self.resident_id or
+                        context_assembly.room_id != self.room_id or context_assembly.state != self.state or
+                        context_assembly.model_route != model_route or context_assembly.receipt_path is not None or
+                        context_assembly.turn_id != turn_id or tuple(messages) != context_assembly.messages):
+                    raise VoiceAccessDenied("voice context does not match the Runtime assembly")
+                voice_authority.check_active(metadata)
+                return self._complete_with_house_tools_inner(
+                    turn_id=turn_id, model_route=model_route, messages=messages, metadata=metadata,
+                    context_assembly=context_assembly, voice_authority=voice_authority,
+                    voice_prepared_grant=voice_prepared_grant, voice_preparation=voice_preparation,
+                )
+        if voice_authority is not None or voice_preparation is not None:
+            raise VoiceAccessDenied("voice authority cannot be used by another interface")
+        return self._complete_with_house_tools_inner(
+            turn_id=turn_id, model_route=model_route, messages=messages, metadata=metadata,
+            context_assembly=context_assembly,
+        )
+
+    def _complete_with_house_tools_inner(
+        self,
+        *,
+        turn_id: str,
+        model_route: str,
+        messages: tuple[dict[str, str], ...],
+        metadata: dict[str, Any],
+        context_assembly: ContextAssembly | None = None,
+        voice_authority: Any = None,
+        voice_prepared_grant: Any = None,
+        voice_preparation: Any = None,
+    ) -> tuple[ProviderReply, list[str], list[Path], list[dict[str, Any]]]:
+        from .voice_authority import VoiceAccessDenied
+
         initial_messages = tuple(dict(item) for item in messages)
         working = list(initial_messages)
         receipts: list[str] = []
         outbound_attachments: list[Path] = []
         outbound_reactions: list[dict[str, Any]] = []
+
+        def finalize(reply: ProviderReply) -> tuple[ProviderReply, list[str], list[Path], list[dict[str, Any]]]:
+            if voice_authority is not None:
+                if outbound_attachments or outbound_reactions:
+                    raise VoiceAccessDenied("voice draft has unsupported outbound effects")
+                voice_authority.authorize_output(reply.text, metadata)
+            return reply, receipts, outbound_attachments, outbound_reactions
+
         budget = self.house.private_turn_budget()
         maximum_private_turns = budget["maximum_private_turns"]
         maximum_rounds = maximum_private_turns - 1
@@ -870,6 +1111,8 @@ class CoreRuntime:
         )
         try:
             for round_index in range(maximum_rounds + 1):
+                if voice_authority is not None:
+                    voice_authority.check_active(metadata)
                 self.house.legible.update_activity(
                     activity_id,
                     operation=f"Private resident turn {round_index + 1} of {maximum_private_turns}",
@@ -881,17 +1124,31 @@ class CoreRuntime:
                         "remaining_result_tokens": remaining_result_tokens,
                     },
                 )
-                reply = self.provider.complete(
-                    ProviderRequest(
-                        turn_id=turn_id,
-                        model_route=model_route,
-                        messages=tuple(working),
-                        metadata={**metadata, "house_tool_round": round_index,
-                                  "runtime_earlier_tool_attempts": calls_used},
-                        cache_breakpoint=(context_assembly.cache_breakpoint
-                                          if context_assembly is not None else None),
-                    )
+                request = ProviderRequest(
+                    turn_id=turn_id,
+                    model_route=model_route,
+                    messages=tuple(dict(item) for item in working),
+                    metadata={**metadata, "house_tool_round": round_index,
+                              "runtime_earlier_tool_attempts": calls_used},
+                    cache_breakpoint=(context_assembly.cache_breakpoint
+                                      if context_assembly is not None else None),
                 )
+                if voice_authority is not None:
+                    initial_grant = voice_prepared_grant if round_index == 0 else None
+                    if voice_preparation is not None and round_index == 0:
+                        voice_preparation._check_deadline()
+                    voice_authority.authorize_model_call(request, self.provider, metadata,
+                                                         prepared_grant=initial_grant,
+                                                         review_dispatch=self._review_voice_request_outside_lock)
+                    if (context_assembly is None or self.state in {
+                            RuntimeState.DORMANT.value, RuntimeState.ARCHIVED.value
+                    } or context_assembly.state != self.state):
+                        raise VoiceAccessDenied("Runtime state changed during voice request review")
+                    if voice_preparation is not None and round_index == 0:
+                        voice_preparation._check_deadline()
+                reply = self.provider.complete(request)
+                if voice_authority is not None:
+                    voice_authority.check_active(metadata)
                 self.model_approval.check(
                     reply,
                     route=model_route,
@@ -903,6 +1160,13 @@ class CoreRuntime:
                 kept_text, calls, call_kinds, envelope_errors = (
                     extract_action_envelopes(reply.text)
                 )
+                if voice_authority is not None:
+                    if envelope_errors or len(calls) > 4 or calls_used + len(calls) > maximum_calls:
+                        raise VoiceAccessDenied("voice tool request is not permitted")
+                    if calls and round_index >= maximum_rounds:
+                        raise VoiceAccessDenied("voice tool round limit reached")
+                    for payload, kind in zip(calls, call_kinds):
+                        voice_authority.check_payload(payload, kind=kind, context=metadata)
                 for error in envelope_errors:
                     receipts.append(f"tool_action:rejected:{error}")
                 if not calls:
@@ -912,7 +1176,7 @@ class CoreRuntime:
                         operation="Private work complete; outward response ready",
                         complete=True,
                     )
-                    return reply, receipts, outbound_attachments, outbound_reactions
+                    return finalize(reply)
                 if round_index >= maximum_rounds:
                     receipts.append(
                         "tool_action:stopped:maximum private tool rounds reached"
@@ -923,14 +1187,14 @@ class CoreRuntime:
                         operation="Stopped at maximum private-turn budget",
                         complete=True,
                     )
-                    return ProviderReply(
+                    return finalize(ProviderReply(
                         text=kept_text,
                         provider=reply.provider,
                         model=reply.model,
                         reported_model=reply.reported_model,
                         response_id=reply.response_id,
                         usage=reply.usage,
-                    ), receipts, outbound_attachments, outbound_reactions
+                    ))
                 if remaining_result_tokens <= 0:
                     receipts.append(
                         "tool_action:stopped:maximum private result-token budget reached"
@@ -941,14 +1205,14 @@ class CoreRuntime:
                         operation="Stopped at private result-token budget",
                         complete=True,
                     )
-                    return ProviderReply(
+                    return finalize(ProviderReply(
                         text=kept_text,
                         provider=reply.provider,
                         model=reply.model,
                         reported_model=reply.reported_model,
                         response_id=reply.response_id,
                         usage=reply.usage,
-                    ), receipts, outbound_attachments, outbound_reactions
+                    ))
                 if len(calls) > 4:
                     calls = calls[:4]
                     call_kinds = call_kinds[:4]
@@ -973,6 +1237,8 @@ class CoreRuntime:
                         payload = {**payload, "after": "continue"}
                     call_key = sha256_text(stable_json(payload))
                     if call_key in seen_calls:
+                        if voice_authority is not None:
+                            raise VoiceAccessDenied("duplicate voice tool request")
                         result = {
                             "ok": False,
                             "action": str(payload.get("action", "")),
@@ -986,6 +1252,8 @@ class CoreRuntime:
                     seen_calls.add(call_key)
                     calls_used += 1
                     if not _remote_quarantine_followup_allowed(payload, remote_quarantine):
+                        if voice_authority is not None:
+                            raise VoiceAccessDenied("voice request conflicts with content quarantine")
                         action_name = str(payload.get("action") or "").strip().lower()
                         failure_result = {
                             "ok": False,
@@ -1047,6 +1315,11 @@ class CoreRuntime:
                                 "delivery_target": metadata.get("delivery_target"),
                                 "is_group_dm": bool(metadata.get("is_group_dm", False)),
                                 "participant_id": metadata.get("participant_id"),
+                                **({key: metadata.get(key) for key in (
+                                    "resident_id", "room_id", "guild_id", "channel_id",
+                                    "voice_session_id", "voice_delegation_id")}
+                                   if voice_authority is not None else {}),
+                                **({"voice_authority": voice_authority} if voice_authority is not None else {}),
                                 "trigger_message_id": metadata.get("trigger_message_id"),
                                 "ambient_message_ids": metadata.get("ambient_message_ids"),
                                 "source_envelope": (
@@ -1096,6 +1369,8 @@ class CoreRuntime:
                             last_receipt_id=str(result.get("receipt_id") or "") or None,
                         )
                     except Exception as exc:
+                        if voice_authority is not None:
+                            raise VoiceAccessDenied("voice tool request failed") from None
                         result = {
                             "ok": False,
                             "action": str(payload.get("action", "")),
@@ -1126,14 +1401,14 @@ class CoreRuntime:
                         operation="Private actions complete; outward response ready",
                         complete=True,
                     )
-                    return ProviderReply(
+                    return finalize(ProviderReply(
                         text=kept_text,
                         provider=reply.provider,
                         model=reply.model,
                         reported_model=reply.reported_model,
                         response_id=reply.response_id,
                         usage=reply.usage,
-                    ), receipts, outbound_attachments, outbound_reactions
+                    ))
                 remaining_calls = max(0, maximum_calls - calls_used)
                 next_round = round_index + 2
                 delivery_manifest = {

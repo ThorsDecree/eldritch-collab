@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "profileId": "resident-voice-profile",
+  "residentId": "resident-id",
+  "revision": 1,
+  "displayName": "Resident voice draft",
+  "promptAuthoring": null,
+  "voiceDescription": "",
+  "scriptHint": null,
+  "auditionPassage": null,
+  "authorship": {
+    "state": "awaiting_resident",
+    "authorId": null,
+    "authoredAt": null
+  },
+  "providerBindings": []
+}

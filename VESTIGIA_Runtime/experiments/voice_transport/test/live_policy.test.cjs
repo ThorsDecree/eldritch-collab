@@ -1,0 +1,46 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { parseLiveArgs, InputQueue, AudioPacer, sessionStart } = require("../live_policy.cjs");
+const base = ["--guild", "100000000000000001", "--channel", "100000000000000002", "--participant", "100000000000000003", "--consent", "--test-bot", "--external-consent"];
+
+test("Live requires separate external consent and a duration within the allowance", () => {
+  const opts = parseLiveArgs([...base, "--seconds", "20", "--budget-cents", "3"]);
+  assert.equal(opts.seconds, 20);
+  assert.ok(opts.estimatedMaximumCents < 3);
+  assert.throws(() => parseLiveArgs(base.filter((v) => v !== "--external-consent")));
+  assert.throws(() => parseLiveArgs([...base, "--seconds", "31"]));
+  assert.throws(() => parseLiveArgs([...base, "--seconds", "20", "--budget-cents", "2"]));
+  assert.throws(() => parseLiveArgs([...base, "--budget-cents", "6"]));
+  assert.throws(() => parseLiveArgs([...base, "--mode", "send"]));
+});
+
+test("session configuration disables session storage and delegates no work to a backend", () => {
+  const event = sessionStart();
+  assert.equal(event.type, "session.start");
+  assert.equal(event.session.store, false);
+  assert.deepEqual(event.session.delegation, { type: "client" });
+  assert.equal(event.session.model, "gpt-live-1.1");
+});
+
+test("input queue pads silence, preserves order, and refuses an overflow", () => {
+  assert.equal(new InputQueue().maxBytes, 96000);
+  const queue = new InputQueue(1200);
+  assert.equal(queue.push(Buffer.alloc(800, 7)), true);
+  assert.equal(queue.push(Buffer.alloc(402)), false);
+  const frame = queue.take();
+  assert.equal(frame.length, 960);
+  assert.equal(frame[0], 7);
+  assert.equal(frame[799], 7);
+  assert.equal(frame[800], 0);
+  assert.equal(queue.data.length, 0);
+});
+
+test("audio pacing catches up in bounded batches and refuses a long stall", () => {
+  const pacer = new AudioPacer(1000);
+  assert.deepEqual(pacer.poll(1019), { frames: 0, stalled: false });
+  assert.deepEqual(pacer.poll(1020), { frames: 1, stalled: false });
+  assert.deepEqual(pacer.poll(1140), { frames: 4, stalled: false });
+  assert.deepEqual(pacer.poll(1140), { frames: 2, stalled: false });
+  assert.deepEqual(pacer.poll(3000), { frames: 0, stalled: true });
+});

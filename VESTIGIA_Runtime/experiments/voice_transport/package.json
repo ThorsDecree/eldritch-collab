@@ -1,0 +1,19 @@
+{
+  "name": "vestigia-discord-voice-transport-probe",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Opt-in, single-participant Discord voice transport experiment",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.cjs",
+    "probe": "node probe.cjs"
+  },
+  "dependencies": {
+    "@discordjs/voice": "0.19.2",
+    "discord.js": "14.28.1",
+    "opusscript": "0.0.8",
+    "ws": "8.23.1"
+  }
+}
