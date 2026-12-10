@@ -167,6 +167,51 @@ test("an explicitly injected coordinator receives Live events and returns a fixt
   assert.equal(result.deliveryEvidence.heardByParticipant, "unknown");
 });
 
+test("consent withdrawal stops Live and waits for Runtime worker drain", async () => {
+  const env = fakeEnvironment();
+  const consent = new AbortController();
+  let signalShutdownStarted, resolveWorkerShutdown;
+  const shutdownStarted = new Promise((resolve) => { signalShutdownStarted = resolve; });
+  const workerShutdown = new Promise((resolve) => { resolveWorkerShutdown = resolve; });
+  env.deps.createDelegation = (args) => new LiveDelegationCoordinator({ ...args, settleMs: 1,
+    backend: {
+      readOnly: true,
+      persistsTranscripts: false,
+      async run() { return { text: "Unused fixture result." }; },
+      close() { signalShutdownStarted(); return workerShutdown; },
+    },
+  });
+  env.deps.log = () => setImmediate(() => consent.abort());
+  env.deps.consentSignal = consent.signal;
+  let finished = false;
+  const running = runLiveProbe({ ...options, seconds: 1 }, "discord-fake", "openai-fake", env.deps)
+    .finally(() => { finished = true; });
+
+  await shutdownStarted;
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(finished, false, "Live returned before the Runtime worker drain completed");
+  resolveWorkerShutdown({
+    ack: { bridge_closed: true, delegations_drained: true },
+    timedOut: false,
+    childExited: true,
+    childClosed: true,
+  });
+  const result = await running;
+
+  assert.equal(result.reason, "consent_withdrawn");
+  assert.equal(result.started, true);
+  assert.equal(result.finalized, true);
+  assert.deepEqual(result.runtimeWorkerShutdown, {
+    ack: { bridge_closed: true, delegations_drained: true },
+    timedOut: false,
+    childExited: true,
+    childClosed: true,
+  });
+  assert.deepEqual(result.deliveryEvidence.runtimeWorkerShutdown, result.runtimeWorkerShutdown);
+  assert.equal(env.record.messages.at(-1).type, "session.close");
+  assert.equal(env.record.connectionDestroyed, true);
+});
+
 test("the injected seam receives observed membership and can stop the transport on worker failure", async () => {
   const env = fakeEnvironment();
   let observed, closed = false;
@@ -258,6 +303,8 @@ test("Live delegation crosses RuntimeChannel into a disposable Runtime and retur
   env.deps.createDelegation = createRuntimeDelegationFactory({
     settleMs: 1,
     channelOptions: { startupMs: 12000, requestMs: 10000 },
+    reviewRequest: async (preview) => preview?.scope?.provider === "openai_live" &&
+      preview.scope.resident_id === "fixture-resident" && preview.scope.room_id === "voice-fixture",
     launchWorker: ({ identity }) => {
       child = launchSyntheticWorker({
         root,
@@ -296,3 +343,4 @@ test("Live delegation crosses RuntimeChannel into a disposable Runtime and retur
   }
   assert.ok(child.exitCode !== null || child.signalCode !== null, "synthetic Runtime worker did not stop");
 });
+

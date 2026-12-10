@@ -20,7 +20,7 @@ async function until(predicate) {
 }
 
 function setup({ respond = true, acknowledge = true, shutdownAck = true, delegationsDrained = true,
-  shutdownMs = 1500 } = {}) {
+  shutdownMs = 1500, reviewMs = 800, reviewRequest = () => false } = {}) {
   const child = new EventEmitter();
   child.stdout = new PassThrough();
   child.stdin = new EventEmitter();
@@ -63,10 +63,34 @@ function setup({ respond = true, acknowledge = true, shutdownAck = true, delegat
   };
   const channel = new RuntimeChannel({ child, identity, isAuthorized: () => state.allowed,
     readMembers: () => state.members, onFatal: () => { state.failures++; },
-    heartbeatMs: 100, leaseMs: 400, startupMs: 1500, requestMs: 2000, shutdownMs,
+    heartbeatMs: 100, leaseMs: 400, startupMs: 1500, requestMs: 2000, shutdownMs, reviewMs, reviewRequest,
     expectedBootstrapDigest: bootstrapDigest });
   setImmediate(() => send({ type: "hello", bootstrap_digest: bootstrapDigest }));
   return { child, channel, seen, state, send };
+}
+
+function exactPreview() {
+  return {
+    cache_breakpoint: null,
+    delegation_id: snapshot.delegationId,
+    endpoint: "https://api.openai.com/v1/responses",
+    messages: [{ role: "user", content: "Synthetic request." }],
+    metadata_json: "{}",
+    model: "fixture-model",
+    model_route: "fixture-route",
+    provider: "openai",
+    scope: {
+      channel_id: identity.channelId,
+      guild_id: identity.guildId,
+      participant_id: identity.participantId,
+      provider: "openai",
+      resident_id: "resident-1",
+      room_id: "room-1",
+      session_id: identity.sessionId,
+    },
+    sha256: "b".repeat(64),
+    turn_id: "turn-1",
+  };
 }
 
 test("a fresh observed audience can use a single private worker", async (t) => {
@@ -143,14 +167,34 @@ test("scope mismatch and cancellation never dispatch to the worker", async (t) =
   assert.equal(second.state.failures, 1);
 });
 
+test("a timed-out exact-request review aborts the reviewer and sends a denial", async (t) => {
+  let captureSignal;
+  const capturedSignal = new Promise((resolve) => { captureSignal = resolve; });
+  const env = setup({ respond: false, reviewMs: 100,
+    reviewRequest(_preview, { signal }) { captureSignal(signal); return new Promise(() => {}); },
+  });
+  t.after(() => env.channel.close());
+  const request = env.channel.run(snapshot, new AbortController().signal);
+  await until(() => env.state.request);
+  env.send({ type: "review_request", reviewId: 1, preview: exactPreview() });
+  const signal = await capturedSignal;
+  await until(() => signal.aborted);
+  assert.equal(env.seen.some((frame) => frame.type === "review_result" && frame.approved === false), true);
+  const closing = env.channel.close();
+  await assert.rejects(request);
+  await closing;
+});
+
 test("a worker acknowledges shutdown after its session drains", async () => {
   const { channel, child } = setup({ shutdownMs: 300 });
   await channel.readyPromise;
-  channel.close();
+  const shutdown = channel.close();
   assert.equal(child.ended, true);
   assert.equal(channel.closed, true);
   await until(() => channel.shutdownAck !== null);
   assert.deepEqual(channel.shutdownAck, { bridge_closed: true, delegations_drained: true });
+  assert.deepEqual(await shutdown, { ack: { bridge_closed: true, delegations_drained: true },
+    timedOut: false, childExited: true, childClosed: true });
   await wait(10);
   assert.equal(channel.shutdownTimedOut, false);
   assert.equal(child.killed, undefined);
@@ -159,20 +203,24 @@ test("a worker acknowledges shutdown after its session drains", async () => {
 test("the parent enforces its kill deadline when shutdown is unacknowledged or undrained", async () => {
   const missing = setup({ shutdownAck: false, shutdownMs: 100 });
   await missing.channel.readyPromise;
-  missing.channel.close();
+  const missingShutdown = missing.channel.close();
   await until(() => missing.child.killed === true);
   assert.equal(missing.channel.shutdownAck, null);
   assert.equal(missing.channel.shutdownTimedOut, true);
   missing.send({ type: "shutdown_ack", bridge_closed: true, delegations_drained: true });
   await wait(10);
   assert.equal(missing.channel.shutdownAck, null);
+  assert.equal((await missingShutdown).timedOut, true);
 
   const undrained = setup({ delegationsDrained: false, shutdownMs: 100 });
   await undrained.channel.readyPromise;
-  undrained.channel.close();
+  const undrainedShutdown = undrained.channel.close();
   await until(() => undrained.channel.shutdownAck !== null);
   assert.deepEqual(undrained.channel.shutdownAck, { bridge_closed: true, delegations_drained: false });
   await until(() => undrained.child.killed === true);
   assert.equal(undrained.channel.shutdownTimedOut, true);
+  const result = await undrainedShutdown;
+  assert.equal(result.ack.delegations_drained, false);
+  assert.equal(result.timedOut, true);
 });
 
