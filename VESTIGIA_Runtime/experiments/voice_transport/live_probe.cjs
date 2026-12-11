@@ -8,7 +8,7 @@ const OpusScript = require("opusscript");
 const WebSocket = require("ws");
 const { participantsAreAllowed, enforceParticipants, makeGuard, hasSignal } = require("./policy.cjs");
 const { Stereo48ToMono24, Mono24ToStereo48 } = require("./audio.cjs");
-const { parseLiveArgs, InputQueue, AudioPacer, sessionStart } = require("./live_policy.cjs");
+const { parseLiveArgs, InputQueue, AudioPacer, sessionStart, buildLiveVoiceInstructions } = require("./live_policy.cjs");
 const { buildLiveVoiceSessionSettings } = require("./voice_profile.cjs");
 
 class Stopped extends Error {}
@@ -37,14 +37,9 @@ function loadLiveVoiceSettings(options) {
   let profile;
   try { profile = JSON.parse(profileText); }
   catch { throw localVoiceError("invalid_voice_profile_json"); }
-  const requiredInstructions = "This is a brief AI-generated voice connection test. In your first spoken reply, " +
-    "briefly identify the speech as AI-generated, then respond naturally and briefly. You have no tools, no Archive or " +
-    "private-file access, and no memory of earlier conversations. Do not claim otherwise. Wait for the listener to speak.";
   const residentInstructions = options.voiceInstructionsFile
     ? readLocalVoiceText(options.voiceInstructionsFile, 48000, "voice_instructions_unreadable") : "";
-  const instructions = residentInstructions
-    ? requiredInstructions + "\n\nResident-authored session instructions:\n" + residentInstructions
-    : requiredInstructions;
+  const instructions = buildLiveVoiceInstructions(residentInstructions);
   return buildLiveVoiceSessionSettings(profile, options.voiceBindingId, instructions);
 }
 
@@ -389,4 +384,3 @@ async function main() {
 
 if (require.main === module) main().catch(() => { console.error("Live probe failed."); process.exitCode = 1; });
 module.exports = { runLiveProbe };
-
