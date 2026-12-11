@@ -8,6 +8,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { LiveDelegationCoordinator } = require("../delegation.cjs");
 const { RuntimeChannel } = require("../runtime_channel.cjs");
+const { createRuntimeDelegationFactory } = require("../runtime_delegation.cjs");
+const { createRuntimeWorkerLauncher } = require("../runtime_worker_launcher.cjs");
 const { launchSyntheticWorker } = require("./fixture_worker_launcher.cjs");
 
 const python = process.env.VOICE_BRIDGE_TEST_PYTHON || "python";
@@ -171,3 +173,129 @@ test("loss of the parent-to-worker pipe closes an active session", async (t) => 
   await until(() => child.exitCode !== null || child.signalCode !== null, "worker exit", 3000);
   assert.deepEqual(inspect(root).claims, [["claimed"]]);
 });
+
+test("the production worker launcher runs a reviewed turn in a disposable Runtime home", async (t) => {
+  const temporaryRoot = fs.realpathSync(os.tmpdir());
+  const root = fs.mkdtempSync(path.join(temporaryRoot, "voice-runtime-worker-"));
+  const home = path.join(root, "home");
+  const envFile = path.join(home, "voice-test.env");
+  const runtimeSource = path.resolve(__dirname, "..", "..", "..", "src");
+  let child, coordinator;
+  const state = { active: true, members: [identity.participantId, identity.botId], sends: [], failures: 0 };
+  const reviewed = [];
+  const isAuthorized = () => state.active && state.members.length === 2 &&
+    state.members.includes(identity.participantId) && state.members.includes(identity.botId);
+  const readMembers = () => state.members;
+
+  t.after(async () => {
+    state.active = false;
+    if (coordinator) coordinator.close("test_cleanup");
+    if (coordinator?.backend) await coordinator.backend.close();
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await Promise.race([
+        new Promise((resolve) => child.once("close", resolve)),
+        wait(3000),
+      ]);
+    }
+    const resolved = path.resolve(root);
+    const boundary = path.resolve(temporaryRoot) + path.sep;
+    assert.ok(resolved.toLowerCase().startsWith(boundary.toLowerCase()));
+    assert.ok(path.basename(resolved).startsWith("voice-runtime-worker-"));
+    fs.rmSync(resolved, { recursive: true, force: true });
+  });
+
+  const pythonProbe = spawnSync(python, ["-c", "import sys; print(sys.executable)"], {
+    env, encoding: "utf8", timeout: 10000,
+  });
+  assert.equal(pythonProbe.status, 0, "could not resolve the test Python executable");
+  const pythonExecutable = pythonProbe.stdout.trim();
+  assert.ok(path.isAbsolute(pythonExecutable), "Runtime worker launcher requires an absolute Python executable");
+  const initialized = spawnSync(pythonExecutable, ["-c",
+    "import sys; sys.path.insert(0, sys.argv[1]); from vestigia.home import initialize_home; " +
+    "initialize_home(sys.argv[2], name='Voice Worker Fixture', resident_id='fixture-resident', room_id='voice-fixture')",
+    runtimeSource, home], { env, encoding: "utf8", timeout: 15000 });
+  assert.equal(initialized.status, 0, `could not initialize the disposable Runtime home: ${initialized.stderr}`);
+  fs.writeFileSync(envFile,
+    "VESTIGIA_PROVIDER=fake\nVESTIGIA_MODEL_DEFAULT=voice-fixture-model\n" +
+    "VESTIGIA_CURATION_ENABLED=false\nVESTIGIA_CONTEXT_MCP_ENABLED=false\n", "utf8");
+
+  const target = {
+    runtime_id: "voice-worker-fixture",
+    home_path: home,
+    resident_id: "fixture-resident",
+    room_id: "voice-fixture",
+  };
+  const launchProcess = createRuntimeWorkerLauncher({
+    pythonExecutable,
+    runtimeTarget: target,
+    envFile,
+    consent: {
+      participation: true,
+      external_audio_processing: true,
+      backend_inference: true,
+      audit_retention: true,
+      transcript_retention: false,
+      room_history: false,
+    },
+    limits: {
+      duration_seconds: 30,
+      max_delegations: 2,
+      max_model_calls: 4,
+      model_calls_per_delegation: 2,
+      allowance_microusd: 5000,
+      voice_rate_microusd_per_minute: 1200,
+      voice_finalization_reserve_seconds: 10,
+      per_model_call_microusd: 1000,
+    },
+    archiveFiles: [{ source: "snapshot", path: "Shared/unused-fixture.md", sha256: "f".repeat(64) }],
+    leaseSeconds: 1,
+    reviewTimeoutMs: 4000,
+  });
+  const createDelegation = createRuntimeDelegationFactory({
+    launchWorker(args) { child = launchProcess(args); return child; },
+    reviewRequest(preview, context) {
+      reviewed.push({ preview, identity: context.identity });
+      return true;
+    },
+    settleMs: 1,
+    channelOptions: { startupMs: 12000, requestMs: 10000 },
+  });
+  coordinator = createDelegation({
+    ...identity,
+    send: (event) => state.sends.push(event),
+    isAuthorized,
+    readMembers,
+    onFailure: () => { state.failures += 1; state.active = false; },
+  });
+  const channel = coordinator.backend;
+
+  assert.deepEqual(child.spawnargs.slice(1, 4), ["-I", "-B", "-u"]);
+  assert.equal(path.resolve(child.spawnargs[4]), path.resolve(__dirname, "..", "runtime_worker.py"));
+  coordinator.handle({ type: "session.input_transcript.delta", event_id: "runtime-worker-input",
+    delta: "Find the lantern", start_ms: 10, end_ms: 100 });
+  coordinator.handle({ type: "session.delegation.created", offset_ms: 110,
+    delegation: { id: "runtime-worker-delegation", target: "client" } });
+
+  await until(() => state.sends.length > 0 || !state.active, "production Runtime worker reply", 15000);
+  assert.equal(state.active, true, "production Runtime worker stopped before replying");
+  assert.equal(state.failures, 0);
+  assert.equal(state.sends.length, 1);
+  assert.equal(state.sends[0].type, "session.commentary.append");
+  assert.match(state.sends[0].content, /^\[fake-provider\] Received:/);
+  assert.match(state.sends[0].content, /Find the lantern/);
+  assert.equal(reviewed.length, 1);
+  assert.equal(reviewed[0].preview.scope.resident_id, target.resident_id);
+  assert.equal(reviewed[0].preview.scope.room_id, target.room_id);
+  assert.equal(reviewed[0].preview.delegation_id, "runtime-worker-delegation");
+  assert.equal(reviewed[0].preview.messages.some((message) => message.content.includes("Find the lantern")), true);
+  assert.deepEqual(reviewed[0].identity, identity);
+
+  coordinator.close("test_complete");
+  const shutdown = await channel.close();
+  assert.deepEqual(shutdown.ack, { bridge_closed: true, delegations_drained: true });
+  assert.equal(shutdown.timedOut, false);
+  await until(() => child.exitCode !== null || child.signalCode !== null, "production Runtime worker exit", 3000);
+  assert.equal(child.exitCode, 0);
+});
+
