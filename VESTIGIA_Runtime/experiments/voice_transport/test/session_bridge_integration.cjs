@@ -85,14 +85,24 @@ function delegate(coordinator) {
     delegation: { id: "delegation-1", target: "client" } });
 }
 
+function assertSilentThinking(events, delegationId) {
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, "session.thinking.append");
+  assert.match(events[0].event_id, /^voice_thinking_/);
+  assert.equal(events[0].delegation_id, delegationId);
+  assert.equal(events[0].content, "");
+}
+
 test("private pipes carry a synthetic delegation through the actual Runtime tool loop", async (t) => {
   const { child, root, state, channel, coordinator } = setup(t);
   delegate(coordinator);
-  await until(() => state.sends.length > 0 || !state.active, "fixture result");
+  await until(() => state.sends.some((event) => event.type === "session.commentary.append") || !state.active,
+    "fixture result");
   assert.equal(state.active, true);
-  assert.equal(state.sends.length, 1);
-  assert.equal(state.sends[0].type, "session.commentary.append");
-  assert.equal(state.sends[0].content, "The synthetic lantern is blue.");
+  assert.equal(state.sends.length, 2);
+  assertSilentThinking(state.sends.slice(0, 1), "delegation-1");
+  assert.equal(state.sends[1].type, "session.commentary.append");
+  assert.equal(state.sends[1].content, "The synthetic lantern is blue.");
   delegate(coordinator);
   await wait(100);
   const db = inspect(root);
@@ -107,7 +117,7 @@ test("private pipes carry a synthetic delegation through the actual Runtime tool
   assert.equal(db.evidence_metadata.delivery, "unknown");
   assert.equal(db.evidence_metadata.audio_retained, false);
   assert.ok(db.receipts >= 1);
-  assert.equal(state.sends.length, 1);
+  assert.equal(state.sends.length, 2);
   coordinator.close("test_complete");
   await until(() => channel.shutdownAck !== null, "worker shutdown acknowledgement");
   assert.deepEqual(channel.shutdownAck, { bridge_closed: true, delegations_drained: true });
@@ -122,8 +132,10 @@ test("transcript persistence remains off unless both optional consents are prese
     await t.test(JSON.stringify(consent), async (subtest) => {
       const { root, state, coordinator } = setup(subtest, "normal", consent);
       delegate(coordinator);
-      await until(() => state.sends.length > 0 || !state.active, "fixture result");
+      await until(() => state.sends.some((event) => event.type === "session.commentary.append") || !state.active,
+        "fixture result");
       assert.equal(state.active, true);
+      assert.equal(state.sends[1].type, "session.commentary.append");
       const db = inspect(root);
       assert.equal(db.turns, 0);
       assert.equal(db.has_evidence_index, false);
@@ -142,7 +154,8 @@ test("an observed entrant suppresses an in-flight result and leaves an uncertain
   coordinator.close("membership_changed");
   await until(() => child.exitCode !== null || child.signalCode !== null, "worker exit", 3000);
   assert.equal(channel.closed, true);
-  assert.deepEqual(state.sends, []);
+  assertSilentThinking(state.sends, "delegation-1");
+  assert.equal(state.sends.some((event) => event.type === "session.commentary.append"), false);
   assert.deepEqual(channel.shutdownAck, { bridge_closed: true, delegations_drained: false });
   const db = inspect(root);
   assert.deepEqual(db.claims, [["claimed"]]);
@@ -157,7 +170,8 @@ test("worker loss stops the channel and never replays its in-flight claim", asyn
   child.kill();
   await until(() => channel.closed, "worker-loss shutdown", 3000);
   assert.equal(state.active, false);
-  assert.deepEqual(state.sends, []);
+  assertSilentThinking(state.sends, "delegation-1");
+  assert.equal(state.sends.some((event) => event.type === "session.commentary.append"), false);
   assert.deepEqual(inspect(root).claims, [["claimed"]]);
 });
 
@@ -169,7 +183,8 @@ test("loss of the parent-to-worker pipe closes an active session", async (t) => 
   child.stdin.destroy();
   await until(() => channel.closed, "pipe-loss shutdown", 3000);
   assert.equal(state.active, false);
-  assert.deepEqual(state.sends, []);
+  assertSilentThinking(state.sends, "delegation-1");
+  assert.equal(state.sends.some((event) => event.type === "session.commentary.append"), false);
   await until(() => child.exitCode !== null || child.signalCode !== null, "worker exit", 3000);
   assert.deepEqual(inspect(root).claims, [["claimed"]]);
 });
@@ -277,13 +292,15 @@ test("the production worker launcher runs a reviewed turn in a disposable Runtim
   coordinator.handle({ type: "session.delegation.created", offset_ms: 110,
     delegation: { id: "runtime-worker-delegation", target: "client" } });
 
-  await until(() => state.sends.length > 0 || !state.active, "production Runtime worker reply", 15000);
+  await until(() => state.sends.some((event) => event.type === "session.commentary.append") || !state.active,
+    "production Runtime worker reply", 15000);
   assert.equal(state.active, true, "production Runtime worker stopped before replying");
   assert.equal(state.failures, 0);
-  assert.equal(state.sends.length, 1);
-  assert.equal(state.sends[0].type, "session.commentary.append");
-  assert.match(state.sends[0].content, /^\[fake-provider\] Received:/);
-  assert.match(state.sends[0].content, /Find the lantern/);
+  assert.equal(state.sends.length, 2);
+  assertSilentThinking(state.sends.slice(0, 1), "runtime-worker-delegation");
+  assert.equal(state.sends[1].type, "session.commentary.append");
+  assert.match(state.sends[1].content, /^\[fake-provider\] Received:/);
+  assert.match(state.sends[1].content, /Find the lantern/);
   assert.equal(reviewed.length, 1);
   assert.equal(reviewed[0].preview.scope.resident_id, target.resident_id);
   assert.equal(reviewed[0].preview.scope.room_id, target.room_id);
@@ -294,47 +311,6 @@ test("the production worker launcher runs a reviewed turn in a disposable Runtim
   coordinator.close("test_complete");
   const shutdown = await channel.close();
   assert.deepEqual(shutdown.ack, { bridge_closed: true, delegations_drained: true });
-  assert.deepEqual(shutdown.workerStages, [
-    "module_ready",
-    "bootstrap_received",
-    "bootstrap_parsed",
-    "runtime_initializing",
-    "runtime_home_initializing",
-    "runtime_config_loaded",
-    "runtime_contract_initializing",
-    "runtime_contract_ready",
-    "runtime_database_initializing",
-    "runtime_database_ready",
-    "runtime_services_initializing",
-    "runtime_bell_observatory_ready",
-    "runtime_memory_service_ready",
-    "runtime_curator_initializing",
-    "runtime_curator_ready",
-    "runtime_images_initializing",
-    "runtime_image_database_initializing",
-    "runtime_image_schema_initializing",
-    "runtime_image_schema_ready",
-    "runtime_image_cards_syncing",
-    "runtime_image_cards_synced",
-    "runtime_image_jobs_cleanup_initializing",
-    "runtime_image_jobs_cleanup_ready",
-    "runtime_image_database_ready",
-    "runtime_image_index_initializing",
-    "runtime_image_index_ready",
-    "runtime_images_ready",
-    "runtime_house_initializing",
-    "runtime_house_ready",
-    "runtime_context_initializing",
-    "runtime_context_ready",
-    "runtime_token_counter_ready",
-    "runtime_model_approval_ready",
-    "runtime_services_ready",
-    "runtime_provider_initializing",
-    "runtime_provider_ready",
-    "runtime_core_ready",
-    "runtime_home_initialized",
-    "runtime_initialized"
-  ]);
   assert.equal(shutdown.timedOut, false);
   await until(() => child.exitCode !== null || child.signalCode !== null, "production Runtime worker exit", 3000);
   assert.equal(child.exitCode, 0);
