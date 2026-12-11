@@ -20,7 +20,7 @@ async function until(predicate) {
 }
 
 function setup({ respond = true, acknowledge = true, shutdownAck = true, delegationsDrained = true,
-  shutdownMs = 1500, reviewMs = 800, reviewRequest = () => false } = {}) {
+  shutdownMs = 1500, reviewMs = 800, reviewRequest = () => false, requiresReview = false } = {}) {
   const child = new EventEmitter();
   child.stdout = new PassThrough();
   child.stdin = new EventEmitter();
@@ -44,8 +44,16 @@ function setup({ respond = true, acknowledge = true, shutdownAck = true, delegat
     });
     if (frame.type === "delegate") {
       state.request = frame;
-      if (respond) setImmediate(() => send({ type: "result", requestId: frame.requestId,
+      if (requiresReview) setImmediate(() => send({ type: "review_request", reviewId: 1, preview: exactPreview() }));
+      else if (respond) setImmediate(() => send({ type: "result", requestId: frame.requestId,
         status: "completed", text: "Synthetic draft." }));
+    }
+    if (frame.type === "review_result") {
+      state.reviewResult = frame;
+      if (respond && frame.approved) setImmediate(() => send({ type: "result", requestId: state.request.requestId,
+        status: "completed", text: "Synthetic draft." }));
+      else if (respond) setImmediate(() => send({ type: "result", requestId: state.request.requestId,
+        status: "failed" }));
     }
     return true;
   };
@@ -183,6 +191,26 @@ test("a timed-out exact-request review aborts the reviewer and sends a denial", 
   const closing = env.channel.close();
   await assert.rejects(request);
   await closing;
+});
+
+test("an approved exact-request review gates and releases a Runtime result", async (t) => {
+  let reviewed;
+  const env = setup({ requiresReview: true, reviewRequest(preview, context) {
+    reviewed = { preview, identity: context.identity, signal: context.signal };
+    return true;
+  } });
+  t.after(() => env.channel.close());
+
+  const result = await env.channel.run(snapshot, new AbortController().signal);
+
+  assert.deepEqual(reviewed.preview, exactPreview());
+  assert.deepEqual(reviewed.identity, identity);
+  assert.equal(reviewed.signal.aborted, false);
+  assert.deepEqual(env.state.reviewResult, {
+    type: "review_result", reviewId: 1, approved: true, sha256: exactPreview().sha256,
+  });
+  assert.deepEqual(result, { text: "Synthetic draft." });
+  assert.equal(env.state.failures, 0);
 });
 
 test("a worker acknowledges shutdown after its session drains", async () => {
