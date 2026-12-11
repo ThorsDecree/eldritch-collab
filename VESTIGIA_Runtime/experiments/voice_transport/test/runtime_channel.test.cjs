@@ -20,7 +20,8 @@ async function until(predicate) {
 }
 
 function setup({ respond = true, acknowledge = true, shutdownAck = true, delegationsDrained = true,
-  shutdownMs = 1500, reviewMs = 800, reviewRequest = () => false, requiresReview = false, reviewCount = 1 } = {}) {
+  shutdownMs = 1500, startupMs = 1500, sendHello = true, reviewMs = 800,
+  reviewRequest = () => false, requiresReview = false, reviewCount = 1 } = {}) {
   const child = new EventEmitter();
   child.stdout = new PassThrough();
   child.stdin = new EventEmitter();
@@ -77,9 +78,9 @@ function setup({ respond = true, acknowledge = true, shutdownAck = true, delegat
   };
   const channel = new RuntimeChannel({ child, identity, isAuthorized: () => state.allowed,
     readMembers: () => state.members, onFatal: () => { state.failures++; },
-    heartbeatMs: 100, leaseMs: 400, startupMs: 1500, requestMs: 2000, shutdownMs, reviewMs, reviewRequest,
+    heartbeatMs: 100, leaseMs: 400, startupMs, requestMs: 2000, shutdownMs, reviewMs, reviewRequest,
     expectedBootstrapDigest: bootstrapDigest });
-  setImmediate(() => send({ type: "hello", bootstrap_digest: bootstrapDigest }));
+  if (sendHello) setImmediate(() => send({ type: "hello", bootstrap_digest: bootstrapDigest }));
   return { child, channel, seen, state, send };
 }
 
@@ -252,7 +253,7 @@ test("a worker acknowledges shutdown after its session drains", async () => {
   assert.deepEqual(channel.shutdownAck, { bridge_closed: true, delegations_drained: true });
   assert.deepEqual(await shutdown, { ack: { bridge_closed: true, delegations_drained: true },
     timedOut: false, childExited: true, childClosed: true, workerHello: true, workerReady: true,
-    failureCode: null });
+    workerStage: null, failureCode: null });
   await wait(10);
   assert.equal(channel.shutdownTimedOut, false);
   assert.equal(child.killed, undefined);
@@ -267,6 +268,21 @@ test("shutdown evidence retains a bounded worker failure code and readiness", as
   assert.equal(shutdown.workerReady, true);
   assert.equal(shutdown.failureCode, "worker_stop:worker_error");
   assert.equal(shutdown.timedOut, false);
+});
+
+test("startup timeout retains the last bounded worker bootstrap stage", async () => {
+  const env = setup({ startupMs: 500, sendHello: false, shutdownMs: 300 });
+  env.send({ type: "worker_stage", stage: "module_ready" });
+  env.send({ type: "worker_stage", stage: "bootstrap_received" });
+  env.send({ type: "worker_stage", stage: "bootstrap_parsed" });
+  env.send({ type: "worker_stage", stage: "runtime_initializing" });
+
+  await until(() => env.channel.closed);
+  const result = await env.channel.shutdownPromise;
+  assert.equal(result.failureCode, "worker_startup_timeout");
+  assert.equal(result.workerHello, false);
+  assert.equal(result.workerReady, false);
+  assert.equal(result.workerStage, "runtime_initializing");
 });
 
 test("the parent enforces its kill deadline when shutdown is unacknowledged or undrained", async () => {
