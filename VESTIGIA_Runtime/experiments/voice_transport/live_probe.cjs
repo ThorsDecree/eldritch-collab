@@ -69,6 +69,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   let guild, connection, stream, decoder, player, resource, output, socket, inputTimer, closeTimer, coordinator;
   let workerShutdown = null, workerShutdownEvidence = null;
   let voiceReady = false, started = false, finalized = false, settled = false;
+  let setupStage = "discord_login";
   let latestUsageSeconds = null, inputPackets = 0, outputChunks = 0, errorCode = null;
   const localErrors = [];
   let inputFramesSent = 0, inputAudioBytes = 0, maxInputPacketBytes = 0, peakQueueBytes = 0;
@@ -132,7 +133,9 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     const name = typeof error?.name === "string" && /^[A-Za-z0-9_$.-]{1,60}$/.test(error.name)
       ? error.name : "Error";
     const code = typeof error?.code === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(error.code)
-      ? error.code : null;
+      ? error.code
+      : Number.isInteger(error?.code) && error.code >= 0 && error.code <= 999999999
+        ? String(error.code) : null;
     localErrors.push({ stage, name, code });
   }
   const stopBySignal = () => guard.stop("operator_cancelled");
@@ -159,12 +162,16 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     const ready = new Promise((resolve) => {
       if (client.isReady()) resolve(); else client.once(Events.ClientReady, resolve);
     });
+    setupStage = "discord_login";
     const login = client.login(discordToken);
     login.then(() => { if (!guard.active) client.destroy(); }, () => {});
     await whileActive(login, guard);
+    setupStage = "gateway_ready";
     await whileActive(ready, guard);
     if (!client.user || client.user.id === options.participant) throw new Error("invalid_test_bot");
+    setupStage = "guild_fetch";
     guild = await whileActive(client.guilds.fetch(options.guild), guard);
+    setupStage = "channel_fetch";
     const channel = await whileActive(guild.channels.fetch(options.channel), guard);
     if (!channel || channel.type !== channelTypes.GuildVoice) throw new Error("invalid_voice_channel");
     if ([...guild.voiceStates.cache.values()].some((s) => s.id === client.user.id && s.channelId)) {
@@ -172,6 +179,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     }
     if (!participantsAreAllowed(guild.voiceStates.cache.values(), options.channel,
       options.participant, client.user.id)) throw new Error("participant_not_alone");
+    setupStage = "voice_join";
     connection = transport.joinVoiceChannel({ guildId: options.guild, channelId: options.channel,
       adapterCreator: guild.voiceAdapterCreator, selfDeaf: false, selfMute: false });
     connection.on("error", (error) => {
@@ -182,11 +190,13 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       if (guard.active && (next.status === transport.VoiceConnectionStatus.Disconnected ||
         next.status === transport.VoiceConnectionStatus.Destroyed)) guard.stop("voice_connection_lost");
     });
+    setupStage = "voice_ready";
     await whileActive(transport.entersState(connection, transport.VoiceConnectionStatus.Ready, 15000), guard);
     if (!enforceParticipants(guild.voiceStates.cache.values(), options.channel,
       options.participant, client.user.id, guard, true)) throw new Stopped(guard.reason);
     voiceReady = true;
 
+    setupStage = "provider_connect";
     const providerHeaders = { Authorization: `Bearer ${apiKey}` };
     if (dependencies.openaiProjectId) providerHeaders["OpenAI-Project"] = dependencies.openaiProjectId;
     socket = new Socket("wss://api.openai.com/v1/live/sessions", {
@@ -199,7 +209,10 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       try { socket.send(JSON.stringify(sessionStart(liveSessionSettings))); }
       catch { guard.stop("provider_send_error"); }
     });
-    socket.on("error", () => guard.stop("provider_connection_error"));
+    socket.on("error", (error) => {
+      recordLocalError("provider_connection", error);
+      guard.stop("provider_connection_error");
+    });
     socket.on("close", () => { settleFinal(); if (guard.active) guard.stop("provider_connection_lost"); });
     socket.on("message", (data) => {
       let event;
@@ -319,6 +332,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     await guard.stopped;
   } catch (error) {
     if (!(error instanceof Stopped)) {
+      recordLocalError(setupStage, error);
       const known = new Set(["invalid_test_bot", "invalid_voice_channel", "bot_already_in_voice", "participant_not_alone"]);
       guard.stop(known.has(error.message) ? error.message : "setup_or_transport_error");
     }
