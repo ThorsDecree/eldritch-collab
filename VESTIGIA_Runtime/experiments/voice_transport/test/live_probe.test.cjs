@@ -85,8 +85,9 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
 function disposableRuntimeWorkerFixture() {
   const temporaryRoot = fs.realpathSync(os.tmpdir());
   const root = fs.mkdtempSync(path.join(temporaryRoot, "voice-live-runtime-"));
-  const home = path.join(root, "home");
-  const envFile = path.join(home, "voice-test.env");
+  const home = path.join(root, "homes", "fixture");
+  fs.mkdirSync(path.dirname(home), { recursive: true });
+  const envFile = path.join(root, ".env");
   const runtimeSource = path.resolve(__dirname, "..", "..", "..", "src");
   const python = process.env.VOICE_BRIDGE_TEST_PYTHON || "python";
   const pythonProbe = spawnSync(python, ["-c", "import sys; print(sys.executable)"], {
@@ -113,6 +114,7 @@ function disposableRuntimeWorkerFixture() {
   const launchWorker = createRuntimeWorkerLauncher({
     pythonExecutable,
     runtimeTarget: target,
+    runtimeRoot: root,
     envFile,
     consent: {
       participation: true,
@@ -138,6 +140,38 @@ function disposableRuntimeWorkerFixture() {
   });
   return { temporaryRoot, root, home, target, launchWorker };
 }
+
+test("Runtime worker launcher refuses an env file outside its selected root", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "voice-worker-boundary-"));
+  const home = path.join(root, "home");
+  const envFile = path.join(root, ".env");
+  fs.mkdirSync(home);
+  fs.writeFileSync(envFile, "VESTIGIA_PROVIDER=fake\n", "utf8");
+  t.after(() => {
+    const resolved = path.resolve(root);
+    const boundary = path.resolve(os.tmpdir()) + path.sep;
+    assert.ok(resolved.toLowerCase().startsWith(boundary.toLowerCase()));
+    assert.ok(path.basename(resolved).startsWith("voice-worker-boundary-"));
+    fs.rmSync(resolved, { recursive: true, force: true });
+  });
+
+  const options = {
+    pythonExecutable: process.execPath,
+    runtimeTarget: { runtime_id: "voice-live-fixture", home_path: home,
+      resident_id: "fixture-resident", room_id: "voice-fixture" },
+    envFile,
+    consent: { participation: true, external_audio_processing: true, backend_inference: true,
+      audit_retention: true, transcript_retention: false, room_history: false },
+    limits: { duration_seconds: 30, max_delegations: 1, max_model_calls: 1,
+      model_calls_per_delegation: 1, allowance_microusd: 1000,
+      voice_rate_microusd_per_minute: 100, voice_finalization_reserve_seconds: 1,
+      per_model_call_microusd: 100 },
+    archiveFiles: [{ source: "snapshot", path: "Shared/fixture.md", sha256: "f".repeat(64) }],
+  };
+  assert.throws(() => createRuntimeWorkerLauncher({ ...options, runtimeRoot: home }),
+    /runtime_paths_outside_root/);
+  assert.throws(() => createRuntimeWorkerLauncher(options), /runtime_paths_outside_root/);
+});
 
 function fixtureLiveVoiceSettings() {
   const profile = {
@@ -557,4 +591,3 @@ test("Live carries a saved-voice binding through the production Runtime worker a
   assert.equal(env.record.connectionDestroyed, true);
   assert.equal(child.exitCode, 0);
 });
-

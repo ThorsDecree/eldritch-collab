@@ -89,9 +89,30 @@ function minimalEnvironment(pythonExecutable) {
   return env;
 }
 
-function createRuntimeWorkerLauncher({ pythonExecutable, runtimeTarget, envFile, consent, limits,
+function canonicalDirectory(value, name) {
+  try {
+    const resolved = fs.realpathSync(value);
+    if (!fs.statSync(resolved).isDirectory()) throw new Error("not_directory");
+    return resolved;
+  } catch {
+    throw new Error(`invalid_${name}`);
+  }
+}
+
+function canonicalFile(value, name) {
+  try {
+    const resolved = fs.realpathSync(value);
+    if (!fs.statSync(resolved).isFile()) throw new Error("not_file");
+    return resolved;
+  } catch {
+    throw new Error(`invalid_${name}`);
+  }
+}
+
+function createRuntimeWorkerLauncher({ pythonExecutable, runtimeTarget, runtimeRoot, envFile, consent, limits,
   archiveFiles, leaseSeconds = 2, reviewTimeoutMs = 8000 } = {}) {
   if (typeof pythonExecutable !== "string" || !path.isAbsolute(pythonExecutable) ||
+      (runtimeRoot !== undefined && (typeof runtimeRoot !== "string" || !path.isAbsolute(runtimeRoot))) ||
       !exactKeys(runtimeTarget, TARGET_KEYS) ||
       ![runtimeTarget.runtime_id, runtimeTarget.resident_id, runtimeTarget.room_id].every((value) =>
         typeof value === "string" && ID.test(value)) ||
@@ -100,9 +121,13 @@ function createRuntimeWorkerLauncher({ pythonExecutable, runtimeTarget, envFile,
     throw new Error("explicit_runtime_worker_paths_required");
   }
   const target = copyJson(runtimeTarget, "runtime_target");
-  target.home_path = path.resolve(target.home_path);
-  const selectedEnv = path.resolve(envFile);
-  if (!inside(target.home_path, selectedEnv)) throw new Error("runtime_env_file_outside_home");
+  target.home_path = canonicalDirectory(target.home_path, "runtime_home");
+  const selectedRoot = canonicalDirectory(runtimeRoot === undefined ? target.home_path : runtimeRoot,
+    "runtime_root");
+  const selectedEnv = canonicalFile(envFile, "runtime_env_file");
+  if (!inside(selectedRoot, target.home_path) || !inside(selectedRoot, selectedEnv)) {
+    throw new Error("runtime_paths_outside_root");
+  }
   if (!exactKeys(consent, CONSENT_KEYS) || Object.values(consent).some((value) => typeof value !== "boolean") ||
       consent.participation !== true || consent.external_audio_processing !== true ||
       consent.backend_inference !== true || consent.audit_retention !== true) {
@@ -132,6 +157,7 @@ function createRuntimeWorkerLauncher({ pythonExecutable, runtimeTarget, envFile,
       type: "bootstrap",
       identity: copyJson(identity, "runtime_worker_identity"),
       runtime_target: target,
+      runtime_root: selectedRoot,
       env_file: selectedEnv,
       consent: copiedConsent,
       limits: copiedLimits,
@@ -164,4 +190,3 @@ function createRuntimeWorkerLauncher({ pythonExecutable, runtimeTarget, envFile,
 }
 
 module.exports = { createRuntimeWorkerLauncher };
-

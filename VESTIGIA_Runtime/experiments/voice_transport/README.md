@@ -6,7 +6,7 @@ This directory contains an experimental, standalone voice probe. It is not a rel
 
 - `probe.cjs` performs a short Discord send or receive check.
 - `live_probe.cjs` performs a separately consented GPT-Live session in a restricted test channel. It defaults to a stock voice; an optional private profile can select a saved custom voice. A bounded custom-voice canary has run; the participant reported clear, responsive speech. The probe reported a local playback error, so machine delivery remains unknown.
-- `runtime_worker_launcher.cjs` starts a minimized Python worker with an explicit Runtime target, env-file path, consent record, limits, and one to 32 Archive file grants. `runtime_worker.py` binds that session to the governed bridge over bounded JSON-lines IPC. A trusted caller may inject this path into `live_probe.cjs`; the ordinary CLI remains disconnected from Runtime. The standalone canary did not read the Archive or use Runtime tools.
+- `runtime_worker_launcher.cjs` starts a minimized Python worker with an explicit Runtime target, install-root and env-file paths, consent record, limits, and one to 32 Archive file grants. The selected root must contain both the Runtime home and env file; when omitted, the root is the home itself. Paths are canonicalized before launch and checked again in Python. `runtime_worker.py` binds that session to the governed bridge over bounded JSON-lines IPC. A trusted caller may inject this path into `live_probe.cjs`; the ordinary CLI remains disconnected from Runtime. The standalone canary did not read the Archive or use Runtime tools.
 
 Use a dedicated test bot and a private channel with one consenting participant. Make the audio processing, AI-generated speech, and any data retention clear to the participant. The Live probe requests `store: false`; that setting is not a Zero Data Retention guarantee. Check the provider's current data controls and make sure the participant explicitly agrees before sending audio. Do not use another person's voice or recordings without their consent.
 
@@ -49,7 +49,7 @@ Keep the profile, voice description, script hint, provider identifiers, and cred
 
 ## Experimental Runtime worker wiring
 
-Only a trusted host should compose the worker with the Live probe. The launcher's process environment is allowlisted and excludes Discord credentials, provider API keys, `NODE_OPTIONS`, and `PYTHONPATH`; the Python worker reads configuration only from the explicitly selected env file inside the selected Runtime home. No secret value crosses the worker protocol. Bootstrap consent, session identity, limits, and one to 32 pinned Archive file grants are required; this module does not collect consent or choose files for the caller.
+Only a trusted host should compose the worker with the Live probe. The launcher's process environment is allowlisted and excludes Discord credentials, provider API keys, `NODE_OPTIONS`, and `PYTHONPATH`; the Python worker reads configuration only from the explicitly selected env file under the selected Runtime install root. No secret value crosses the worker protocol. Bootstrap consent, session identity, limits, and one to 32 pinned Archive file grants are required; this module does not collect consent or choose files for the caller.
 
 ```js
 const { runLiveProbe } = require("./live_probe.cjs");
@@ -62,7 +62,8 @@ const createDelegation = createRuntimeDelegationFactory({
   launchWorker: createRuntimeWorkerLauncher({
     pythonExecutable: ABSOLUTE_PYTHON_PATH,
     runtimeTarget: EXPLICIT_RUNTIME_TARGET,
-    envFile: ENV_FILE_INSIDE_RUNTIME_HOME,
+    runtimeRoot: EXPLICIT_RUNTIME_INSTALL_ROOT,
+    envFile: ENV_FILE_INSIDE_RUNTIME_ROOT,
     consent: SESSION_CONSENT_RECORD,
     limits: SESSION_LIMITS,
     archiveFiles: EXPLICIT_PINNED_ARCHIVE_FILE_GRANTS,
@@ -91,4 +92,3 @@ When a Runtime worker is connected, `runLiveProbe` waits for its bounded shutdow
 2. Review the integrated session lifecycle and its stop behavior before a separately consented, short Runtime canary. Audience change and consent withdrawal must stop the session; time and request limits must hold; context must be reviewed per turn; output status must distinguish provider acceptance, local playback evidence, and unknown human delivery. The voice profile remains private and separate from Runtime identity instructions.
 
 This experiment remains draft-stage until those Runtime boundaries are implemented and reviewed.
-

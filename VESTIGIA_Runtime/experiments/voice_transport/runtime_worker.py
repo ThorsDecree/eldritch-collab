@@ -37,7 +37,7 @@ from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionLimits  # n
 MAX_FRAME = 128 * 1024
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,200}\Z")
 _BOOTSTRAP_KEYS = {
-    "type", "identity", "runtime_target", "env_file", "consent", "limits",
+    "type", "identity", "runtime_target", "runtime_root", "env_file", "consent", "limits",
     "archive_files", "lease_seconds", "review_timeout_ms",
 }
 _IDENTITY_KEYS = {"sessionId", "guildId", "channelId", "participantId", "botId"}
@@ -86,7 +86,7 @@ class RuntimeVoiceWorker:
                 identity["participantId"] == identity["botId"]):
             raise ValueError("invalid worker identity")
         target = VoiceRuntimeTarget.from_mapping(bootstrap["runtime_target"])
-        if not isinstance(bootstrap["env_file"], str):
+        if not isinstance(bootstrap["runtime_root"], str) or not isinstance(bootstrap["env_file"], str):
             raise ValueError("invalid worker Runtime target")
 
         raw_consent = bootstrap["consent"]
@@ -137,6 +137,7 @@ class RuntimeVoiceWorker:
 
         self.bridge = create_runtime_voice_bridge(
             runtime_target=target,
+            runtime_root=bootstrap["runtime_root"],
             env_file=bootstrap["env_file"],
             scope=self.scope,
             bot_id=self.bot_id,
@@ -302,4 +303,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

@@ -27,6 +27,7 @@ _IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,200}\Z")
 def create_runtime_voice_bridge(
     *,
     runtime_target: VoiceRuntimeTarget,
+    runtime_root: str | Path | None = None,
     env_file: str | Path,
     scope: VoiceScope,
     bot_id: str,
@@ -42,8 +43,9 @@ def create_runtime_voice_bridge(
     """Load exactly the selected Runtime home and bind it to one voice session.
 
     The caller supplies all consent, disclosure, review, audience, limit, and
-    Archive-read decisions. The explicit env file must live inside the selected
-    Runtime home; its contents are never returned or logged by this factory.
+    Archive-read decisions. The explicit Runtime root must contain both the
+    selected home and env file; by default it is the selected home. Env-file
+    contents are never returned or logged by this factory.
     """
     if not isinstance(runtime_target, VoiceRuntimeTarget):
         raise ValueError("an explicit voice Runtime target is required")
@@ -83,15 +85,28 @@ def create_runtime_voice_bridge(
         raise ValueError("transcript and room-history consent require a history disclosure policy")
 
     try:
-        selected_env = Path(env_file).expanduser().resolve(strict=True)
+        raw_env = Path(env_file).expanduser()
+        if not raw_env.is_absolute():
+            raise ValueError("Runtime environment file path must be absolute")
+        selected_env = raw_env.resolve(strict=True)
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         raise ValueError("Runtime environment file is unavailable") from exc
     if not selected_env.is_file():
         raise ValueError("Runtime environment file must be a regular file")
     try:
-        selected_env.relative_to(runtime_target.home_path)
+        raw_root = Path(runtime_root if runtime_root is not None else runtime_target.home_path).expanduser()
+        if not raw_root.is_absolute():
+            raise ValueError("Runtime root path must be absolute")
+        selected_root = raw_root.resolve(strict=True)
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise ValueError("Runtime root is unavailable") from exc
+    if not selected_root.is_dir():
+        raise ValueError("Runtime root must be a directory")
+    try:
+        runtime_target.home_path.relative_to(selected_root)
+        selected_env.relative_to(selected_root)
     except ValueError as exc:
-        raise ValueError("Runtime environment file must be inside the selected Runtime home") from exc
+        raise ValueError("Runtime home and environment file must be inside the selected Runtime root") from exc
 
     runtime = CoreRuntime.from_home(runtime_target.home_path, env_file=selected_env)
     runtime_target.require_match(runtime, scope)
@@ -109,4 +124,3 @@ def create_runtime_voice_bridge(
         history_disclosure_allowed=history_disclosure_allowed,
         lease_seconds=lease_seconds,
     )
-
