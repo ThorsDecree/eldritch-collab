@@ -47,6 +47,22 @@ _SCOPE_KEYS = {
 _CONSENT_KEYS = {field.name for field in fields(VoiceSessionConsent)}
 _LIMIT_KEYS = {field.name for field in fields(VoiceSessionLimits)}
 _ARCHIVE_FILE_KEYS = {"source", "path", "sha256"}
+_STARTUP_STAGES = {"module_ready", "bootstrap_received", "bootstrap_parsed",
+                   "runtime_initializing", "runtime_initialized"}
+
+
+def _emit_startup_stage(stage: str) -> None:
+    if stage not in _STARTUP_STAGES:
+        return
+    try:
+        frame = json.dumps({"type": "worker_stage", "stage": stage},
+                           separators=(",", ":")).encode("utf-8") + b"\n"
+        if len(frame) <= MAX_FRAME:
+            _PROTOCOL_OUTPUT.write(frame)
+            _PROTOCOL_OUTPUT.flush()
+    except Exception:
+        # Startup telemetry is advisory and must not change the worker lifecycle.
+        pass
 
 
 def _object_no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -280,12 +296,17 @@ class RuntimeVoiceWorker:
 def main() -> None:
     worker: RuntimeVoiceWorker | None = None
     try:
+        _emit_startup_stage("module_ready")
         raw = sys.stdin.buffer.readline(MAX_FRAME + 1)
         if not raw:
             return
+        _emit_startup_stage("bootstrap_received")
         digest = hashlib.sha256(raw[:-1] if raw.endswith(b"\n") else raw).hexdigest()
         bootstrap = _parse_frame(raw)
+        _emit_startup_stage("bootstrap_parsed")
+        _emit_startup_stage("runtime_initializing")
         worker = RuntimeVoiceWorker(bootstrap, digest)
+        _emit_startup_stage("runtime_initialized")
         worker.run()
     except Exception:
         if worker is not None:
