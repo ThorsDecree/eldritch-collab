@@ -20,7 +20,7 @@ async function until(predicate) {
 }
 
 function setup({ respond = true, acknowledge = true, shutdownAck = true, delegationsDrained = true,
-  shutdownMs = 1500, reviewMs = 800, reviewRequest = () => false, requiresReview = false } = {}) {
+  shutdownMs = 1500, reviewMs = 800, reviewRequest = () => false, requiresReview = false, reviewCount = 1 } = {}) {
   const child = new EventEmitter();
   child.stdout = new PassThrough();
   child.stdin = new EventEmitter();
@@ -32,7 +32,8 @@ function setup({ respond = true, acknowledge = true, shutdownAck = true, delegat
       child.emit("close", null, "SIGTERM");
     });
   };
-  const seen = [], state = { allowed: true, members: ["human-1", "bot-1"], failures: 0, request: null };
+  const seen = [], state = { allowed: true, members: ["human-1", "bot-1"], failures: 0,
+    request: null, reviewResults: [] };
   let initialized = false;
   const send = (frame) => { if (!child.stdout.destroyed) child.stdout.write(JSON.stringify(frame) + "\n"); };
   child.stdin.write = (raw) => {
@@ -50,7 +51,12 @@ function setup({ respond = true, acknowledge = true, shutdownAck = true, delegat
     }
     if (frame.type === "review_result") {
       state.reviewResult = frame;
-      if (respond && frame.approved) setImmediate(() => send({ type: "result", requestId: state.request.requestId,
+      state.reviewResults.push(frame);
+      if (respond && frame.approved && state.reviewResults.length < reviewCount) {
+        const next = state.reviewResults.length + 1;
+        setImmediate(() => send({ type: "review_request", reviewId: next,
+          preview: exactPreview({ turnId: `turn-${next}`, sha256: "c".repeat(64), content: `Synthetic request ${next}.` }) }));
+      } else if (respond && frame.approved) setImmediate(() => send({ type: "result", requestId: state.request.requestId,
         status: "completed", text: "Synthetic draft." }));
       else if (respond) setImmediate(() => send({ type: "result", requestId: state.request.requestId,
         status: "failed" }));
@@ -77,12 +83,12 @@ function setup({ respond = true, acknowledge = true, shutdownAck = true, delegat
   return { child, channel, seen, state, send };
 }
 
-function exactPreview() {
+function exactPreview({ turnId = "turn-1", sha256 = "b".repeat(64), content = "Synthetic request." } = {}) {
   return {
     cache_breakpoint: null,
     delegation_id: snapshot.delegationId,
     endpoint: "https://api.openai.com/v1/responses",
-    messages: [{ role: "user", content: "Synthetic request." }],
+    messages: [{ role: "user", content }],
     metadata_json: "{}",
     model: "fixture-model",
     model_route: "fixture-route",
@@ -96,8 +102,8 @@ function exactPreview() {
       room_id: "room-1",
       session_id: identity.sessionId,
     },
-    sha256: "b".repeat(64),
-    turn_id: "turn-1",
+    sha256,
+    turn_id: turnId,
   };
 }
 
@@ -209,6 +215,29 @@ test("an approved exact-request review gates and releases a Runtime result", asy
   assert.deepEqual(env.state.reviewResult, {
     type: "review_result", reviewId: 1, approved: true, sha256: exactPreview().sha256,
   });
+  assert.deepEqual(result, { text: "Synthetic draft." });
+  assert.equal(env.state.failures, 0);
+});
+
+test("each provider turn requires its own exact-request approval", async (t) => {
+  const reviewed = [];
+  const env = setup({ requiresReview: true, reviewCount: 2, reviewRequest(preview, context) {
+    reviewed.push({ preview, identity: context.identity });
+    return true;
+  } });
+  t.after(() => env.channel.close());
+
+  const result = await env.channel.run(snapshot, new AbortController().signal);
+
+  assert.deepEqual(reviewed.map(({ preview }) => [preview.turn_id, preview.sha256, preview.messages[0].content]), [
+    ["turn-1", "b".repeat(64), "Synthetic request."],
+    ["turn-2", "c".repeat(64), "Synthetic request 2."],
+  ]);
+  assert.deepEqual(reviewed.map(({ identity: reviewedIdentity }) => reviewedIdentity), [identity, identity]);
+  assert.deepEqual(env.state.reviewResults.map(({ reviewId, approved, sha256 }) => [reviewId, approved, sha256]), [
+    [1, true, "b".repeat(64)],
+    [2, true, "c".repeat(64)],
+  ]);
   assert.deepEqual(result, { text: "Synthetic draft." });
   assert.equal(env.state.failures, 0);
 });
