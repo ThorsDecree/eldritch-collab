@@ -1,12 +1,12 @@
 # Voice Foundry: experimental Discord probe
 
-This directory contains an experimental, standalone voice probe. It is not a released Runtime adapter. The CLI does not connect to Runtime, read the Archive, or save conversation history.
+This directory contains an experimental, standalone voice probe. It is not a released Runtime adapter. The default CLI does not connect to Runtime or read the Archive; the separately opted-in `runtime_canary_operator.cjs` composes the Live probe with a governed Runtime worker. Neither path saves conversation history by default.
 
 ## What the probes do
 
 - `probe.cjs` performs a short Discord send or receive check.
-- `live_probe.cjs` performs a separately consented GPT-Live session in a restricted test channel. It defaults to a stock voice; an optional private profile can select a saved custom voice. A bounded custom-voice canary has run; the participant reported clear, responsive speech. The probe reported a local playback error, so machine delivery remains unknown.
-- `runtime_worker_launcher.cjs` starts a minimized Python worker with an explicit Runtime target, install-root and env-file paths, consent record, limits, and one to 32 Archive file grants. The selected root must contain both the Runtime home and env file; when omitted, the root is the home itself. Paths are canonicalized before launch and checked again in Python. `runtime_worker.py` binds that session to the governed bridge over bounded JSON-lines IPC. A trusted caller may inject this path into `live_probe.cjs`; the ordinary CLI remains disconnected from Runtime. The standalone canary did not read the Archive or use Runtime tools.
+- `live_probe.cjs` performs a separately consented GPT-Live session in a restricted test channel. It defaults to a stock voice; an optional private profile can select a saved custom voice. The voice frontend is instructed to route each participant turn through client delegation before giving a substantive reply.
+- `runtime_worker_launcher.cjs` starts a minimized Python worker with an explicit Runtime target, install-root and env-file paths, consent record, limits, and one to 32 Archive file grants. The selected root must contain both the Runtime home and env file; when omitted, the root is the home itself. Paths are canonicalized before launch and checked again in Python. `runtime_worker.py` binds that session to the governed bridge over bounded JSON-lines IPC. A trusted caller may inject this path into `live_probe.cjs`; the ordinary standalone probe remains disconnected from Runtime.
 
 Use a dedicated test bot and a private channel with one consenting participant. Make the audio processing, AI-generated speech, and any data retention clear to the participant. The Live probe requests `store: false`; that setting is not a Zero Data Retention guarantee. Check the provider's current data controls and make sure the participant explicitly agrees before sending audio. Do not use another person's voice or recordings without their consent.
 
@@ -102,7 +102,7 @@ Starting requires a separate explicit mode and a fresh interactive consent phras
 node runtime_canary_operator.cjs --config .\runtime-canary.local.json --start
 ```
 
-The operator requests `store: false` and sets Runtime transcript and room-history persistence off while retaining session audit metadata. Provider data controls still apply; this is not a Zero Data Retention guarantee. The bounded cost allowance is an estimate, not a provider-side billing cap. The summary reports provider finalization, worker drain, and human delivery separately; `heardByParticipant: unknown` is expected unless a human reports what they heard.
+The operator requests `store: false` and sets Runtime transcript and room-history persistence off while retaining session audit metadata. Provider data controls still apply; this is not a Zero Data Retention guarantee. The bounded cost allowance is an estimate, not a provider-side billing cap. The summary reports provider finalization, worker drain, Runtime request review, and human delivery separately; `heardByParticipant: unknown` is expected unless a human reports what they heard.
 
 ## Merge and Runtime roadmap
 
