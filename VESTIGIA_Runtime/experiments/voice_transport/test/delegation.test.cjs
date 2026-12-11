@@ -32,6 +32,23 @@ test("closing an idle coordinator also closes its backend", () => {
   assert.equal(closes, 1);
 });
 
+test("failure to send the silent delegation update closes before backend work starts", async () => {
+  let calls = 0;
+  const coordinator = new LiveDelegationCoordinator({
+    sessionId: "session_1", guildId: "guild_1", channelId: "channel_1", participantId: "user_1",
+    backend: { readOnly: true, persistsTranscripts: false, async run() { calls++; return { text: "no" }; } },
+    send() { throw new Error("transport closed"); },
+    isAuthorized: () => true,
+    settleMs: 0,
+  });
+  coordinator.handle(transcript("evt_1", "Find the fixture", 100, 300));
+  coordinator.handle(delegation());
+  await wait();
+  assert.equal(coordinator.closed, true);
+  assert.equal(coordinator.closeReason, "send_failed");
+  assert.equal(calls, 0);
+});
+
 test("a delayed transcript is assembled in delivery order with uncertain spoken delivery", async () => {
   const { coordinator, observed } = setup();
   coordinator.handle(transcript("evt_1", "Find ", 100, 300));
@@ -48,10 +65,16 @@ test("a delayed transcript is assembled in delivery order with uncertain spoken 
   assert.deepEqual(request.fragments.map((x) => x.eventId), ["evt_1", "evt_2", "evt_3"]);
   assert.equal(request.fragments.filter((x) => x.kind === "participant_transcript").map((x) => x.text).join(""), "Find the lantern");
   assert.equal(request.fragments.find((x) => x.kind === "generated_audio_transcript").delivery, "unknown");
-  assert.equal(observed.sends.length, 1);
-  assert.match(observed.sends[0].event_id, /^voice_commentary_/);
-  assert.equal(observed.sends[0].delegation_id, "del_1");
-  assert.equal(observed.sends[0].content, "The fixture says hello.");
+  assert.equal(observed.sends.length, 2);
+  const thinking = observed.sends.find((event) => event.type === "session.thinking.append");
+  const commentary = observed.sends.find((event) => event.type === "session.commentary.append");
+  assert.match(thinking.event_id, /^voice_thinking_/);
+  assert.equal(thinking.delegation_id, "del_1");
+  assert.equal(thinking.content, "");
+  assert.match(commentary.event_id, /^voice_commentary_/);
+  assert.equal(commentary.delegation_id, "del_1");
+  assert.equal(commentary.content, "The fixture says hello.");
+  assert.ok(observed.sends.indexOf(thinking) < observed.sends.indexOf(commentary));
   const state = coordinator.delegations.get("del_1");
   assert.deepEqual(state.commentaryEvents.map((event) => event.status), ["sent_to_transport"]);
   assert.deepEqual(coordinator.deliverySummary(), {
@@ -60,7 +83,7 @@ test("a delayed transcript is assembled in delivery order with uncertain spoken 
     generatedOutputTranscriptDelivery: "unknown",
     heardByParticipant: "unknown",
   });
-  coordinator.handle({ type: "session.commentary.appended", client_event_id: observed.sends[0].event_id });
+  coordinator.handle({ type: "session.commentary.appended", client_event_id: commentary.event_id });
   assert.deepEqual(state.commentaryEvents.map((event) => event.status), ["provider_accepted"]);
   assert.equal(coordinator.fragments.find((x) => x.kind === "generated_audio_transcript").delivery, "unknown");
   assert.equal(coordinator.deliverySummary().heardByParticipant, "unknown");
@@ -74,7 +97,7 @@ test("an unacknowledged commentary append stays unknown after close and ignores 
   coordinator.handle(delegation());
   await wait();
   const request = coordinator.delegations.get("del_1");
-  const eventId = observed.sends[0].event_id;
+  const eventId = observed.sends.find((event) => event.type === "session.commentary.append").event_id;
   coordinator.close("interrupted");
   assert.deepEqual(request.commentaryEvents.map((event) => event.status), ["unknown_at_close"]);
   coordinator.handle({ type: "session.commentary.appended", client_event_id: eventId });
@@ -91,6 +114,7 @@ test("duplicate event and delegation IDs never repeat backend inference", async 
   await wait();
   coordinator.handle(delegation());
   assert.equal(observed.calls.length, 1);
+  assert.equal(observed.sends.filter((event) => event.type === "session.thinking.append").length, 1);
   assert.equal(observed.calls[0].request.fragments.length, 1);
   coordinator.close();
 });
@@ -101,6 +125,8 @@ test("fresh input keeps whitespace fragments but silence alone cannot delegate",
   a.coordinator.handle(delegation("del_silent", 10));
   await wait();
   assert.equal(a.observed.calls.length, 0);
+  assert.equal(a.observed.sends.some((event) => event.type === "session.thinking.append"), true);
+  assert.equal(a.observed.sends.some((event) => event.type === "session.commentary.append"), true);
   a.coordinator.close();
 
   const b = setup();
@@ -121,7 +147,7 @@ test("missing fresh words and late old fragments cannot trigger a second request
   coordinator.handle(delegation());
   await wait();
   assert.equal(observed.calls.length, 0);
-  assert.match(observed.sends[0].content, /missed/);
+  assert.match(observed.sends.find((event) => event.type === "session.commentary.append").content, /missed/);
   coordinator.handle(transcript("evt_old", "delayed first request", 100, 300));
   coordinator.handle(delegation("del_2", 2500));
   await wait();
@@ -134,7 +160,7 @@ test("missing fresh words and late old fragments cannot trigger a second request
   coordinator.handle(delegation("del_4", 4000));
   await wait();
   assert.equal(observed.calls.length, 1);
-  assert.match(observed.sends.at(-1).content, /missed/);
+  assert.match(observed.sends.filter((event) => event.type === "session.commentary.append").at(-1).content, /missed/);
   coordinator.close();
 });
 
@@ -150,13 +176,13 @@ test("busy and out-of-order delegations do not reuse speech", async () => {
   await wait();
   coordinator.handle(transcript("evt_2", "second", 1100, 1200));
   coordinator.handle(delegation("del_2", 1500));
-  assert.match(observed.sends[0].content, /still working/);
+  assert.match(observed.sends.find((event) => event.type === "session.commentary.append").content, /still working/);
   finish({ text: "first result" });
   await wait();
   coordinator.handle(delegation("del_3", 2000));
   await wait();
   assert.equal(calls.length, 1);
-  assert.match(observed.sends.at(-1).content, /missed/);
+  assert.match(observed.sends.filter((event) => event.type === "session.commentary.append").at(-1).content, /missed/);
   coordinator.handle(delegation("del_4", 1900));
   assert.equal(coordinator.closeReason, "out_of_order_delegation");
 });
@@ -168,7 +194,7 @@ test("a backend that persists transcripts requires separate retention consent", 
   coordinator.handle(transcript("evt_1", "Hello", 100, 300)); coordinator.handle(delegation());
   await wait();
   assert.equal(calls, 0);
-  assert.match(observed.sends[0].content, /retention/);
+  assert.match(observed.sends.find((event) => event.type === "session.commentary.append").content, /retention/);
   coordinator.close();
 });
 
@@ -184,7 +210,7 @@ test("closing the session aborts a pending backend and suppresses its late resul
   assert.equal(signal.aborted, true);
   finish({ text: "Late result" });
   await wait();
-  assert.deepEqual(observed.sends, []);
+  assert.equal(observed.sends.some((event) => event.type === "session.commentary.append"), false);
 });
 
 test("loss of authorization suppresses a backend result", async () => {
@@ -196,7 +222,7 @@ test("loss of authorization suppresses a backend result", async () => {
   gate.allowed = false;
   finish({ text: "A private result" });
   await wait();
-  assert.deepEqual(observed.sends, []);
+  assert.equal(observed.sends.some((event) => event.type === "session.commentary.append"), false);
   coordinator.close();
 });
 
@@ -209,7 +235,8 @@ test("conflicting event IDs fail closed and oversized results are never partiall
   const b = setup({ backend: { readOnly: true, persistsTranscripts: false, async run() { return { text: "x".repeat(481) }; } } });
   b.coordinator.handle(transcript("evt_1", "read", 1, 2)); b.coordinator.handle(delegation());
   await wait();
-  assert.match(b.observed.sends[0].content, /too long/);
-  assert.equal(b.observed.sends[0].content.includes("x".repeat(40)), false);
+  const commentary = b.observed.sends.find((event) => event.type === "session.commentary.append");
+  assert.match(commentary.content, /too long/);
+  assert.equal(commentary.content.includes("x".repeat(40)), false);
   b.coordinator.close();
 });
