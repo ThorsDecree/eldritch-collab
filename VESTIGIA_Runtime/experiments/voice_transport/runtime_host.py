@@ -24,6 +24,16 @@ from vestigia.voice_governor import VoiceSessionConsent, VoiceSessionLimits
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,200}\Z")
 
 
+def _report_startup_stage(callback: Callable[[str], None] | None, stage: str) -> None:
+    if callback is None:
+        return
+    try:
+        callback(stage)
+    except Exception:
+        # Startup telemetry is advisory and must not affect bridge construction.
+        pass
+
+
 def create_runtime_voice_bridge(
     *,
     runtime_target: VoiceRuntimeTarget,
@@ -39,6 +49,7 @@ def create_runtime_voice_bridge(
     emit: Callable[[dict], None],
     history_disclosure_allowed: Callable[[VoiceScope, tuple[VoiceEvidence, ...]], bool] | None = None,
     lease_seconds: float = 2.0,
+    startup_stage: Callable[[str], None] | None = None,
 ) -> GovernedSessionBridge:
     """Load exactly the selected Runtime home and bind it to one voice session.
 
@@ -108,7 +119,9 @@ def create_runtime_voice_bridge(
     except ValueError as exc:
         raise ValueError("Runtime home and environment file must be inside the selected Runtime root") from exc
 
+    _report_startup_stage(startup_stage, "runtime_home_initializing")
     runtime = CoreRuntime.from_home(runtime_target.home_path, env_file=selected_env)
+    _report_startup_stage(startup_stage, "runtime_home_initialized")
     runtime_target.require_match(runtime, scope)
     return GovernedSessionBridge(
         runtime,
