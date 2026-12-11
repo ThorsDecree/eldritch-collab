@@ -2,6 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -9,6 +10,8 @@ const { PassThrough } = require("node:stream");
 const { runLiveProbe } = require("../live_probe.cjs");
 const { LiveDelegationCoordinator } = require("../delegation.cjs");
 const { createRuntimeDelegationFactory } = require("../runtime_delegation.cjs");
+const { createRuntimeWorkerLauncher } = require("../runtime_worker_launcher.cjs");
+const { buildLiveVoiceSessionSettings, profileDigest } = require("../voice_profile.cjs");
 const { launchSyntheticWorker } = require("./fixture_worker_launcher.cjs");
 
 const GUILD = "100000000000000001", CHANNEL = "100000000000000002";
@@ -77,6 +80,97 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
   }
   return { record, deps: { Client: FakeClient, OpusScript: FakeDecoder, voice: transport,
     WebSocket: FakeSocket, ChannelType: { GuildVoice: 2 }, log, closeTimeoutMs: 15 } };
+}
+
+function disposableRuntimeWorkerFixture() {
+  const temporaryRoot = fs.realpathSync(os.tmpdir());
+  const root = fs.mkdtempSync(path.join(temporaryRoot, "voice-live-runtime-"));
+  const home = path.join(root, "home");
+  const envFile = path.join(home, "voice-test.env");
+  const runtimeSource = path.resolve(__dirname, "..", "..", "..", "src");
+  const python = process.env.VOICE_BRIDGE_TEST_PYTHON || "python";
+  const pythonProbe = spawnSync(python, ["-c", "import sys; print(sys.executable)"], {
+    env: process.env, encoding: "utf8", timeout: 10000,
+  });
+  assert.equal(pythonProbe.status, 0, "could not resolve the test Python executable");
+  const pythonExecutable = pythonProbe.stdout.trim();
+  assert.ok(path.isAbsolute(pythonExecutable), "Runtime worker launcher requires an absolute Python executable");
+  const initialized = spawnSync(pythonExecutable, ["-c",
+    "import sys; sys.path.insert(0, sys.argv[1]); from vestigia.home import initialize_home; " +
+    "initialize_home(sys.argv[2], name='Voice Live Fixture', resident_id='fixture-resident', room_id='voice-fixture')",
+    runtimeSource, home], { env: process.env, encoding: "utf8", timeout: 15000 });
+  assert.equal(initialized.status, 0, `could not initialize the disposable Runtime home: ${initialized.stderr}`);
+  fs.writeFileSync(envFile,
+    "VESTIGIA_PROVIDER=fake\nVESTIGIA_MODEL_DEFAULT=voice-fixture-model\n" +
+    "VESTIGIA_CURATION_ENABLED=false\nVESTIGIA_CONTEXT_MCP_ENABLED=false\n", "utf8");
+
+  const target = {
+    runtime_id: "voice-live-fixture",
+    home_path: home,
+    resident_id: "fixture-resident",
+    room_id: "voice-fixture",
+  };
+  const launchWorker = createRuntimeWorkerLauncher({
+    pythonExecutable,
+    runtimeTarget: target,
+    envFile,
+    consent: {
+      participation: true,
+      external_audio_processing: true,
+      backend_inference: true,
+      audit_retention: true,
+      transcript_retention: false,
+      room_history: false,
+    },
+    limits: {
+      duration_seconds: 30,
+      max_delegations: 2,
+      max_model_calls: 4,
+      model_calls_per_delegation: 2,
+      allowance_microusd: 5000,
+      voice_rate_microusd_per_minute: 1200,
+      voice_finalization_reserve_seconds: 10,
+      per_model_call_microusd: 1000,
+    },
+    archiveFiles: [{ source: "snapshot", path: "Shared/unused-fixture.md", sha256: "f".repeat(64) }],
+    leaseSeconds: 1,
+    reviewTimeoutMs: 4000,
+  });
+  return { temporaryRoot, root, home, target, launchWorker };
+}
+
+function fixtureLiveVoiceSettings() {
+  const profile = {
+    schemaVersion: 1,
+    profileId: "voice-profile-fixture",
+    residentId: "fixture-resident",
+    revision: 1,
+    displayName: "Fixture Voice",
+    voiceDescription: "A synthetic adult voice for integration testing.",
+    scriptHint: null,
+    auditionPassage: null,
+    promptAuthoring: { mode: "written", controls: null },
+    authorship: {
+      state: "resident_authored",
+      authorId: "fixture-resident",
+      authoredAt: "2026-12-11T00:00:00Z",
+    },
+    providerBindings: [],
+  };
+  const digest = profileDigest(profile);
+  profile.providerBindings.push({
+    bindingId: "fixture-live-binding",
+    provider: "openai",
+    apiFamily: "gpt-live",
+    sessionModel: "gpt-live-1.1",
+    voiceId: "voice_fixture",
+    profileRevision: 1,
+    profileSha256: digest,
+    status: "active",
+    boundAt: "2026-12-11T00:00:00Z",
+  });
+  return buildLiveVoiceSessionSettings(profile, "fixture-live-binding",
+    "This is a synthetic AI-generated voice integration test. Respond briefly and naturally.");
 }
 
 test("Live streams only after session.started and closes with confirmed usage", async () => {
@@ -342,5 +436,125 @@ test("Live delegation crosses RuntimeChannel into a disposable Runtime and retur
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   assert.ok(child.exitCode !== null || child.signalCode !== null, "synthetic Runtime worker did not stop");
+});
+
+test("Live carries a saved-voice binding through the production Runtime worker and drains on consent withdrawal", async (t) => {
+  const env = fakeEnvironment();
+  const fixture = disposableRuntimeWorkerFixture();
+  const consent = new AbortController();
+  let child, coordinator, workerFailed = false, sentInput = false;
+  const reviewed = [];
+  const expectedIdentity = {
+    sessionId: "session_fake",
+    guildId: GUILD,
+    channelId: CHANNEL,
+    participantId: PERSON,
+    botId: BOT,
+  };
+  t.after(async () => {
+    if (coordinator) {
+      coordinator.close("test_cleanup");
+      try { await coordinator.backend?.close(); } catch {}
+    }
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await Promise.race([
+        new Promise((resolve) => child.once("close", resolve)),
+        new Promise((resolve) => setTimeout(resolve, 3000)),
+      ]);
+    }
+    const resolved = path.resolve(fixture.root);
+    const boundary = path.resolve(fixture.temporaryRoot) + path.sep;
+    assert.ok(resolved.toLowerCase().startsWith(boundary.toLowerCase()));
+    assert.ok(path.basename(resolved).startsWith("voice-live-runtime-"));
+    fs.rmSync(resolved, { recursive: true, force: true });
+  });
+
+  const createDelegation = createRuntimeDelegationFactory({
+    launchWorker(args) { child = fixture.launchWorker(args); return child; },
+    reviewRequest(preview, context) {
+      reviewed.push({ preview, identity: context.identity });
+      return preview?.scope?.provider === "openai_live" &&
+        preview.scope.resident_id === fixture.target.resident_id &&
+        preview.scope.room_id === fixture.target.room_id &&
+        preview.messages.some((message) => message.content.includes("Find the lantern"));
+    },
+    settleMs: 1,
+    channelOptions: { startupMs: 12000, requestMs: 10000 },
+  });
+  env.deps.createDelegation = (args) => {
+    coordinator = createDelegation({
+      ...args,
+      onFailure() { workerFailed = true; args.onFailure(); },
+    });
+    return coordinator;
+  };
+  env.deps.liveSessionSettings = fixtureLiveVoiceSettings();
+  env.deps.openaiProjectId = "project_fixture";
+  env.deps.consentSignal = consent.signal;
+  env.record.autoCommentaryAck = true;
+  env.deps.log = (message) => {
+    env.record.logs.push(message);
+    if (sentInput) return;
+    sentInput = true;
+    setImmediate(() => {
+      env.record.inputStream.write(Buffer.from([1]));
+      const emit = (event) => env.record.socket.emit("message", Buffer.from(JSON.stringify(event)));
+      emit({ type: "session.input_transcript.delta", event_id: "live-runtime-input",
+        delta: "Find the lantern", start_ms: 10, end_ms: 100 });
+      emit({ type: "session.delegation.created", offset_ms: 110,
+        delegation: { id: "live-runtime-delegation", target: "client" } });
+    });
+  };
+
+  const running = runLiveProbe({ ...options, seconds: 30 }, "discord-fake", "openai-fake", env.deps);
+  const replyDeadline = Date.now() + 15000;
+  let commentary;
+  while (!commentary) {
+    commentary = env.record.messages.find((event) => event.type === "session.commentary.append");
+    if (commentary) break;
+    if (workerFailed) throw new Error("production Runtime worker failed before replying");
+    if (Date.now() >= replyDeadline) throw new Error("production Runtime worker reply did not reach Live");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(commentary.delegation_id, "live-runtime-delegation");
+  assert.match(commentary.content, /^\[fake-provider\] Received:/);
+  assert.match(commentary.content, /Find the lantern/);
+  const startEvent = env.record.messages.find((event) => event.type === "session.start");
+  assert.equal(startEvent.session.model, "gpt-live-1.1");
+  assert.equal(startEvent.session.audio.output.voice.id, "voice_fixture");
+  assert.equal(env.record.headers["OpenAI-Project"], "project_fixture");
+  assert.equal(reviewed.length, 1);
+  assert.equal(reviewed[0].preview.delegation_id, "live-runtime-delegation");
+  assert.equal(reviewed[0].preview.scope.resident_id, fixture.target.resident_id);
+  assert.equal(reviewed[0].preview.scope.room_id, fixture.target.room_id);
+  assert.equal(reviewed[0].preview.messages.some((message) => message.content.includes("Find the lantern")), true);
+  assert.deepEqual(reviewed[0].identity, expectedIdentity);
+
+  env.record.socket.emit("message", Buffer.from(JSON.stringify({
+    type: "session.output_audio.delta",
+    delta: Buffer.alloc(100, 1).toString("base64"),
+  })));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  consent.abort();
+  const result = await running;
+
+  assert.equal(workerFailed, false);
+  assert.equal(result.reason, "consent_withdrawn");
+  assert.equal(result.started, true);
+  assert.equal(result.finalized, true);
+  assert.equal(result.outputChunks, 1);
+  assert.equal(result.deliveryEvidence.heardByParticipant, "unknown");
+  assert.deepEqual(result.runtimeWorkerShutdown.ack, {
+    bridge_closed: true,
+    delegations_drained: true,
+  });
+  assert.equal(result.runtimeWorkerShutdown.timedOut, false);
+  assert.equal(result.runtimeWorkerShutdown.childExited, true);
+  assert.equal(result.runtimeWorkerShutdown.childClosed, true);
+  assert.deepEqual(result.deliveryEvidence.runtimeWorkerShutdown, result.runtimeWorkerShutdown);
+  assert.equal(env.record.messages.at(-1).type, "session.close");
+  assert.equal(env.record.connectionDestroyed, true);
+  assert.equal(child.exitCode, 0);
 });
 

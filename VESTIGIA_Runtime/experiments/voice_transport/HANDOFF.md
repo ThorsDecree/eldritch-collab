@@ -1,6 +1,6 @@
 # Voice Foundry checkpoint
 
-Updated 2026-12-10 after PR [#162](https://github.com/ThorsDecree/eldritch-collab/pull/162) merged. This remains an experimental effort, not a released Runtime feature.
+Updated 2026-12-11 during PR [#164](https://github.com/ThorsDecree/eldritch-collab/pull/164) worker-integration work. This remains an experimental effort, not a released Runtime feature.
 
 ## Current status
 
@@ -9,11 +9,12 @@ Updated 2026-12-10 after PR [#162](https://github.com/ThorsDecree/eldritch-colla
 - Jeff reports that Liora authored and approved a provider-side voice candidate. A private local profile binds her exact description and original script hint to that candidate and profile digest. The exact text and provider/project identifiers remain outside the repository. This is not a Runtime binding.
 - The custom probe takes the creating project through local configuration and sends the project header. A bounded standalone custom-voice canary has since run through session startup. Jeff reports that the generated voice sounded right, was responsive, and was heard clearly. The probe stopped with a local playback-error status, so machine-reported delivery remains unknown; no local audio or transcript was saved.
 - The canary remained separate from Runtime. It verifies the standalone voice path, not Runtime identity, Archive context, or Runtime tool access.
+- A synthetic integration now composes profile-bound GPT-Live settings, `runLiveProbe`, the production Python worker, and a disposable Runtime home using fake transports and the fake Runtime provider. It verifies exact-request review, the returned Runtime response, consent-withdrawal shutdown, and worker drain. It does not use Liora's private profile, live credentials, Discord, or OpenAI, and is not an actual Runtime voice canary.
 
 ## Next steps
 
-1. The opt-in host now has a minimized worker launcher, bounded JSON-lines IPC, digest-bound bootstrap, audience leases, exact-request review replies, reviewer cancellation on timeout, and a bounded shutdown handshake. `runLiveProbe` waits for the worker's exit and stdio closure and reports incomplete drain as failure. The standalone CLI remains disconnected. CI/review must exercise worker launch, malformed frames, review timeout, cancellation, and shutdown drain before any Runtime canary.
-2. `runLiveProbe` now accepts a trusted host-provided consent-withdrawal `AbortSignal`; aborting it stops audio, closes Runtime delegation, and requests provider finalization. Review this path with audience changes, time/request limits, per-turn context review, and delivery evidence before a short Runtime canary. Delivery evidence keeps provider acceptance, local playback observations, and unknown human delivery distinct.
+1. CI has exercised production worker launch, malformed frames, review timeout, cancellation, and shutdown drain, and the synthetic Live-to-Runtime integration now runs through the production worker. The standalone CLI remains disconnected; no real Runtime voice session has run.
+2. Before an actual Runtime canary, prepare an explicit operator invocation that binds the private resident-approved voice profile to the selected Runtime home and env file, keeps transcript and room-history retention disabled, uses a private channel with the consenting participant and test bot only, enforces short time/request/model-call limits, and presents each exact Runtime request for approval. Verify credentials and project routing without recording their values. Run only after present session consent, then inspect provider usage, playback evidence, worker drain, and any human report separately; provider acceptance does not establish that anyone heard a particular response.
 
 Public checkpoint material omits the exact prompt, script hint, provider identifiers, credentials, and granular private test details.
 
