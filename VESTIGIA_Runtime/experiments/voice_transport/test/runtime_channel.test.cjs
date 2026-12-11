@@ -251,10 +251,22 @@ test("a worker acknowledges shutdown after its session drains", async () => {
   await until(() => channel.shutdownAck !== null);
   assert.deepEqual(channel.shutdownAck, { bridge_closed: true, delegations_drained: true });
   assert.deepEqual(await shutdown, { ack: { bridge_closed: true, delegations_drained: true },
-    timedOut: false, childExited: true, childClosed: true });
+    timedOut: false, childExited: true, childClosed: true, workerHello: true, workerReady: true,
+    failureCode: null });
   await wait(10);
   assert.equal(channel.shutdownTimedOut, false);
   assert.equal(child.killed, undefined);
+});
+
+test("shutdown evidence retains a bounded worker failure code and readiness", async () => {
+  const { channel, send } = setup({ shutdownMs: 300 });
+  await channel.readyPromise;
+  send({ type: "stop", reason: "worker_error" });
+  const shutdown = await channel.shutdownPromise;
+  assert.equal(shutdown.workerHello, true);
+  assert.equal(shutdown.workerReady, true);
+  assert.equal(shutdown.failureCode, "worker_stop:worker_error");
+  assert.equal(shutdown.timedOut, false);
 });
 
 test("the parent enforces its kill deadline when shutdown is unacknowledged or undrained", async () => {

@@ -53,6 +53,7 @@ class RuntimeChannel {
     this.shutdownTimer = null;
     this.shutdownSettled = false;
     this.shutdownResult = null;
+    this.failureCode = null;
     this.shutdownPromise = new Promise((resolve) => { this.resolveShutdown = resolve; });
     this.ready = false;
     this.hello = false;
@@ -70,24 +71,24 @@ class RuntimeChannel {
     // A channel may fail before the coordinator submits a request.
     this.readyPromise.catch(() => {});
     child.stdout.on("data", (chunk) => this._data(chunk));
-    child.stdout.on("error", () => this._fail());
-    child.stdout.on("end", () => this._fail());
-    child.stdin.on("error", () => this._fail());
-    child.stdin.on("close", () => this._fail());
+    child.stdout.on("error", () => this._fail("worker_stdout_error"));
+    child.stdout.on("end", () => this._fail("worker_stdout_ended"));
+    child.stdin.on("error", () => this._fail("worker_stdin_error"));
+    child.stdin.on("close", () => this._fail("worker_stdin_closed"));
     child.stdin.on("drain", () => { this.backpressureSince = null; });
-    child.on("error", () => this._fail());
+    child.on("error", () => this._fail("worker_process_error"));
     child.on("exit", () => {
       this.childExited = true;
-      if (!this.closing) this._fail();
+      if (!this.closing) this._fail("worker_exited_unexpectedly");
     });
     child.on("close", () => {
       this.childExited = true;
       this.childClosed = true;
       clearTimeout(this.shutdownTimer);
       if (this.closing) this._finishShutdown();
-      else this._fail();
+      else this._fail("worker_closed_unexpectedly");
     });
-    this.startupTimer = setTimeout(() => this._fail(), startupMs);
+    this.startupTimer = setTimeout(() => this._fail("worker_startup_timeout"), startupMs);
     this.heartbeatTimer = setInterval(() => this._heartbeat(), heartbeatMs);
     this._heartbeat();
   }
@@ -164,7 +165,7 @@ class RuntimeChannel {
       }
       let message;
       try { message = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line)); }
-      catch { return this._fail(); }
+      catch { return this._fail("invalid_worker_frame"); }
       if (!this._message(message)) return;
     }
     if (this.buffer.length > MAX_FRAME) {
@@ -174,7 +175,9 @@ class RuntimeChannel {
   }
 
   _message(message) {
-    if (!message || typeof message !== "object" || Array.isArray(message)) { this._fail(); return false; }
+    if (!message || typeof message !== "object" || Array.isArray(message)) {
+      this._fail("invalid_worker_message"); return false;
+    }
     const keys = Object.keys(message).sort().join(",");
     if (this.closing) {
       if (!this.shutdownTimedOut && this.shutdownAck === null && message.type === "shutdown_ack" &&
@@ -212,7 +215,8 @@ class RuntimeChannel {
       return this._review(message);
     }
     if (message.type === "stop" && keys === "reason,type" && typeof message.reason === "string") {
-      this._fail(); return false;
+      const reason = /^[A-Za-z0-9_.:-]{1,80}$/.test(message.reason) ? message.reason : "unspecified";
+      this._fail(`worker_stop:${reason}`); return false;
     }
     if (message.type === "result" && this.pending && message.requestId === this.pending.id &&
         (keys === "requestId,status,type" || keys === "requestId,status,text,type") &&
@@ -229,7 +233,7 @@ class RuntimeChannel {
       else pending.reject(new Error("runtime_request_unavailable"));
       return true;
     }
-    this._fail();
+    this._fail("unexpected_worker_message");
     return false;
   }
 
@@ -315,8 +319,9 @@ class RuntimeChannel {
     }
   }
 
-  _fail() {
+  _fail(code = "runtime_channel_failure") {
     if (this.closed) return;
+    this.failureCode = /^[A-Za-z0-9_.:-]{1,100}$/.test(code) ? code : "runtime_channel_failure";
     this.close();
     try { this.onFatal(); } catch {}
   }
@@ -330,6 +335,9 @@ class RuntimeChannel {
       timedOut: this.shutdownTimedOut,
       childExited: this.childExited,
       childClosed: this.childClosed,
+      workerHello: this.hello,
+      workerReady: this.ready,
+      failureCode: this.failureCode,
     };
     this.resolveShutdown(this.shutdownResult);
   }
