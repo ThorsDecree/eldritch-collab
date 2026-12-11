@@ -48,7 +48,8 @@ _CONSENT_KEYS = {field.name for field in fields(VoiceSessionConsent)}
 _LIMIT_KEYS = {field.name for field in fields(VoiceSessionLimits)}
 _ARCHIVE_FILE_KEYS = {"source", "path", "sha256"}
 _STARTUP_STAGES = {"module_ready", "bootstrap_received", "bootstrap_parsed",
-                   "runtime_initializing", "runtime_initialized"}
+                   "runtime_initializing", "runtime_home_initializing",
+                   "runtime_home_initialized", "runtime_initialized"}
 
 
 def _emit_startup_stage(stage: str) -> None:
@@ -165,6 +166,7 @@ class RuntimeVoiceWorker:
             emit=self._emit,
             history_disclosure_allowed=self._history_disclosure_allowed,
             lease_seconds=float(lease_seconds),
+            startup_stage=_emit_startup_stage,
         )
 
     def _emit(self, message: dict[str, Any]) -> None:
