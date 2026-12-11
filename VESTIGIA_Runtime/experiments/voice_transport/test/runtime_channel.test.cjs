@@ -276,13 +276,14 @@ test("startup timeout retains the last bounded worker bootstrap stage", async ()
   env.send({ type: "worker_stage", stage: "bootstrap_received" });
   env.send({ type: "worker_stage", stage: "bootstrap_parsed" });
   env.send({ type: "worker_stage", stage: "runtime_initializing" });
+  env.send({ type: "worker_stage", stage: "runtime_home_initializing" });
 
   await until(() => env.channel.closed);
   const result = await env.channel.shutdownPromise;
   assert.equal(result.failureCode, "worker_startup_timeout");
   assert.equal(result.workerHello, false);
   assert.equal(result.workerReady, false);
-  assert.equal(result.workerStage, "runtime_initializing");
+  assert.equal(result.workerStage, "runtime_home_initializing");
 });
 
 test("the parent enforces its kill deadline when shutdown is unacknowledged or undrained", async () => {
