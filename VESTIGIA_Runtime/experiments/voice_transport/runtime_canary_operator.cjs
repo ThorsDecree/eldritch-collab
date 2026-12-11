@@ -259,19 +259,24 @@ async function runPreparedCanary(prepared, {
       reviewTimeoutMs: config.runtime.reviewTimeoutMs,
     });
     let reviewedRequests = 0, approvedRequests = 0, workerLaunches = 0;
+    const reviewOutcomes = [];
     const createDelegation = createRuntimeDelegationFactory({
       launchWorker(args) { workerLaunches++; return launchWorker(args); },
       reviewRequest: async (preview, { signal }) => {
         if (signal?.aborted || !preview || typeof preview.sha256 !== "string") return false;
         reviewedRequests++;
+        const outcome = { delegationId: preview.delegation_id, turnId: preview.turn_id, decision: "pending" };
+        reviewOutcomes.push(outcome);
         write("\nExact Runtime request for approval (shown in memory; this host does not save it):\n");
         write(`${JSON.stringify(preview, null, 2)}\n`);
         try {
           const approval = await rl.question(`Type APPROVE ${preview.sha256} to send this exact request: `, { signal });
-          const approved = approval.trim() === `APPROVE ${preview.sha256}` && !signal?.aborted;
+          const matchesDigest = approval.trim() === `APPROVE ${preview.sha256}`;
+          const approved = matchesDigest && !signal?.aborted;
+          outcome.decision = signal?.aborted ? "cancelled" : (matchesDigest ? "approved" : "denied");
           if (approved) approvedRequests++;
           return approved;
-        } catch { return false; }
+        } catch { outcome.decision = signal?.aborted ? "cancelled" : "unavailable"; return false; }
       },
       channelOptions: { startupMs: 12000, requestMs: 15000 },
     });
@@ -290,11 +295,17 @@ async function runPreparedCanary(prepared, {
       estimatedUsageCents: result.latestUsageSeconds === null ? null :
         Number((result.latestUsageSeconds * 5 / 60).toFixed(3)),
       heardByParticipant: result.deliveryEvidence?.heardByParticipant ?? "unknown",
+      voiceEvidence: {
+        clientDelegationsObserved: result.clientDelegationsObserved ?? 0,
+        commentaryAppends: result.deliveryEvidence?.commentaryAppends ?? null,
+        delegations: result.deliveryEvidence?.delegations ?? [],
+      },
       providerErrorCode: result.errorCode ?? null,
       localErrors: Array.isArray(result.localErrors) ? result.localErrors.slice(0, 4) : [],
       runtimeWorkerShutdown: result.runtimeWorkerShutdown,
       reviewedRequests,
       approvedRequests,
+      reviewOutcomes: reviewOutcomes.map((outcome) => ({ ...outcome })),
       workerLaunches,
     };
   } finally {

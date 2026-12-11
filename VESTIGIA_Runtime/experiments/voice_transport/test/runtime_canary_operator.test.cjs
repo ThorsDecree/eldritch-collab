@@ -134,6 +134,8 @@ test("canary summary preserves bounded transport and provider error codes", asyn
   });
   assert.equal(result.providerErrorCode, null);
   assert.deepEqual(result.localErrors, localErrors);
+  assert.deepEqual(result.voiceEvidence.delegations, []);
+  assert.deepEqual(result.reviewOutcomes, []);
 });
 
 test("operator requires an explicit start or preflight mode", () => {

@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 const { RuntimeChannel } = require("../runtime_channel.cjs");
+const { LiveDelegationCoordinator } = require("../delegation.cjs");
 
 const identity = { sessionId: "session-1", guildId: "guild-1", channelId: "channel-1",
   participantId: "human-1", botId: "bot-1" };
@@ -116,6 +117,41 @@ test("a fresh observed audience can use a single private worker", async (t) => {
   assert.deepEqual(seen.find((frame) => frame.type === "lease").members, ["human-1", "bot-1"]);
   assert.deepEqual(state.request.snapshot, snapshot);
   assert.equal(state.failures, 0);
+});
+
+test("session hard-stop cancels pending Runtime work without marking the channel fatal", async (t) => {
+  const env = setup({ respond: false });
+  const sent = [];
+  const coordinator = new LiveDelegationCoordinator({
+    sessionId: identity.sessionId,
+    guildId: identity.guildId,
+    channelId: identity.channelId,
+    participantId: identity.participantId,
+    backend: env.channel,
+    send: (event) => sent.push(event),
+    isAuthorized: () => env.state.allowed,
+    settleMs: 0,
+  });
+  t.after(() => coordinator.close("test_cleanup"));
+
+  coordinator.handle({ type: "session.input_transcript.delta", event_id: "input-1",
+    delta: "Say hello", start_ms: 10, end_ms: 100 });
+  coordinator.handle({ type: "session.delegation.created", offset_ms: 110,
+    delegation: { id: "request-1", target: "client" } });
+  await until(() => env.state.request);
+
+  const shutdown = coordinator.close("duration_limit");
+  const result = await shutdown;
+
+  assert.equal(env.channel.failureCode, null);
+  assert.equal(env.state.failures, 0);
+  assert.equal(sent.some((event) => event.type === "session.commentary.append"), false);
+  assert.deepEqual(coordinator.deliverySummary().delegations, [{ delegationId: "request-1", state: "cancelled",
+    backendOutcome: "cancelled", commentaryStatuses: [] }]);
+  assert.deepEqual(result.ack, { bridge_closed: true, delegations_drained: true });
+  assert.equal(result.timedOut, false);
+  assert.equal(result.childExited, true);
+  assert.equal(result.childClosed, true);
 });
 
 test("an entrant while a result is pending closes the channel and suppresses it", async (t) => {

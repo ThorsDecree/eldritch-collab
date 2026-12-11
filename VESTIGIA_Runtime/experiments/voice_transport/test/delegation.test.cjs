@@ -79,12 +79,16 @@ test("a delayed transcript is assembled in delivery order with uncertain spoken 
   assert.deepEqual(state.commentaryEvents.map((event) => event.status), ["sent_to_transport"]);
   assert.deepEqual(coordinator.deliverySummary(), {
     commentaryAppends: { sentToTransport: 1, providerAccepted: 0, unknownAtClose: 0, sendFailed: 0 },
+    delegations: [{ delegationId: "del_1", state: "completed", backendOutcome: "returned",
+      commentaryStatuses: ["sent_to_transport"] }],
     generatedOutputTranscriptFragments: 1,
     generatedOutputTranscriptDelivery: "unknown",
     heardByParticipant: "unknown",
   });
   coordinator.handle({ type: "session.commentary.appended", client_event_id: commentary.event_id });
   assert.deepEqual(state.commentaryEvents.map((event) => event.status), ["provider_accepted"]);
+  assert.deepEqual(coordinator.deliverySummary().delegations, [{ delegationId: "del_1", state: "completed",
+    backendOutcome: "returned", commentaryStatuses: ["provider_accepted"] }]);
   assert.equal(coordinator.fragments.find((x) => x.kind === "generated_audio_transcript").delivery, "unknown");
   assert.equal(coordinator.deliverySummary().heardByParticipant, "unknown");
   coordinator.close();

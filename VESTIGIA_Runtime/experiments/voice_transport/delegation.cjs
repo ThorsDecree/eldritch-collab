@@ -97,7 +97,7 @@ class LiveDelegationCoordinator {
     // Every request establishes a boundary, including one that is busy or
     // lacks a transcript. A delayed fragment from it must not be reused as a
     // future task. Keep the previous boundary on this request while it waits.
-    const request = { id, offset, lowerBound: this.lastOffset, state: "received",
+    const request = { id, offset, lowerBound: this.lastOffset, state: "received", backendOutcome: "not_started",
       controller: new AbortController(), timer: null, commentaryEvents: [] };
     this.lastOffset = offset;
     this.delegations.set(id, request);
@@ -130,6 +130,7 @@ class LiveDelegationCoordinator {
     // silently trigger a second inference call or repeat an uncertain operation.
     this.lastInputSequence = Math.max(...fresh.map((fragment) => fragment.sequence));
     request.state = "running";
+    request.backendOutcome = "pending";
     try {
       const result = await this.backend.run({
         sessionId: this.sessionId,
@@ -143,6 +144,7 @@ class LiveDelegationCoordinator {
         transcriptCompleteness: "provisional",
         generatedAudioDelivery: "unknown",
       }, request.controller.signal);
+      request.backendOutcome = "returned";
       if (!this._canContinue(request)) return this._finish(request, "cancelled");
       if (!result || typeof result.text !== "string" || !result.text.trim()) {
         this._send(request, "I couldn't get a usable result from the backend.");
@@ -157,6 +159,7 @@ class LiveDelegationCoordinator {
       this._send(request, result.text);
       this._finish(request, "completed");
     } catch {
+      request.backendOutcome = request.controller.signal.aborted ? "cancelled" : "failed";
       if (this._canContinue(request)) this._send(request, "I couldn't complete that request.");
       this._finish(request, "failed");
     }
@@ -209,6 +212,12 @@ class LiveDelegationCoordinator {
     }
     return {
       commentaryAppends: commentary,
+      delegations: [...this.delegations.values()].map((request) => ({
+        delegationId: request.id,
+        state: request.state,
+        backendOutcome: request.backendOutcome,
+        commentaryStatuses: request.commentaryEvents.map((event) => event.status),
+      })),
       generatedOutputTranscriptFragments: this.fragments.filter((fragment) =>
         fragment.kind === "generated_audio_transcript").length,
       generatedOutputTranscriptDelivery: "unknown",
@@ -226,25 +235,30 @@ class LiveDelegationCoordinator {
     if (this.closed) return this.shutdownPromise ?? Promise.resolve(null);
     this.closed = true;
     this.closeReason = reason;
+    // Close the channel before aborting its in-flight request. RuntimeChannel
+    // treats an abort on an open channel as a fatal transport failure; during
+    // session shutdown this is an expected cancellation, not a worker fault.
+    let backendClose;
+    try { backendClose = Promise.resolve(this.backend.close?.()).catch(() => null); }
+    catch { backendClose = Promise.resolve(null); }
     if (this.pending) {
       clearTimeout(this.pending.timer);
       this.pending.controller.abort();
       this.pending.state = "cancelled";
+      if (this.pending.backendOutcome === "pending") this.pending.backendOutcome = "cancelled";
       this.pending = null;
     }
     for (const commentary of this.commentaryEvents.values()) {
       if (commentary.status === "sent_to_transport") commentary.status = "unknown_at_close";
     }
     this.lastDeliverySummary = this.deliverySummary();
-    try {
-      this.shutdownPromise = Promise.resolve(this.backend.close?.()).catch(() => null);
-    } catch { this.shutdownPromise = Promise.resolve(null); }
     // Drop all in-memory transcript text; no audio or transcript was written.
     this.fragments = [];
     this.events.clear();
     this.commentaryEvents.clear();
     this.textBytes = 0;
-    return this.shutdownPromise;
+    this.shutdownPromise = backendClose;
+    return backendClose;
   }
 }
 
