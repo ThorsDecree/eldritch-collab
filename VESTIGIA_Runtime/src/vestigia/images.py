@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Protocol, Sequence
+from typing import Any, Callable, Protocol, Sequence
 
 from .config import ResolvedConfig
 from .db import ContinuityDB
@@ -331,6 +331,16 @@ class FakeVisionProvider:
         return f"[fake-vision:{detail}] {question.strip()}"
 
 
+def _report_startup_stage(callback: Callable[[str], None] | None, stage: str) -> None:
+    if callback is None:
+        return
+    try:
+        callback(stage)
+    except Exception:
+        # Startup telemetry is advisory and must not affect Runtime construction.
+        pass
+
+
 class ImageService:
     def __init__(
         self,
@@ -340,6 +350,7 @@ class ImageService:
         vision_provider: VisionProvider | None = None,
         *,
         fake: bool = False,
+        startup_stage: Callable[[str], None] | None = None,
     ) -> None:
         self.config = config
         self.db = db
@@ -350,9 +361,13 @@ class ImageService:
         self.vision_provider = vision_provider
         self.fake = fake
         self.counter = TokenCounter(str(config.get("models.image")))
+        _report_startup_stage(startup_stage, "runtime_image_database_initializing")
         with self.db.connect() as connection:
+            _report_startup_stage(startup_stage, "runtime_image_schema_initializing")
             connection.executescript(IMAGE_SCHEMA)
+            _report_startup_stage(startup_stage, "runtime_image_schema_ready")
             now = datetime.now(UTC).isoformat()
+            _report_startup_stage(startup_stage, "runtime_image_cards_syncing")
             connection.execute(
                 """
                 INSERT OR IGNORE INTO image_cards
@@ -362,6 +377,7 @@ class ImageService:
                 """,
                 (now, self.resident_id),
             )
+            _report_startup_stage(startup_stage, "runtime_image_cards_synced")
             stale_before = (
                 datetime.now(UTC)
                 - timedelta(
@@ -371,6 +387,7 @@ class ImageService:
                     )
                 )
             ).isoformat()
+            _report_startup_stage(startup_stage, "runtime_image_jobs_cleanup_initializing")
             connection.execute(
                 """
                 UPDATE image_jobs SET status='failed', error_type='RenderOutcomeUnknown', updated_at=?
@@ -378,7 +395,11 @@ class ImageService:
                 """,
                 (datetime.now(UTC).isoformat(), self.resident_id, stale_before),
             )
+            _report_startup_stage(startup_stage, "runtime_image_jobs_cleanup_ready")
+        _report_startup_stage(startup_stage, "runtime_image_database_ready")
+        _report_startup_stage(startup_stage, "runtime_image_index_initializing")
         self._bootstrap_card_index()
+        _report_startup_stage(startup_stage, "runtime_image_index_ready")
 
     def _image_provider(self) -> ImageProvider:
         if self.provider is None:

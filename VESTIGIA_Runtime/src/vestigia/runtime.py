@@ -132,7 +132,7 @@ class CoreRuntime:
         self.curator = Curator(config, self.db)
         _report_startup_stage(startup_stage, "runtime_curator_ready")
         _report_startup_stage(startup_stage, "runtime_images_initializing")
-        self.images = ImageService(config, self.db, fake=fake)
+        self.images = ImageService(config, self.db, fake=fake, startup_stage=startup_stage)
         _report_startup_stage(startup_stage, "runtime_images_ready")
         _report_startup_stage(startup_stage, "runtime_house_initializing")
         self.house = HousePort(
