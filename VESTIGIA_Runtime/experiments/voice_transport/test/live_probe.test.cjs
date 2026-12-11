@@ -9,6 +9,7 @@ const path = require("node:path");
 const { PassThrough } = require("node:stream");
 const { runLiveProbe } = require("../live_probe.cjs");
 const { LiveDelegationCoordinator } = require("../delegation.cjs");
+const { buildLiveVoiceInstructions } = require("../live_policy.cjs");
 const { createRuntimeDelegationFactory } = require("../runtime_delegation.cjs");
 const { createRuntimeWorkerLauncher } = require("../runtime_worker_launcher.cjs");
 const { buildLiveVoiceSessionSettings, profileDigest } = require("../voice_profile.cjs");
@@ -204,7 +205,7 @@ function fixtureLiveVoiceSettings() {
     boundAt: "2026-12-11T00:00:00Z",
   });
   return buildLiveVoiceSessionSettings(profile, "fixture-live-binding",
-    "This is a synthetic AI-generated voice integration test. Respond briefly and naturally.");
+    buildLiveVoiceInstructions("Speak warmly and playfully."));
 }
 
 test("Live streams only after session.started and closes with confirmed usage", async () => {
@@ -293,6 +294,7 @@ test("missing provider finalization is reported as unconfirmed", async () => {
 test("an explicitly injected coordinator receives Live events and returns a fixture result", async () => {
   const env = fakeEnvironment();
   env.record.autoCommentaryAck = true;
+  env.deps.liveSessionSettings = fixtureLiveVoiceSettings();
   const calls = [];
   env.deps.createDelegation = (args) => new LiveDelegationCoordinator({ ...args, settleMs: 1,
     backend: { readOnly: true, persistsTranscripts: false, async run(request) { calls.push(request); return { text: "Fixture result." }; } } });
@@ -309,14 +311,24 @@ test("an explicitly injected coordinator receives Live events and returns a fixt
   assert.equal(result.finalized, true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].fragments[0].text, "Find the fixture");
-  assert.ok(env.record.messages.some((event) => event.type === "session.commentary.append" &&
-    event.delegation_id === "del_1" && event.content === "Fixture result."));
+  const quietProgress = env.record.messages.find((event) => event.type === "session.thinking.append" &&
+    event.delegation_id === "del_1");
+  const commentary = env.record.messages.find((event) => event.type === "session.commentary.append" &&
+    event.delegation_id === "del_1");
+  assert.ok(quietProgress);
+  assert.equal(quietProgress.content, "");
+  assert.ok(env.record.messages.indexOf(quietProgress) < env.record.messages.indexOf(commentary));
+  assert.equal(commentary.content, "Fixture result.");
   assert.deepEqual(result.deliveryEvidence.commentaryAppends,
     { sentToTransport: 0, providerAccepted: 1, unknownAtClose: 0, sendFailed: 0 });
   assert.equal(result.deliveryEvidence.generatedOutputTranscriptFragments, 1);
   assert.equal(result.deliveryEvidence.generatedOutputTranscriptDelivery, "unknown");
   assert.equal(result.deliveryEvidence.queuedOutputChunks, 1);
   assert.equal(result.deliveryEvidence.heardByParticipant, "unknown");
+  const startEvent = env.record.messages.find((event) => event.type === "session.start");
+  assert.match(startEvent.session.instructions, /For every participant turn/);
+  assert.match(startEvent.session.instructions, /Speak warmly and playfully\./);
+  assert.equal(startEvent.session.delegation.acknowledgement_delay_ms, 800);
 });
 
 test("consent withdrawal stops Live and waits for Runtime worker drain", async () => {
@@ -481,6 +493,11 @@ test("Live delegation crosses RuntimeChannel into a disposable Runtime and retur
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   const commentary = env.record.messages.find((event) => event.type === "session.commentary.append");
+  const quietProgress = env.record.messages.find((event) => event.type === "session.thinking.append" &&
+    event.delegation_id === "del_runtime_1");
+  assert.ok(quietProgress, "Live should suppress its automatic acknowledgment before Runtime replies");
+  assert.equal(quietProgress.content, "");
+  assert.ok(env.record.messages.indexOf(quietProgress) < env.record.messages.indexOf(commentary));
   assert.equal(commentary.delegation_id, "del_runtime_1");
   assert.equal(commentary.content, "The synthetic lantern is blue.");
 
@@ -580,6 +597,7 @@ test("Live carries a saved-voice binding through the production Runtime worker a
   assert.match(commentary.content, /Find the lantern/);
   const startEvent = env.record.messages.find((event) => event.type === "session.start");
   assert.equal(startEvent.session.model, "gpt-live-1.1");
+  assert.equal(startEvent.session.delegation.acknowledgement_delay_ms, 800);
   assert.equal(startEvent.session.audio.output.voice.id, "voice_fixture");
   assert.equal(env.record.headers["OpenAI-Project"], "project_fixture");
   assert.equal(reviewed.length, 1);
