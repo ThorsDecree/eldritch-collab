@@ -8,7 +8,8 @@ const { TextDecoder } = require("node:util");
 const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 const MAX_FRAME = 128 * 1024;
 const WORKER_STARTUP_STAGES = ["module_ready", "bootstrap_received", "bootstrap_parsed",
-  "runtime_initializing", "runtime_initialized"];
+  "runtime_initializing", "runtime_home_initializing", "runtime_home_initialized",
+  "runtime_initialized"];
 const PREVIEW_KEYS = ["cache_breakpoint", "delegation_id", "endpoint", "messages", "metadata_json",
   "model", "model_route", "provider", "scope", "sha256", "turn_id"];
 const SCOPE_KEYS = ["channel_id", "guild_id", "participant_id", "provider", "resident_id", "room_id", "session_id"];
