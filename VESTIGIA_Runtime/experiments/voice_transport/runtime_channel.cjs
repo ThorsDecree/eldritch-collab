@@ -7,6 +7,8 @@ const { TextDecoder } = require("node:util");
 
 const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 const MAX_FRAME = 128 * 1024;
+const WORKER_STARTUP_STAGES = ["module_ready", "bootstrap_received", "bootstrap_parsed",
+  "runtime_initializing", "runtime_initialized"];
 const PREVIEW_KEYS = ["cache_breakpoint", "delegation_id", "endpoint", "messages", "metadata_json",
   "model", "model_route", "provider", "scope", "sha256", "turn_id"];
 const SCOPE_KEYS = ["channel_id", "guild_id", "participant_id", "provider", "resident_id", "room_id", "session_id"];
@@ -57,6 +59,7 @@ class RuntimeChannel {
     this.shutdownPromise = new Promise((resolve) => { this.resolveShutdown = resolve; });
     this.ready = false;
     this.hello = false;
+    this.workerStage = null;
     this.busy = false;
     this.sequence = 0;
     this.requestId = 0;
@@ -195,6 +198,14 @@ class RuntimeChannel {
       this.hello = true;
       this._heartbeat();
       return !this.closed;
+    }
+    if (message.type === "worker_stage" && keys === "stage,type" && !this.hello &&
+        WORKER_STARTUP_STAGES.includes(message.stage)) {
+      const stageIndex = WORKER_STARTUP_STAGES.indexOf(message.stage);
+      const previousIndex = this.workerStage === null ? -1 : WORKER_STARTUP_STAGES.indexOf(this.workerStage);
+      if (stageIndex <= previousIndex) { this._fail("worker_stage_invalid"); return false; }
+      this.workerStage = message.stage;
+      return true;
     }
     if (message.type === "lease_ack" && keys === "sequence,type") {
       if (!this.pendingLease || message.sequence !== this.pendingLease.sequence ||
@@ -337,6 +348,7 @@ class RuntimeChannel {
       childClosed: this.childClosed,
       workerHello: this.hello,
       workerReady: this.ready,
+      workerStage: this.workerStage,
       failureCode: this.failureCode,
     };
     this.resolveShutdown(this.shutdownResult);
