@@ -86,6 +86,24 @@ The reviewer receives the full provider destination and exact messages in memory
 
 When a Runtime worker is connected, `runLiveProbe` waits for its bounded shutdown handshake and stdio closure before returning. Its result records whether the bridge closed, delegations drained, and the child exited without a timeout; an unconfirmed drain makes the probe fail rather than reporting a clean Runtime shutdown.
 
+## Runtime canary operator
+
+`runtime_canary_operator.cjs` is the opt-in interactive host for one short Runtime canary. Copy `runtime-canary.local.example.json` to the ignored `runtime-canary.local.json`, then fill in the private Discord IDs, bot-token file, project ID, approved local voice-profile path and binding, Python executable, Runtime install root/home/`.env`, Runtime identity, and one to 32 pinned Archive file grants. Keep that local file and the voice profile out of Git.
+
+Run a no-network preflight first. It reads the local API key and bot token into memory, validates the profile binding, Runtime path boundary, limits, and Archive grants, and prints no secret values:
+
+```powershell
+node runtime_canary_operator.cjs --config .\runtime-canary.local.json --preflight
+```
+
+Starting requires a separate explicit mode and a fresh interactive consent phrase. The host asks again before sending each exact Runtime request; it prints the request in the terminal and only forwards it when the operator types the full preview digest. Review content is not written by this host. Ctrl+C, consent withdrawal, participant departure, an audience change, or the short session limit stops the session and drains the worker.
+
+```powershell
+node runtime_canary_operator.cjs --config .\runtime-canary.local.json --start
+```
+
+The operator requests `store: false` and sets Runtime transcript and room-history persistence off while retaining session audit metadata. Provider data controls still apply; this is not a Zero Data Retention guarantee. The bounded cost allowance is an estimate, not a provider-side billing cap. The summary reports provider finalization, worker drain, and human delivery separately; `heardByParticipant: unknown` is expected unless a human reports what they heard.
+
 ## Merge and Runtime roadmap
 
 1. CI/review must exercise the process launch and JSON-lines protocol, especially bootstrap digest handling, review timeout and reviewer cancellation, malformed frames, and the bounded shutdown handshake/drain.

@@ -1,0 +1,344 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline/promises");
+const { stdin, stdout } = require("node:process");
+const { runLiveProbe } = require("./live_probe.cjs");
+const { parseLiveArgs } = require("./live_policy.cjs");
+const { buildLiveVoiceSessionSettings, validateVoiceProfile } = require("./voice_profile.cjs");
+const { createRuntimeDelegationFactory } = require("./runtime_delegation.cjs");
+const { createRuntimeWorkerLauncher } = require("./runtime_worker_launcher.cjs");
+
+const CONFIG_KEYS = ["schemaVersion", "discord", "openai", "voice", "runtime", "session"];
+const DISCORD_KEYS = ["guildId", "channelId", "participantId", "botTokenFile"];
+const OPENAI_KEYS = ["projectId"];
+const VOICE_KEYS = ["profileFile", "bindingId"];
+const RUNTIME_KEYS = ["pythonExecutable", "installRoot", "homePath", "envFile", "runtimeId",
+  "residentId", "roomId", "archiveFiles", "limits", "leaseSeconds", "reviewTimeoutMs"];
+const SESSION_KEYS = ["seconds", "budgetCents"];
+const LIMIT_KEYS = ["duration_seconds", "max_delegations", "max_model_calls",
+  "model_calls_per_delegation", "allowance_microusd", "voice_rate_microusd_per_minute",
+  "voice_finalization_reserve_seconds", "per_model_call_microusd"];
+const ARCHIVE_KEYS = ["source", "path", "sha256"];
+const DISCORD_ID = /^[0-9]{17,20}$/;
+const RUNTIME_ID = /^[A-Za-z0-9_.:-]{1,200}$/;
+const MAX_CONFIG_BYTES = 64 * 1024;
+const RUNTIME_INSTRUCTIONS = "You are the spoken interface to the selected VESTIGIA Runtime for this private, one-participant session. In your first spoken reply, briefly identify the speech as AI-generated. For each user request, use the client delegation and wait for the Runtime response before speaking. Speak that response faithfully and naturally; do not add facts, claim personal experiences, or imply that human delivery has been verified.";
+
+function fail(code) {
+  const error = new Error(code);
+  error.code = code;
+  throw error;
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+}
+
+function exactKeys(value, keys, code) {
+  if (!isRecord(value) || Object.keys(value).sort().join(",") !== [...keys].sort().join(",")) fail(code);
+}
+
+function requireText(value, code, max = 4096) {
+  if (typeof value !== "string" || !value.trim() || value.length > max || value.includes("\0")) fail(code);
+  return value.trim();
+}
+
+function readUtf8(filePath, maxBytes, code) {
+  let bytes;
+  try { bytes = fs.readFileSync(filePath); } catch { fail(code); }
+  if (bytes.length > maxBytes) fail(code);
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/^\uFEFF/, ""); }
+  catch { fail(code); }
+}
+
+function resolveConfiguredPath(configDir, value, code, kind) {
+  const selected = requireText(value, code);
+  let resolved;
+  try {
+    resolved = fs.realpathSync(path.resolve(configDir, selected));
+    const stat = fs.statSync(resolved);
+    if (kind === "directory" ? !stat.isDirectory() : !stat.isFile()) fail(code);
+  } catch { fail(code); }
+  return resolved;
+}
+
+function inside(root, selected) {
+  const relative = path.relative(root, selected);
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+function readSecretFile(filePath, code, pattern) {
+  const value = readUtf8(filePath, 16 * 1024, code).trim();
+  if (!pattern.test(value)) fail(code);
+  return value;
+}
+
+function readOpenAiKey(envPath) {
+  const text = readUtf8(envPath, 2 * 1024 * 1024, "runtime_env_unreadable");
+  const values = [];
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.match(/^\s*(?:export\s+)?OPENAI_API_KEY\s*=\s*(.*?)\s*$/);
+    if (!match) continue;
+    let value = match[1];
+    if (value.startsWith("\"") || value.startsWith("'")) {
+      const quote = value[0];
+      const end = value.indexOf(quote, 1);
+      if (end < 0 || !/^(?:\s+#.*)?$/.test(value.slice(end + 1))) fail("runtime_api_key_unavailable");
+      value = value.slice(1, end);
+    } else value = value.replace(/\s+#.*$/, "").trim();
+    values.push(value);
+  }
+  if (values.length !== 1 || !/^[A-Za-z0-9._-]{20,512}$/.test(values[0])) fail("runtime_api_key_unavailable");
+  return values[0];
+}
+
+function validateArchiveFiles(files) {
+  if (!Array.isArray(files) || files.length < 1 || files.length > 32) fail("explicit_archive_file_grants_required");
+  const seen = new Set();
+  for (const item of files) {
+    exactKeys(item, ARCHIVE_KEYS, "invalid_archive_file_grant");
+    if (!["live", "snapshot"].includes(item.source) || typeof item.path !== "string" || !item.path ||
+        item.path.length > 500 || item.path.includes("\\") || item.path.startsWith("/") ||
+        item.path.split("/").some((part) => !part || part === "." || part === ".." ||
+          part.endsWith(" ") || part.endsWith(".")) || !/^[0-9a-f]{64}$/.test(item.sha256)) {
+      fail("invalid_archive_file_grant");
+    }
+    const key = `${item.source}\0${item.path}`;
+    if (seen.has(key)) fail("duplicate_archive_file_grant");
+    seen.add(key);
+  }
+}
+
+function validateSessionLimits(limits, seconds, budgetCents) {
+  exactKeys(limits, LIMIT_KEYS, "invalid_voice_limits");
+  if (Object.values(limits).some((value) => !Number.isSafeInteger(value) || value < 1) ||
+      limits.duration_seconds !== seconds || seconds > 30 ||
+      limits.max_delegations > 2 || limits.max_model_calls > 4 ||
+      limits.model_calls_per_delegation > 2 ||
+      limits.model_calls_per_delegation > limits.max_model_calls ||
+      limits.allowance_microusd > budgetCents * 10_000 ||
+      limits.voice_rate_microusd_per_minute > 50_000 ||
+      limits.voice_finalization_reserve_seconds > 10 || limits.per_model_call_microusd > 2_000) {
+    fail("voice_limits_exceed_canary_bounds");
+  }
+  const reservedVoice = Math.ceil(limits.voice_rate_microusd_per_minute *
+    (seconds + limits.voice_finalization_reserve_seconds) / 60);
+  if (reservedVoice + limits.model_calls_per_delegation * limits.per_model_call_microusd >
+      limits.allowance_microusd) fail("voice_allowance_too_small");
+}
+
+function buildRuntimeVoiceSettings(profilePath, bindingId, residentId) {
+  let profile;
+  try { profile = JSON.parse(readUtf8(profilePath, 65536, "voice_profile_unreadable")); }
+  catch (error) { if (error?.code) throw error; fail("invalid_voice_profile_json"); }
+  try { validateVoiceProfile(profile); } catch { fail("invalid_voice_profile"); }
+  if (profile.residentId !== residentId || profile.authorship.state === "awaiting_resident") {
+    fail("voice_profile_resident_or_authorship_mismatch");
+  }
+  let settings;
+  try { settings = buildLiveVoiceSessionSettings(profile, bindingId, RUNTIME_INSTRUCTIONS); }
+  catch { fail("voice_profile_binding_unavailable"); }
+  if (settings.model !== "gpt-live-1.1") fail("unsupported_canary_live_model");
+  return settings;
+}
+
+function prepareCanary(configPath) {
+  let configFile;
+  try { configFile = fs.realpathSync(path.resolve(requireText(configPath, "operator_config_unreadable"))); }
+  catch { fail("operator_config_unreadable"); }
+  const configDir = path.dirname(configFile);
+  let config;
+  try { config = JSON.parse(readUtf8(configFile, MAX_CONFIG_BYTES, "operator_config_unreadable")); }
+  catch (error) { if (error?.code) throw error; fail("invalid_operator_config_json"); }
+  exactKeys(config, CONFIG_KEYS, "invalid_operator_config_shape");
+  if (config.schemaVersion !== 1) fail("unsupported_operator_config_version");
+  exactKeys(config.discord, DISCORD_KEYS, "invalid_discord_config");
+  exactKeys(config.openai, OPENAI_KEYS, "invalid_openai_config");
+  exactKeys(config.voice, VOICE_KEYS, "invalid_voice_config");
+  exactKeys(config.runtime, RUNTIME_KEYS, "invalid_runtime_config");
+  exactKeys(config.session, SESSION_KEYS, "invalid_session_config");
+
+  for (const key of ["guildId", "channelId", "participantId"]) {
+    if (!DISCORD_ID.test(config.discord[key] || "")) fail("invalid_discord_identity");
+  }
+  const projectId = requireText(config.openai.projectId, "invalid_openai_project_id", 256);
+  if (!/^proj_[A-Za-z0-9_-]{8,128}$/.test(projectId)) fail("invalid_openai_project_id");
+  const seconds = config.session.seconds, budgetCents = config.session.budgetCents;
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 30 ||
+      !Number.isSafeInteger(budgetCents) || budgetCents < 1 || budgetCents > 3 ||
+      (seconds + 5) * 5 / 60 > budgetCents) fail("invalid_canary_session_bounds");
+
+  const runtime = config.runtime;
+  if (![runtime.runtimeId, runtime.residentId, runtime.roomId].every((value) =>
+    typeof value === "string" && RUNTIME_ID.test(value)) || runtime.runtimeId.toLowerCase() === "default") {
+    fail("invalid_runtime_identity");
+  }
+  const pythonExecutable = resolveConfiguredPath(configDir, runtime.pythonExecutable, "runtime_python_unavailable", "file");
+  const installRoot = resolveConfiguredPath(configDir, runtime.installRoot, "runtime_install_root_unavailable", "directory");
+  const homePath = resolveConfiguredPath(configDir, runtime.homePath, "runtime_home_unavailable", "directory");
+  const envFile = resolveConfiguredPath(configDir, runtime.envFile, "runtime_env_unavailable", "file");
+  if (!inside(installRoot, homePath) || !inside(installRoot, envFile)) fail("runtime_paths_outside_install_root");
+  const profilePath = resolveConfiguredPath(configDir, config.voice.profileFile, "voice_profile_unreadable", "file");
+  const botTokenFile = resolveConfiguredPath(configDir, config.discord.botTokenFile, "discord_token_unavailable", "file");
+  const apiKey = readOpenAiKey(envFile);
+  const discordToken = readSecretFile(botTokenFile, "discord_token_unavailable", /^[A-Za-z0-9._=-]{30,512}$/);
+  const liveSessionSettings = buildRuntimeVoiceSettings(profilePath,
+    requireText(config.voice.bindingId, "invalid_voice_binding_id", 128), runtime.residentId);
+  validateArchiveFiles(runtime.archiveFiles);
+  validateSessionLimits(runtime.limits, seconds, budgetCents);
+  if (typeof runtime.leaseSeconds !== "number" || !Number.isFinite(runtime.leaseSeconds) ||
+      runtime.leaseSeconds < 0.2 || runtime.leaseSeconds > 5 ||
+      !Number.isInteger(runtime.reviewTimeoutMs) || runtime.reviewTimeoutMs < 100 ||
+      runtime.reviewTimeoutMs > 15000) fail("invalid_runtime_worker_bounds");
+
+  return {
+    config, configDir, projectId, seconds, budgetCents, apiKey, discordToken,
+    liveSessionSettings, profilePath, botTokenFile, pythonExecutable, installRoot, homePath, envFile,
+  };
+}
+
+function createLiveOptions(prepared) {
+  const { config, seconds, budgetCents, profilePath } = prepared;
+  return parseLiveArgs([
+    "--guild", config.discord.guildId,
+    "--channel", config.discord.channelId,
+    "--participant", config.discord.participantId,
+    "--seconds", String(seconds),
+    "--budget-cents", String(budgetCents),
+    "--consent", "--test-bot", "--external-consent",
+    "--voice-profile", profilePath,
+    "--voice-binding", config.voice.bindingId,
+  ]);
+}
+
+async function runPreparedCanary(prepared, {
+  runLive = runLiveProbe,
+  createInterface = readline.createInterface,
+  write = (chunk) => stdout.write(chunk),
+} = {}) {
+  const rl = createInterface({ input: stdin, output: stdout, terminal: true });
+  try {
+    write("\nLIVE CANARY CONSENT\n" +
+      `A dedicated test bot will join the configured private voice channel for up to ${prepared.seconds} seconds. ` +
+      "Your microphone audio goes to OpenAI Live; approved Runtime requests go to the provider configured in the selected Runtime. " +
+      "The saved AI-generated voice will speak Runtime replies. Runtime transcript and room-history persistence are disabled; " +
+      "session audit metadata is enabled. The provider may retain data under its own controls: store:false is not Zero Data Retention. " +
+      `The estimated ceiling is ${prepared.budgetCents} cents, not a provider-side guarantee. You can withdraw consent with Ctrl+C.\n` +
+      "Type I CONSENT TO LIVE VOICE TEST to proceed; anything else cancels.\n");
+    const answer = await rl.question("> ");
+    if (answer.trim() !== "I CONSENT TO LIVE VOICE TEST") {
+      return { started: false, reason: "consent_not_given" };
+    }
+
+    const config = prepared.config;
+    const consent = {
+      participation: true,
+      external_audio_processing: true,
+      backend_inference: true,
+      audit_retention: true,
+      transcript_retention: false,
+      room_history: false,
+    };
+    const launchWorker = createRuntimeWorkerLauncher({
+      pythonExecutable: prepared.pythonExecutable,
+      runtimeTarget: {
+        runtime_id: config.runtime.runtimeId,
+        home_path: prepared.homePath,
+        resident_id: config.runtime.residentId,
+        room_id: config.runtime.roomId,
+      },
+      runtimeRoot: prepared.installRoot,
+      envFile: prepared.envFile,
+      consent,
+      limits: config.runtime.limits,
+      archiveFiles: config.runtime.archiveFiles,
+      leaseSeconds: config.runtime.leaseSeconds,
+      reviewTimeoutMs: config.runtime.reviewTimeoutMs,
+    });
+    let reviewedRequests = 0, approvedRequests = 0, workerLaunches = 0;
+    const createDelegation = createRuntimeDelegationFactory({
+      launchWorker(args) { workerLaunches++; return launchWorker(args); },
+      reviewRequest: async (preview, { signal }) => {
+        if (signal?.aborted || !preview || typeof preview.sha256 !== "string") return false;
+        reviewedRequests++;
+        write("\nExact Runtime request for approval (shown in memory; this host does not save it):\n");
+        write(`${JSON.stringify(preview, null, 2)}\n`);
+        try {
+          const approval = await rl.question(`Type APPROVE ${preview.sha256} to send this exact request: `, { signal });
+          const approved = approval.trim() === `APPROVE ${preview.sha256}` && !signal?.aborted;
+          if (approved) approvedRequests++;
+          return approved;
+        } catch { return false; }
+      },
+      channelOptions: { startupMs: 12000, requestMs: 15000 },
+    });
+    const options = createLiveOptions(prepared);
+    const result = await runLive(options, prepared.discordToken, prepared.apiKey, {
+      liveSessionSettings: prepared.liveSessionSettings,
+      openaiProjectId: prepared.projectId,
+      createDelegation,
+      log: (message) => write(`${message}\n`),
+    });
+    return {
+      started: result.started,
+      reason: result.reason,
+      finalized: result.finalized,
+      usageSeconds: result.latestUsageSeconds,
+      estimatedUsageCents: result.latestUsageSeconds === null ? null :
+        Number((result.latestUsageSeconds * 5 / 60).toFixed(3)),
+      heardByParticipant: result.deliveryEvidence?.heardByParticipant ?? "unknown",
+      runtimeWorkerShutdown: result.runtimeWorkerShutdown,
+      reviewedRequests,
+      approvedRequests,
+      workerLaunches,
+    };
+  } finally {
+    rl.close();
+  }
+}
+
+function parseOperatorArgs(args) {
+  if (args.length !== 3 || args[0] !== "--config" || !args[1] ||
+      !["--preflight", "--start"].includes(args[2])) fail("usage: --config <local-json> --preflight|--start");
+  return { configPath: args[1], mode: args[2] };
+}
+
+async function main(args = process.argv.slice(2)) {
+  let parsed;
+  try { parsed = parseOperatorArgs(args); }
+  catch (error) { console.error(error.code || "invalid_operator_arguments"); process.exitCode = 2; return; }
+  let prepared;
+  try { prepared = prepareCanary(parsed.configPath); }
+  catch (error) { console.error(error.code || "canary_preflight_failed"); process.exitCode = 2; return; }
+  if (parsed.mode === "--preflight") {
+    console.log("Canary preflight passed. Private profile binding, credentials, Runtime paths, limits, and explicit Archive grants are present; no Discord or OpenAI session was started.");
+    return;
+  }
+  if (!stdin.isTTY || !stdout.isTTY) {
+    console.error("interactive_terminal_required");
+    process.exitCode = 2;
+    return;
+  }
+  try {
+    const result = await runPreparedCanary(prepared);
+    console.log(`Canary summary: ${JSON.stringify(result)}`);
+    const shutdown = result.runtimeWorkerShutdown;
+    const workerDrained = shutdown === null ||
+      (shutdown?.ack?.bridge_closed === true && shutdown?.ack?.delegations_drained === true &&
+       shutdown?.timedOut === false && shutdown?.childExited === true && shutdown?.childClosed === true);
+    if (result.reason !== "consent_not_given" && (!result.started || !result.finalized || !workerDrained ||
+        result.workerLaunches < 1 || result.approvedRequests < 1 ||
+        !["duration_limit", "operator_cancelled", "consent_withdrawn", "budget_allowance"].includes(result.reason))) {
+      process.exitCode = 1;
+    }
+  } catch {
+    console.error("live_canary_failed");
+    process.exitCode = 1;
+  }
+}
+
+if (require.main === module) main();
+module.exports = { main, parseOperatorArgs, prepareCanary, runPreparedCanary };
