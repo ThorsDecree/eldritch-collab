@@ -102,6 +102,7 @@ class LiveDelegationCoordinator {
     this.lastOffset = offset;
     this.delegations.set(id, request);
     if (!this._authorized()) { request.state = "unauthorized"; return; }
+    if (!this._sendThinking(request) || this.closed) return;
     if (this.pending) {
       request.state = "busy";
       this._send(request, "I'm still working on the previous request. Please ask again when it finishes.");
@@ -179,6 +180,22 @@ class LiveDelegationCoordinator {
     catch { commentary.status = "send_failed"; this.commentaryEvents.delete(eventId); this.close("send_failed"); }
   }
 
+  _sendThinking(request) {
+    if (!this._authorized() || request.controller.signal.aborted) return false;
+    try {
+      this.send({
+        type: "session.thinking.append",
+        event_id: `voice_thinking_${randomUUID()}`,
+        delegation_id: request.id,
+        content: "",
+      });
+      return true;
+    } catch {
+      this.close("send_failed");
+      return false;
+    }
+  }
+
   deliverySummary() {
     if (this.lastDeliverySummary) return structuredClone(this.lastDeliverySummary);
     const commentary = { sentToTransport: 0, providerAccepted: 0, unknownAtClose: 0, sendFailed: 0 };
@@ -236,4 +253,3 @@ function validId(value) {
 }
 
 module.exports = { LiveDelegationCoordinator };
-
