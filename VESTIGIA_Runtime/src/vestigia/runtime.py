@@ -123,10 +123,18 @@ class CoreRuntime:
         _report_startup_stage(startup_stage, "runtime_database_initializing")
         self.db.initialize()
         _report_startup_stage(startup_stage, "runtime_database_ready")
+        _report_startup_stage(startup_stage, "runtime_services_initializing")
         self.bell_observatory = BellObservatory(self.db, self.resident_id, self.room_id)
+        _report_startup_stage(startup_stage, "runtime_bell_observatory_ready")
         self.memory = MemoryService(self.db, self.resident_id, self.room_id)
+        _report_startup_stage(startup_stage, "runtime_memory_service_ready")
+        _report_startup_stage(startup_stage, "runtime_curator_initializing")
         self.curator = Curator(config, self.db)
+        _report_startup_stage(startup_stage, "runtime_curator_ready")
+        _report_startup_stage(startup_stage, "runtime_images_initializing")
         self.images = ImageService(config, self.db, fake=fake)
+        _report_startup_stage(startup_stage, "runtime_images_ready")
+        _report_startup_stage(startup_stage, "runtime_house_initializing")
         self.house = HousePort(
             config,
             self.db,
@@ -134,9 +142,14 @@ class CoreRuntime:
             open_curation=self.curator.create_batch,
             image_service=self.images,
         )
+        _report_startup_stage(startup_stage, "runtime_house_ready")
+        _report_startup_stage(startup_stage, "runtime_context_initializing")
         self.assembler = ContextAssembler(config, self.db)
+        _report_startup_stage(startup_stage, "runtime_context_ready")
         self.counter = TokenCounter(str(config.get("models.default")))
+        _report_startup_stage(startup_stage, "runtime_token_counter_ready")
         self.model_approval = ModelApprovalGate(config.get("model_approval", {}), self.house.legible)
+        _report_startup_stage(startup_stage, "runtime_model_approval_ready")
         opening = config.get("first_statement", {})
         if not isinstance(opening, dict) or set(opening) - {"enabled", "switch_phrase", "pre_inference_record"}:
             raise ValueError("first_statement contains unsupported configuration")
@@ -165,6 +178,7 @@ class CoreRuntime:
             or len(self.first_statement_switch_phrase) > 200
         ):
             raise ValueError("first_statement.switch_phrase must be a single nonempty line or null")
+        _report_startup_stage(startup_stage, "runtime_services_ready")
         _report_startup_stage(startup_stage, "runtime_provider_initializing")
         if provider is None:
             provider = build_provider(config, fake=fake)

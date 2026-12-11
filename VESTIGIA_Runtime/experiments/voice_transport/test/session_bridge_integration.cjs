@@ -295,12 +295,35 @@ test("the production worker launcher runs a reviewed turn in a disposable Runtim
   const shutdown = await channel.close();
   assert.deepEqual(shutdown.ack, { bridge_closed: true, delegations_drained: true });
   assert.deepEqual(shutdown.workerStages, [
-    "module_ready", "bootstrap_received", "bootstrap_parsed", "runtime_initializing",
-    "runtime_home_initializing", "runtime_config_loaded",
-    "runtime_contract_initializing", "runtime_contract_ready",
-    "runtime_database_initializing", "runtime_database_ready",
-    "runtime_provider_initializing", "runtime_provider_ready", "runtime_core_ready",
-    "runtime_home_initialized", "runtime_initialized",
+    "module_ready",
+    "bootstrap_received",
+    "bootstrap_parsed",
+    "runtime_initializing",
+    "runtime_home_initializing",
+    "runtime_config_loaded",
+    "runtime_contract_initializing",
+    "runtime_contract_ready",
+    "runtime_database_initializing",
+    "runtime_database_ready",
+    "runtime_services_initializing",
+    "runtime_bell_observatory_ready",
+    "runtime_memory_service_ready",
+    "runtime_curator_initializing",
+    "runtime_curator_ready",
+    "runtime_images_initializing",
+    "runtime_images_ready",
+    "runtime_house_initializing",
+    "runtime_house_ready",
+    "runtime_context_initializing",
+    "runtime_context_ready",
+    "runtime_token_counter_ready",
+    "runtime_model_approval_ready",
+    "runtime_services_ready",
+    "runtime_provider_initializing",
+    "runtime_provider_ready",
+    "runtime_core_ready",
+    "runtime_home_initialized",
+    "runtime_initialized"
   ]);
   assert.equal(shutdown.timedOut, false);
   await until(() => child.exitCode !== null || child.signalCode !== null, "production Runtime worker exit", 3000);

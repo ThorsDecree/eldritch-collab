@@ -7,11 +7,37 @@ const { TextDecoder } = require("node:util");
 
 const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 const MAX_FRAME = 128 * 1024;
-const WORKER_STARTUP_STAGES = ["module_ready", "bootstrap_received", "bootstrap_parsed",
-  "runtime_initializing", "runtime_home_initializing", "runtime_config_loaded",
-  "runtime_contract_initializing", "runtime_contract_ready", "runtime_database_initializing",
-  "runtime_database_ready", "runtime_provider_initializing", "runtime_provider_ready",
-  "runtime_core_ready", "runtime_home_initialized", "runtime_initialized"];
+const WORKER_STARTUP_STAGES = [
+  "module_ready",
+  "bootstrap_received",
+  "bootstrap_parsed",
+  "runtime_initializing",
+  "runtime_home_initializing",
+  "runtime_config_loaded",
+  "runtime_contract_initializing",
+  "runtime_contract_ready",
+  "runtime_database_initializing",
+  "runtime_database_ready",
+  "runtime_services_initializing",
+  "runtime_bell_observatory_ready",
+  "runtime_memory_service_ready",
+  "runtime_curator_initializing",
+  "runtime_curator_ready",
+  "runtime_images_initializing",
+  "runtime_images_ready",
+  "runtime_house_initializing",
+  "runtime_house_ready",
+  "runtime_context_initializing",
+  "runtime_context_ready",
+  "runtime_token_counter_ready",
+  "runtime_model_approval_ready",
+  "runtime_services_ready",
+  "runtime_provider_initializing",
+  "runtime_provider_ready",
+  "runtime_core_ready",
+  "runtime_home_initialized",
+  "runtime_initialized"
+];
 const PREVIEW_KEYS = ["cache_breakpoint", "delegation_id", "endpoint", "messages", "metadata_json",
   "model", "model_route", "provider", "scope", "sha256", "turn_id"];
 const SCOPE_KEYS = ["channel_id", "guild_id", "participant_id", "provider", "resident_id", "room_id", "session_id"];
