@@ -231,6 +231,30 @@ test("Live streams only after session.started and closes with confirmed usage", 
   assert.equal(env.record.clientDestroyed, true);
 });
 
+test("setup failures expose only a bounded stage, error name, and safe code", async () => {
+  const env = fakeEnvironment();
+  const FakeClient = env.deps.Client;
+  env.deps.Client = class extends FakeClient {
+    constructor(args) {
+      super(args);
+      this.guilds.fetch = async () => {
+        const error = new Error("private transport details are not logged");
+        error.code = "ECONNRESET";
+        throw error;
+      };
+    }
+  };
+
+  const result = await runLiveProbe(options, "discord-fake", "openai-fake", env.deps);
+
+  assert.equal(result.reason, "setup_or_transport_error");
+  assert.equal(result.started, false);
+  assert.deepEqual(result.localErrors, [{ stage: "guild_fetch", name: "Error", code: "ECONNRESET" }]);
+  assert.equal(JSON.stringify(result.localErrors).includes("private transport details"), false);
+  assert.equal(env.record.socket, undefined);
+  assert.equal(env.record.clientDestroyed, true);
+});
+
 test("a new entrant stops audio and requests provider close", async () => {
   const env = fakeEnvironment({ intruder: true });
   const result = await runLiveProbe(options, "discord-fake", "openai-fake", env.deps);
