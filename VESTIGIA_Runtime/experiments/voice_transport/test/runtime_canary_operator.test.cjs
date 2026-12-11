@@ -108,6 +108,34 @@ test("declining current consent does not call the Live runner", async (t) => {
   assert.equal(liveCalls, 0);
 });
 
+test("canary summary preserves bounded transport and provider error codes", async (t) => {
+  const prepared = prepareCanary(fixture(t).configPath);
+  const localErrors = [
+    { stage: "discord_receive_stream", name: "Error", code: "ERR_STREAM_PREMATURE_CLOSE" },
+  ];
+  const result = await runPreparedCanary(prepared, {
+    createInterface: () => ({
+      question: async () => "I CONSENT TO LIVE VOICE TEST",
+      close() {},
+    }),
+    write() {},
+    async runLive() {
+      return {
+        started: true,
+        reason: "receive_error",
+        finalized: true,
+        latestUsageSeconds: 6,
+        errorCode: null,
+        localErrors,
+        deliveryEvidence: { heardByParticipant: "unknown" },
+        runtimeWorkerShutdown: { ack: null, timedOut: true, childExited: false, childClosed: false },
+      };
+    },
+  });
+  assert.equal(result.providerErrorCode, null);
+  assert.deepEqual(result.localErrors, localErrors);
+});
+
 test("operator requires an explicit start or preflight mode", () => {
   assert.throws(() => parseOperatorArgs(["--config", "runtime-canary.local.json"]), /usage:/);
   assert.deepEqual(parseOperatorArgs(["--config", "runtime-canary.local.json", "--preflight"]),

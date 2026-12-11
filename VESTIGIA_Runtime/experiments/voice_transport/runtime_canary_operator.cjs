@@ -290,6 +290,8 @@ async function runPreparedCanary(prepared, {
       estimatedUsageCents: result.latestUsageSeconds === null ? null :
         Number((result.latestUsageSeconds * 5 / 60).toFixed(3)),
       heardByParticipant: result.deliveryEvidence?.heardByParticipant ?? "unknown",
+      providerErrorCode: result.errorCode ?? null,
+      localErrors: Array.isArray(result.localErrors) ? result.localErrors.slice(0, 4) : [],
       runtimeWorkerShutdown: result.runtimeWorkerShutdown,
       reviewedRequests,
       approvedRequests,
