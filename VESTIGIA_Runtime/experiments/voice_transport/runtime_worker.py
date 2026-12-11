@@ -47,9 +47,14 @@ _SCOPE_KEYS = {
 _CONSENT_KEYS = {field.name for field in fields(VoiceSessionConsent)}
 _LIMIT_KEYS = {field.name for field in fields(VoiceSessionLimits)}
 _ARCHIVE_FILE_KEYS = {"source", "path", "sha256"}
-_STARTUP_STAGES = {"module_ready", "bootstrap_received", "bootstrap_parsed",
-                   "runtime_initializing", "runtime_home_initializing",
-                   "runtime_home_initialized", "runtime_initialized"}
+_STARTUP_STAGES = {
+    "module_ready", "bootstrap_received", "bootstrap_parsed", "runtime_initializing",
+    "runtime_home_initializing", "runtime_config_loaded",
+    "runtime_contract_initializing", "runtime_contract_ready",
+    "runtime_database_initializing", "runtime_database_ready",
+    "runtime_provider_initializing", "runtime_provider_ready", "runtime_core_ready",
+    "runtime_home_initialized", "runtime_initialized",
+}
 
 
 def _emit_startup_stage(stage: str) -> None:

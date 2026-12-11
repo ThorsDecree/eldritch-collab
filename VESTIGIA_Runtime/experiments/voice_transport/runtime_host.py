@@ -120,7 +120,9 @@ def create_runtime_voice_bridge(
         raise ValueError("Runtime home and environment file must be inside the selected Runtime root") from exc
 
     _report_startup_stage(startup_stage, "runtime_home_initializing")
-    runtime = CoreRuntime.from_home(runtime_target.home_path, env_file=selected_env)
+    runtime = CoreRuntime.from_home(
+        runtime_target.home_path, env_file=selected_env, startup_stage=startup_stage
+    )
     _report_startup_stage(startup_stage, "runtime_home_initialized")
     runtime_target.require_match(runtime, scope)
     return GovernedSessionBridge(

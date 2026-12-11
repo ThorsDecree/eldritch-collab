@@ -253,7 +253,7 @@ test("a worker acknowledges shutdown after its session drains", async () => {
   assert.deepEqual(channel.shutdownAck, { bridge_closed: true, delegations_drained: true });
   assert.deepEqual(await shutdown, { ack: { bridge_closed: true, delegations_drained: true },
     timedOut: false, childExited: true, childClosed: true, workerHello: true, workerReady: true,
-    workerStage: null, failureCode: null });
+    workerStage: null, workerStages: [], failureCode: null });
   await wait(10);
   assert.equal(channel.shutdownTimedOut, false);
   assert.equal(child.killed, undefined);
@@ -284,6 +284,10 @@ test("startup timeout retains the last bounded worker bootstrap stage", async ()
   assert.equal(result.workerHello, false);
   assert.equal(result.workerReady, false);
   assert.equal(result.workerStage, "runtime_home_initializing");
+  assert.deepEqual(result.workerStages, [
+    "module_ready", "bootstrap_received", "bootstrap_parsed", "runtime_initializing",
+    "runtime_home_initializing",
+  ]);
 });
 
 test("the parent enforces its kill deadline when shutdown is unacknowledged or undrained", async () => {

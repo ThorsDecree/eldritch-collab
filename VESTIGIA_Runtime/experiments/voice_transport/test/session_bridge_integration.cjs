@@ -294,6 +294,14 @@ test("the production worker launcher runs a reviewed turn in a disposable Runtim
   coordinator.close("test_complete");
   const shutdown = await channel.close();
   assert.deepEqual(shutdown.ack, { bridge_closed: true, delegations_drained: true });
+  assert.deepEqual(shutdown.workerStages, [
+    "module_ready", "bootstrap_received", "bootstrap_parsed", "runtime_initializing",
+    "runtime_home_initializing", "runtime_config_loaded",
+    "runtime_contract_initializing", "runtime_contract_ready",
+    "runtime_database_initializing", "runtime_database_ready",
+    "runtime_provider_initializing", "runtime_provider_ready", "runtime_core_ready",
+    "runtime_home_initialized", "runtime_initialized",
+  ]);
   assert.equal(shutdown.timedOut, false);
   await until(() => child.exitCode !== null || child.signalCode !== null, "production Runtime worker exit", 3000);
   assert.equal(child.exitCode, 0);

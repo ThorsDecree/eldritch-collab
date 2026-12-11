@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .config import ResolvedConfig, load_config
 from .context import ContextAssembler, RequiredIdentityRefused
@@ -34,6 +34,18 @@ from .utils import TokenCounter, atomic_write_json, atomic_write_text, new_id, s
 
 _HOME_LOCKS: dict[Path, threading.RLock] = {}
 _HOME_LOCKS_GUARD = threading.Lock()
+
+
+def _report_startup_stage(
+    callback: Callable[[str], None] | None, stage: str
+) -> None:
+    if callback is None:
+        return
+    try:
+        callback(stage)
+    except Exception:
+        # Startup telemetry is advisory and must not affect Runtime construction.
+        pass
 
 
 def home_lock(path: Path) -> threading.RLock:
@@ -97,15 +109,20 @@ class CoreRuntime:
         *,
         provider: Provider | None = None,
         fake: bool = False,
+        startup_stage: Callable[[str], None] | None = None,
     ) -> None:
         self.config = config
         self.home = config.home_path
         self._lock = home_lock(self.home)
         self.resident_id = str(config.get("resident.id"))
         self.room_id = str(config.get("room.id"))
+        _report_startup_stage(startup_stage, "runtime_contract_initializing")
         ensure_v061_contract(self.home)
+        _report_startup_stage(startup_stage, "runtime_contract_ready")
         self.db = ContinuityDB(self.home / "memory" / "continuity.db")
+        _report_startup_stage(startup_stage, "runtime_database_initializing")
         self.db.initialize()
+        _report_startup_stage(startup_stage, "runtime_database_ready")
         self.bell_observatory = BellObservatory(self.db, self.resident_id, self.room_id)
         self.memory = MemoryService(self.db, self.resident_id, self.room_id)
         self.curator = Curator(config, self.db)
@@ -148,8 +165,10 @@ class CoreRuntime:
             or len(self.first_statement_switch_phrase) > 200
         ):
             raise ValueError("first_statement.switch_phrase must be a single nonempty line or null")
+        _report_startup_stage(startup_stage, "runtime_provider_initializing")
         if provider is None:
             provider = build_provider(config, fake=fake)
+        _report_startup_stage(startup_stage, "runtime_provider_ready")
         self.provider = ReceiptProvider(provider, self.home, self.model_approval)
         self.house.memory_experiments = MemoryExperimentService(
             self.assembler,
@@ -162,6 +181,7 @@ class CoreRuntime:
             provider=provider,
             context_sources=self.assembler.context_sources,
         )
+        _report_startup_stage(startup_stage, "runtime_core_ready")
 
     @classmethod
     def from_home(
@@ -171,8 +191,11 @@ class CoreRuntime:
         provider: Provider | None = None,
         fake: bool = False,
         env_file: str | Path | None = None,
+        startup_stage: Callable[[str], None] | None = None,
     ) -> "CoreRuntime":
-        return cls(load_config(home, env_file=env_file), provider=provider, fake=fake)
+        config = load_config(home, env_file=env_file)
+        _report_startup_stage(startup_stage, "runtime_config_loaded")
+        return cls(config, provider=provider, fake=fake, startup_stage=startup_stage)
 
     @property
     def state(self) -> str:
