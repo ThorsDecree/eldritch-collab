@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { parseLiveArgs, InputQueue, AudioPacer, sessionStart } = require("../live_policy.cjs");
+const { parseLiveArgs, InputQueue, AudioPacer, sessionStart, buildLiveVoiceInstructions } = require("../live_policy.cjs");
 const base = ["--guild", "100000000000000001", "--channel", "100000000000000002", "--participant", "100000000000000003", "--consent", "--test-bot", "--external-consent"];
 
 test("Live requires separate external consent and a duration within the allowance", () => {
@@ -15,12 +15,22 @@ test("Live requires separate external consent and a duration within the allowanc
   assert.throws(() => parseLiveArgs([...base, "--mode", "send"]));
 });
 
-test("session configuration disables session storage and delegates no work to a backend", () => {
+test("session configuration disables storage and gives client delegation the first response", () => {
   const event = sessionStart();
   assert.equal(event.type, "session.start");
   assert.equal(event.session.store, false);
-  assert.deepEqual(event.session.delegation, { type: "client" });
+  assert.deepEqual(event.session.delegation, { type: "client", acknowledgement_delay_ms: 800 });
   assert.equal(event.session.model, "gpt-live-1.1");
+  assert.match(event.session.instructions, /For every participant turn/);
+  assert.match(event.session.instructions, /delegate to the connected Runtime/);
+  assert.match(event.session.instructions, /AI-generated voice/);
+});
+
+test("resident voice guidance cannot replace delegation policy", () => {
+  const instructions = buildLiveVoiceInstructions("Speak playfully and warmly.");
+  assert.ok(instructions.startsWith("You are the spoken voice frontend for a VESTIGIA Runtime."));
+  assert.match(instructions, /delegation policy above takes priority/);
+  assert.match(instructions, /Speak playfully and warmly\./);
 });
 
 test("input queue pads silence, preserves order, and refuses an overflow", () => {
