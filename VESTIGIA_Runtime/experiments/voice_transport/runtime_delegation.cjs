@@ -9,12 +9,14 @@ const CHANNEL_OPTIONS = new Set(["heartbeatMs", "leaseMs", "startupMs", "request
 /**
  * Build an opt-in Live delegation factory around a host-supplied worker launcher.
  *
- * The launcher owns process selection and bootstrap policy. This composition
- * adds no Discord connection, Runtime route, consent, or provider credentials;
- * callers must supply those through the trusted Live host and worker launcher.
+ * The launcher owns process selection and bootstrap policy. The trusted host
+ * also supplies an exact-request reviewer; omitting one denies every request.
+ * This composition adds no Discord connection or provider credentials.
  */
-function createRuntimeDelegationFactory({ launchWorker, settleMs = 400, channelOptions = {} } = {}) {
+function createRuntimeDelegationFactory({ launchWorker, reviewRequest = () => false, onRuntimeResult = () => {},
+  settleMs = 400, channelOptions = {} } = {}) {
   if (typeof launchWorker !== "function" || !Number.isInteger(settleMs) || settleMs < 0 || settleMs > 2000 ||
+      typeof reviewRequest !== "function" || typeof onRuntimeResult !== "function" ||
       !channelOptions || typeof channelOptions !== "object" || Array.isArray(channelOptions) ||
       Object.keys(channelOptions).some((key) => !CHANNEL_OPTIONS.has(key))) {
     throw new Error("invalid_runtime_delegation_factory");
@@ -28,10 +30,10 @@ function createRuntimeDelegationFactory({ launchWorker, settleMs = 400, channelO
       participantId: options.participantId,
       botId: options.botId,
     };
-    const { send, isAuthorized, readMembers, onFailure } = options;
+    const { send, isAuthorized, readMembers, onFailure, onRuntimeResult: sessionOnRuntimeResult = onRuntimeResult } = options;
     if (!Object.values(identity).every((value) => typeof value === "string" && ID.test(value)) ||
         identity.participantId === identity.botId ||
-        ![send, isAuthorized, readMembers, onFailure].every((callback) => typeof callback === "function")) {
+        ![send, isAuthorized, readMembers, onFailure, sessionOnRuntimeResult].every((callback) => typeof callback === "function")) {
       throw new Error("invalid_runtime_delegation_session");
     }
 
@@ -48,7 +50,10 @@ function createRuntimeDelegationFactory({ launchWorker, settleMs = 400, channelO
 
     const child = launchWorker({ identity: Object.freeze({ ...identity }) });
     if (!child || typeof child.kill !== "function" || typeof child.voiceBootstrapDigest !== "string" ||
-        !/^[0-9a-f]{64}$/.test(child.voiceBootstrapDigest)) {
+        !/^[0-9a-f]{64}$/.test(child.voiceBootstrapDigest) ||
+        (child.voiceReviewTimeoutMs !== undefined &&
+          (!Number.isInteger(child.voiceReviewTimeoutMs) || child.voiceReviewTimeoutMs < 100 ||
+            child.voiceReviewTimeoutMs > 30000))) {
       try { child?.kill?.(); } catch {}
       throw new Error("runtime_worker_bootstrap_digest_required");
     }
@@ -64,6 +69,8 @@ function createRuntimeDelegationFactory({ launchWorker, settleMs = 400, channelO
         readMembers,
         expectedBootstrapDigest: child.voiceBootstrapDigest,
         ...channelOptions,
+        reviewRequest,
+        reviewMs: Math.min(child.voiceReviewTimeoutMs ?? 8000, channelOptions.requestMs ?? 10000),
         onFatal: () => {
           failedDuringConstruction = true;
           try { coordinator?.close("runtime_channel_failure"); } catch {}
@@ -75,6 +82,7 @@ function createRuntimeDelegationFactory({ launchWorker, settleMs = 400, channelO
         backend,
         send,
         isAuthorized,
+        onRuntimeResult: sessionOnRuntimeResult,
         settleMs,
       });
       if (failedDuringConstruction || isAuthorized() !== true) {
@@ -92,3 +100,4 @@ function createRuntimeDelegationFactory({ launchWorker, settleMs = 400, channelO
 }
 
 module.exports = { createRuntimeDelegationFactory };
+

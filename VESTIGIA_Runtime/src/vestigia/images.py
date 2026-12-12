@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Protocol, Sequence
+from typing import Any, Callable, Protocol, Sequence
 
 from .config import ResolvedConfig
 from .db import ContinuityDB
@@ -331,6 +331,16 @@ class FakeVisionProvider:
         return f"[fake-vision:{detail}] {question.strip()}"
 
 
+def _report_startup_stage(callback: Callable[[str], None] | None, stage: str) -> None:
+    if callback is None:
+        return
+    try:
+        callback(stage)
+    except Exception:
+        # Startup telemetry is advisory and must not affect Runtime construction.
+        pass
+
+
 class ImageService:
     def __init__(
         self,
@@ -340,6 +350,7 @@ class ImageService:
         vision_provider: VisionProvider | None = None,
         *,
         fake: bool = False,
+        startup_stage: Callable[[str], None] | None = None,
     ) -> None:
         self.config = config
         self.db = db
@@ -350,9 +361,13 @@ class ImageService:
         self.vision_provider = vision_provider
         self.fake = fake
         self.counter = TokenCounter(str(config.get("models.image")))
+        _report_startup_stage(startup_stage, "runtime_image_database_initializing")
         with self.db.connect() as connection:
+            _report_startup_stage(startup_stage, "runtime_image_schema_initializing")
             connection.executescript(IMAGE_SCHEMA)
+            _report_startup_stage(startup_stage, "runtime_image_schema_ready")
             now = datetime.now(UTC).isoformat()
+            _report_startup_stage(startup_stage, "runtime_image_cards_syncing")
             connection.execute(
                 """
                 INSERT OR IGNORE INTO image_cards
@@ -362,6 +377,7 @@ class ImageService:
                 """,
                 (now, self.resident_id),
             )
+            _report_startup_stage(startup_stage, "runtime_image_cards_synced")
             stale_before = (
                 datetime.now(UTC)
                 - timedelta(
@@ -371,6 +387,7 @@ class ImageService:
                     )
                 )
             ).isoformat()
+            _report_startup_stage(startup_stage, "runtime_image_jobs_cleanup_initializing")
             connection.execute(
                 """
                 UPDATE image_jobs SET status='failed', error_type='RenderOutcomeUnknown', updated_at=?
@@ -378,7 +395,11 @@ class ImageService:
                 """,
                 (datetime.now(UTC).isoformat(), self.resident_id, stale_before),
             )
+            _report_startup_stage(startup_stage, "runtime_image_jobs_cleanup_ready")
+        _report_startup_stage(startup_stage, "runtime_image_database_ready")
+        _report_startup_stage(startup_stage, "runtime_image_index_initializing")
         self._bootstrap_card_index()
+        _report_startup_stage(startup_stage, "runtime_image_index_ready")
 
     def _image_provider(self) -> ImageProvider:
         if self.provider is None:
@@ -778,15 +799,20 @@ class ImageService:
         with self.db.connect() as connection:
             rows = connection.execute(
                 """
-                SELECT image_id, summary, alt_text, visible_text
+                SELECT image_id, alias, summary, alt_text, visible_text,
+                       people_json, places_json, motifs_json, moods_json,
+                       uses_json, resident_note, summary_provenance
                 FROM image_cards WHERE resident_id=? ORDER BY rowid
                 """,
                 (self.resident_id,),
             ).fetchall()
-        for row in rows:
-            image_id = str(row["image_id"])
-            if not str(row["summary"]).strip() or not str(row["visible_text"]).strip():
-                with self.db.connect() as connection:
+            cards = [dict(row) for row in rows]
+            for card in cards:
+                image_id = str(card["image_id"])
+                if (
+                    not str(card["summary"]).strip()
+                    or not str(card["visible_text"]).strip()
+                ):
                     interpretations = connection.execute(
                         """
                         SELECT route, result_text FROM image_interpretations
@@ -795,24 +821,24 @@ class ImageService:
                         """,
                         (self.resident_id, image_id),
                     ).fetchall()
-                vision = next(
-                    (
-                        str(item["result_text"]).strip()
-                        for item in interpretations
-                        if str(item["route"]).startswith("vision")
-                    ),
-                    "",
-                )
-                ocr = next(
-                    (
-                        str(item["result_text"]).strip()
-                        for item in interpretations
-                        if str(item["route"]) == "ocr"
-                    ),
-                    "",
-                )
-                if vision or ocr:
-                    with self.db.connect() as connection:
+                    vision = next(
+                        (
+                            str(item["result_text"]).strip()
+                            for item in interpretations
+                            if str(item["route"]).startswith("vision")
+                        ),
+                        "",
+                    )
+                    ocr = next(
+                        (
+                            str(item["result_text"]).strip()
+                            for item in interpretations
+                            if str(item["route"]) == "ocr"
+                        ),
+                        "",
+                    )
+                    if vision or ocr:
+                        now = datetime.now(UTC).isoformat()
                         connection.execute(
                             """
                             UPDATE image_cards
@@ -826,16 +852,52 @@ class ImageService:
                                 updated_at=?
                             WHERE image_id=? AND resident_id=?
                             """,
-                            (
-                                vision,
-                                vision,
-                                ocr,
-                                datetime.now(UTC).isoformat(),
-                                image_id,
-                                self.resident_id,
-                            ),
+                            (vision, vision, ocr, now, image_id, self.resident_id),
                         )
-            self._refresh_card_fts(image_id)
+                        if card["summary"] == "":
+                            card["summary"] = vision
+                        if card["alt_text"] == "":
+                            card["alt_text"] = vision
+                        if card["visible_text"] == "":
+                            card["visible_text"] = ocr
+                        if card["summary_provenance"] == "none":
+                            card["summary_provenance"] = (
+                                "cached_image_interpretation:migrated"
+                            )
+
+            fts_rows = [
+                (
+                    str(card["image_id"]),
+                    str(card["alias"]),
+                    str(card["summary"]),
+                    str(card["visible_text"]),
+                    " ".join(json.loads(str(card["people_json"]) or "[]")),
+                    " ".join(json.loads(str(card["places_json"]) or "[]")),
+                    " ".join(json.loads(str(card["motifs_json"]) or "[]")),
+                    " ".join(json.loads(str(card["moods_json"]) or "[]")),
+                    " ".join(json.loads(str(card["uses_json"]) or "[]")),
+                    str(card["resident_note"]),
+                )
+                for card in cards
+            ]
+            connection.execute(
+                """
+                DELETE FROM image_cards_fts
+                WHERE image_id IN (
+                    SELECT image_id FROM image_cards WHERE resident_id=?
+                )
+                """,
+                (self.resident_id,),
+            )
+            connection.executemany(
+                """
+                INSERT INTO image_cards_fts
+                (image_id, alias, summary, visible_text, people, places, motifs,
+                 moods, uses, resident_note)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                fts_rows,
+            )
 
     def update_card(
         self,

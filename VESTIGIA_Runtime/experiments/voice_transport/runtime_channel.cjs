@@ -7,23 +7,68 @@ const { TextDecoder } = require("node:util");
 
 const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 const MAX_FRAME = 128 * 1024;
-const MAX_RESPONSE = 16 * 1024;
+const WORKER_STARTUP_STAGES = [
+  "module_ready",
+  "bootstrap_received",
+  "bootstrap_parsed",
+  "runtime_initializing",
+  "runtime_home_initializing",
+  "runtime_config_loaded",
+  "runtime_contract_initializing",
+  "runtime_contract_ready",
+  "runtime_database_initializing",
+  "runtime_database_ready",
+  "runtime_services_initializing",
+  "runtime_bell_observatory_ready",
+  "runtime_memory_service_ready",
+  "runtime_curator_initializing",
+  "runtime_curator_ready",
+  "runtime_images_initializing",
+  "runtime_image_database_initializing",
+  "runtime_image_schema_initializing",
+  "runtime_image_schema_ready",
+  "runtime_image_cards_syncing",
+  "runtime_image_cards_synced",
+  "runtime_image_jobs_cleanup_initializing",
+  "runtime_image_jobs_cleanup_ready",
+  "runtime_image_database_ready",
+  "runtime_image_index_initializing",
+  "runtime_image_index_ready",
+  "runtime_images_ready",
+  "runtime_house_initializing",
+  "runtime_house_ready",
+  "runtime_context_initializing",
+  "runtime_context_ready",
+  "runtime_token_counter_ready",
+  "runtime_model_approval_ready",
+  "runtime_services_ready",
+  "runtime_provider_initializing",
+  "runtime_provider_ready",
+  "runtime_core_ready",
+  "runtime_home_initialized",
+  "runtime_initialized"
+];
+const PREVIEW_KEYS = ["cache_breakpoint", "delegation_id", "endpoint", "messages", "metadata_json",
+  "model", "model_route", "provider", "scope", "sha256", "turn_id"];
+const SCOPE_KEYS = ["channel_id", "guild_id", "participant_id", "provider", "resident_id", "room_id", "session_id"];
 
 class RuntimeChannel {
   constructor({ child, identity, isAuthorized, readMembers, onFatal, heartbeatMs = 250,
-    leaseMs = 1800, startupMs = 5000, requestMs = 10000, shutdownMs = 1800,
-    expectedBootstrapDigest }) {
+    leaseMs = 1800, startupMs = 15000, requestMs = 10000, shutdownMs = 1800,
+    expectedBootstrapDigest, reviewRequest = () => false, reviewMs = Math.min(8000, requestMs) }) {
     const keys = ["sessionId", "guildId", "channelId", "participantId", "botId"];
     if (!identity || Object.keys(identity).length !== keys.length ||
         !keys.every((key) => typeof identity[key] === "string" && ID.test(identity[key])) ||
         identity.participantId === identity.botId || !child?.stdin || !child?.stdout ||
         typeof child.on !== "function" || typeof child.kill !== "function" ||
         ![isAuthorized, readMembers, onFatal].every((fn) => typeof fn === "function") ||
+        typeof reviewRequest !== "function" ||
         typeof expectedBootstrapDigest !== "string" || !/^[0-9a-f]{64}$/.test(expectedBootstrapDigest) ||
         !Number.isInteger(heartbeatMs) || heartbeatMs < 50 || heartbeatMs > 1000 ||
         !Number.isInteger(leaseMs) || leaseMs < heartbeatMs * 2 || leaseMs > 2000 ||
         !Number.isInteger(startupMs) || startupMs < leaseMs || startupMs > 30000 ||
         !Number.isInteger(requestMs) || requestMs < 100 || requestMs > 30000 ||
+        !Number.isInteger(reviewMs) || reviewMs < 100 || reviewMs > requestMs ||
         !Number.isInteger(shutdownMs) || shutdownMs < 100 || shutdownMs > 5000) {
       throw new Error("invalid_runtime_channel");
     }
@@ -35,41 +80,61 @@ class RuntimeChannel {
     this.leaseMs = leaseMs;
     this.requestMs = requestMs;
     this.shutdownMs = shutdownMs;
+    this.reviewRequest = reviewRequest;
+    this.reviewMs = reviewMs;
     this.expectedBootstrapDigest = expectedBootstrapDigest;
     this.readOnly = true;
     this.persistsTranscripts = false;
     this.closed = false;
     this.closing = false;
     this.childExited = false;
+    this.childClosed = false;
     this.shutdownAck = null;
     this.shutdownTimedOut = false;
     this.shutdownTimer = null;
+    this.shutdownSettled = false;
+    this.shutdownResult = null;
+    this.failureCode = null;
+    this.shutdownPromise = new Promise((resolve) => { this.resolveShutdown = resolve; });
+    this.startedAt = performance.now();
     this.ready = false;
     this.hello = false;
+    this.workerStage = null;
+    this.workerStages = [];
+    this.workerStageTimings = [];
+    this.readyElapsedMs = null;
     this.busy = false;
     this.sequence = 0;
     this.requestId = 0;
     this.pendingLease = null;
     this.lastLeaseSent = null;
     this.pending = null;
+    this.pendingReview = null;
+    this.lastReviewId = 0;
     this.backpressureSince = null;
     this.buffer = Buffer.alloc(0);
     this.readyPromise = new Promise((resolve, reject) => { this.resolveReady = resolve; this.rejectReady = reject; });
     // A channel may fail before the coordinator submits a request.
     this.readyPromise.catch(() => {});
     child.stdout.on("data", (chunk) => this._data(chunk));
-    child.stdout.on("error", () => this._fail());
-    child.stdout.on("end", () => this._fail());
-    child.stdin.on("error", () => this._fail());
-    child.stdin.on("close", () => this._fail());
+    child.stdout.on("error", () => this._fail("worker_stdout_error"));
+    child.stdout.on("end", () => this._fail("worker_stdout_ended"));
+    child.stdin.on("error", () => this._fail("worker_stdin_error"));
+    child.stdin.on("close", () => this._fail("worker_stdin_closed"));
     child.stdin.on("drain", () => { this.backpressureSince = null; });
-    child.on("error", () => this._fail());
+    child.on("error", () => this._fail("worker_process_error"));
     child.on("exit", () => {
       this.childExited = true;
-      clearTimeout(this.shutdownTimer);
-      this._fail();
+      if (!this.closing) this._fail("worker_exited_unexpectedly");
     });
-    this.startupTimer = setTimeout(() => this._fail(), startupMs);
+    child.on("close", () => {
+      this.childExited = true;
+      this.childClosed = true;
+      clearTimeout(this.shutdownTimer);
+      if (this.closing) this._finishShutdown();
+      else this._fail("worker_closed_unexpectedly");
+    });
+    this.startupTimer = setTimeout(() => this._fail("worker_startup_timeout"), startupMs);
     this.heartbeatTimer = setInterval(() => this._heartbeat(), heartbeatMs);
     this._heartbeat();
   }
@@ -131,27 +196,34 @@ class RuntimeChannel {
     if (this.closing && this.shutdownAck !== null) return;
     if (this.closed && !this.closing) return;
     if (!Buffer.isBuffer(chunk)) return this._fail();
-    this.buffer = Buffer.concat([this.buffer, chunk]);
-    if (this.buffer.length > MAX_RESPONSE) {
-      if (this.closing) {
-        this.buffer = Buffer.alloc(0);
-        return;
-      }
+    if (chunk.length > MAX_FRAME * 2) {
+      if (this.closing) { this.buffer = Buffer.alloc(0); return; }
       return this._fail();
     }
+    this.buffer = Buffer.concat([this.buffer, chunk]);
     let newline;
     while ((newline = this.buffer.indexOf(10)) !== -1) {
       const line = this.buffer.subarray(0, newline);
       this.buffer = this.buffer.subarray(newline + 1);
+      if (line.length > MAX_FRAME) {
+        if (this.closing) { this.buffer = Buffer.alloc(0); return; }
+        return this._fail();
+      }
       let message;
       try { message = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line)); }
-      catch { return this._fail(); }
+      catch { return this._fail("invalid_worker_frame"); }
       if (!this._message(message)) return;
+    }
+    if (this.buffer.length > MAX_FRAME) {
+      if (this.closing) { this.buffer = Buffer.alloc(0); return; }
+      return this._fail();
     }
   }
 
   _message(message) {
-    if (!message || typeof message !== "object" || Array.isArray(message)) { this._fail(); return false; }
+    if (!message || typeof message !== "object" || Array.isArray(message)) {
+      this._fail("invalid_worker_message"); return false;
+    }
     const keys = Object.keys(message).sort().join(",");
     if (this.closing) {
       if (!this.shutdownTimedOut && this.shutdownAck === null && message.type === "shutdown_ack" &&
@@ -170,6 +242,17 @@ class RuntimeChannel {
       this._heartbeat();
       return !this.closed;
     }
+    if (message.type === "worker_stage" && keys === "stage,type" && !this.hello &&
+        WORKER_STARTUP_STAGES.includes(message.stage)) {
+      const stageIndex = WORKER_STARTUP_STAGES.indexOf(message.stage);
+      const previousIndex = this.workerStage === null ? -1 : WORKER_STARTUP_STAGES.indexOf(this.workerStage);
+      if (stageIndex <= previousIndex) { this._fail("worker_stage_invalid"); return false; }
+      this.workerStage = message.stage;
+      this.workerStages.push(message.stage);
+      this.workerStageTimings.push({ stage: message.stage,
+        elapsedMs: Math.max(0, Math.round(performance.now() - this.startedAt)) });
+      return true;
+    }
     if (message.type === "lease_ack" && keys === "sequence,type") {
       if (!this.pendingLease || message.sequence !== this.pendingLease.sequence ||
           performance.now() - this.pendingLease.sent >= this.leaseMs || !this._current()) {
@@ -181,12 +264,17 @@ class RuntimeChannel {
     }
     if (message.type === "ready" && keys === "type" && !this.ready && this._leaseCurrent()) {
       this.ready = true;
+      this.readyElapsedMs = Math.max(0, Math.round(performance.now() - this.startedAt));
       clearTimeout(this.startupTimer);
       this.resolveReady();
       return true;
     }
+    if (message.type === "review_request" && keys === "preview,reviewId,type") {
+      return this._review(message);
+    }
     if (message.type === "stop" && keys === "reason,type" && typeof message.reason === "string") {
-      this._fail(); return false;
+      const reason = /^[A-Za-z0-9_.:-]{1,80}$/.test(message.reason) ? message.reason : "unspecified";
+      this._fail(`worker_stop:${reason}`); return false;
     }
     if (message.type === "result" && this.pending && message.requestId === this.pending.id &&
         (keys === "requestId,status,type" || keys === "requestId,status,text,type") &&
@@ -203,8 +291,61 @@ class RuntimeChannel {
       else pending.reject(new Error("runtime_request_unavailable"));
       return true;
     }
-    this._fail();
+    this._fail("unexpected_worker_message");
     return false;
+  }
+
+  _review(message) {
+    const preview = message.preview;
+    const scope = preview?.scope;
+    let frameBytes;
+    try { frameBytes = Buffer.byteLength(JSON.stringify(message), "utf8"); } catch { frameBytes = MAX_FRAME + 1; }
+    const validPreview = preview && typeof preview === "object" && !Array.isArray(preview) &&
+      Object.keys(preview).sort().join(",") === PREVIEW_KEYS.join(",") &&
+      scope && typeof scope === "object" && !Array.isArray(scope) &&
+      Object.keys(scope).sort().join(",") === SCOPE_KEYS.join(",") &&
+      scope.session_id === this.identity.sessionId && scope.guild_id === this.identity.guildId &&
+      scope.channel_id === this.identity.channelId && scope.participant_id === this.identity.participantId &&
+      [scope.provider, scope.resident_id, scope.room_id].every((value) => typeof value === "string" && ID.test(value)) &&
+      preview.delegation_id === this.pending?.delegationId &&
+      typeof preview.turn_id === "string" && ID.test(preview.turn_id) &&
+      typeof preview.model_route === "string" && preview.model_route.length <= 300 &&
+      typeof preview.provider === "string" && preview.provider.length <= 300 &&
+      typeof preview.model === "string" && preview.model.length <= 300 &&
+      (preview.endpoint === null || (typeof preview.endpoint === "string" && preview.endpoint.length <= 2048)) &&
+      typeof preview.metadata_json === "string" && preview.metadata_json.length <= MAX_FRAME &&
+      Array.isArray(preview.messages) && preview.messages.length > 0 && preview.messages.length <= 512 &&
+      preview.messages.every((entry) => entry && typeof entry === "object" && !Array.isArray(entry) &&
+        Object.keys(entry).sort().join(",") === "content,role" &&
+        ["system", "developer", "user", "assistant"].includes(entry.role) &&
+        typeof entry.content === "string") &&
+      (preview.cache_breakpoint === null || (preview.cache_breakpoint &&
+        typeof preview.cache_breakpoint === "object" && !Array.isArray(preview.cache_breakpoint))) &&
+      typeof preview.sha256 === "string" && /^[0-9a-f]{64}$/.test(preview.sha256);
+    if (!Number.isSafeInteger(message.reviewId) || message.reviewId !== this.lastReviewId + 1 ||
+        !this.pending || this.pendingReview || !validPreview || frameBytes > MAX_FRAME || !this._leaseCurrent()) {
+      this._fail();
+      return false;
+    }
+    this.lastReviewId = message.reviewId;
+    const controller = new AbortController();
+    const pending = { reviewId: message.reviewId, sha256: preview.sha256, controller, timer: null };
+    this.pendingReview = pending;
+    const finish = (approved, abortReview = false) => {
+      if (this.pendingReview !== pending || this.closed || this.closing) return;
+      clearTimeout(pending.timer);
+      this.pendingReview = null;
+      if (abortReview || !this._leaseCurrent()) pending.controller.abort();
+      if (!this._leaseCurrent()) return this._fail();
+      this._write({ type: "review_result", reviewId: pending.reviewId,
+        approved: approved === true, sha256: pending.sha256 });
+    };
+    pending.timer = setTimeout(() => finish(false, true), this.reviewMs);
+    Promise.resolve().then(() => this.reviewRequest(structuredClone(preview), {
+      identity: this.identity,
+      signal: controller.signal,
+    })).then((approved) => finish(approved), () => finish(false));
+    return true;
   }
 
   async run(snapshot, signal) {
@@ -218,14 +359,15 @@ class RuntimeChannel {
       if (signal.aborted) { this._fail(); throw new Error("runtime_channel_cancelled"); }
       await this.readyPromise;
       if (!this._leaseCurrent() || signal.aborted || !snapshot || typeof snapshot !== "object" ||
-          ["sessionId", "guildId", "channelId", "participantId"].some((key) => snapshot[key] !== this.identity[key])) {
+          ["sessionId", "guildId", "channelId", "participantId"].some((key) => snapshot[key] !== this.identity[key]) ||
+          typeof snapshot.delegationId !== "string" || !ID.test(snapshot.delegationId)) {
         this._fail(); throw new Error("runtime_channel_unauthorized");
       }
       const id = ++this.requestId;
       if (id > 2 ** 31 - 1) { this._fail(); throw new Error("runtime_channel_exhausted"); }
       const result = new Promise((resolve, reject) => {
         const timer = setTimeout(() => this._fail(), this.requestMs);
-        this.pending = { id, resolve, reject, timer };
+      this.pending = { id, delegationId: snapshot.delegationId, resolve, reject, timer };
       });
       this._write({ type: "delegate", requestId: id, snapshot });
       return await result;
@@ -235,14 +377,35 @@ class RuntimeChannel {
     }
   }
 
-  _fail() {
+  _fail(code = "runtime_channel_failure") {
     if (this.closed) return;
+    this.failureCode = /^[A-Za-z0-9_.:-]{1,100}$/.test(code) ? code : "runtime_channel_failure";
     this.close();
     try { this.onFatal(); } catch {}
   }
 
+  _finishShutdown() {
+    if (this.shutdownSettled) return;
+    this.shutdownSettled = true;
+    clearTimeout(this.shutdownTimer);
+    this.shutdownResult = {
+      ack: this.shutdownAck ? { ...this.shutdownAck } : null,
+      timedOut: this.shutdownTimedOut,
+      childExited: this.childExited,
+      childClosed: this.childClosed,
+      workerHello: this.hello,
+      workerReady: this.ready,
+      readyElapsedMs: this.readyElapsedMs,
+      workerStage: this.workerStage,
+      workerStages: [...this.workerStages],
+      workerStageTimings: this.workerStageTimings.map((entry) => ({ ...entry })),
+      failureCode: this.failureCode,
+    };
+    this.resolveShutdown(this.shutdownResult);
+  }
+
   close() {
-    if (this.closed) return;
+    if (this.closing) return this.shutdownPromise;
     this.closed = true;
     this.closing = true;
     clearInterval(this.heartbeatTimer);
@@ -253,17 +416,27 @@ class RuntimeChannel {
       this.pending.reject(new Error("runtime_channel_closed"));
       this.pending = null;
     }
+    if (this.pendingReview) {
+      clearTimeout(this.pendingReview.timer);
+      this.pendingReview.controller.abort();
+      this.pendingReview = null;
+    }
     this.buffer = Buffer.alloc(0);
     const child = this.child;
-    if (!this.childExited) {
+    if (!this.childClosed) {
       this.shutdownTimer = setTimeout(() => {
         this.shutdownTimedOut = true;
-        try { child.kill(); } catch {}
+        if (!this.childExited) {
+          try { child.kill(); } catch {}
+        }
+        this._finishShutdown();
       }, this.shutdownMs);
       this.shutdownTimer.unref?.();
-    }
+    } else this._finishShutdown();
     try { this.child.stdin.end('{"type":"stop"}\n'); } catch {}
+    return this.shutdownPromise;
   }
 }
 
 module.exports = { RuntimeChannel };
+

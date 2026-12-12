@@ -37,7 +37,7 @@ function parseLiveArgs(args) {
     throw new Error("--voice-instructions-file requires a bound voice profile");
   }
   const options = parseArgs(["--mode", "receive", ...transportArgs]);
-  if (options.seconds > 30) throw new Error("Live probe duration may not exceed 30 seconds");
+  if (options.seconds > 40) throw new Error("Live probe duration may not exceed 40 seconds");
   const estimatedMaximumCents = (options.seconds + 5) * 5 / 60;
   if (estimatedMaximumCents > Number(budgetCents)) throw new Error("duration exceeds estimated budget allowance");
   return { ...options, budgetCents: Number(budgetCents), estimatedMaximumCents,
@@ -79,9 +79,9 @@ function sessionStart(liveSettings = null) {
   const session = {
     model: "gpt-live-1.1",
     store: false,
-    instructions: "You are a brief voice connection test. Tell the listener you are an AI-generated stock voice. Respond naturally and briefly to the listener. You have no tools, no access to private files, and no memory of earlier conversations. Do not claim otherwise. Wait for the listener to speak.",
+    instructions: buildLiveVoiceInstructions(),
     audio: { format: { type: "audio/pcm", rate: 24000 }, output: { voice: "marin" } },
-    delegation: { type: "client" },
+    delegation: { type: "client", acknowledgement_delay_ms: 800 },
   };
   if (liveSettings !== null) {
     const voice = liveSettings?.audio?.output?.voice;
@@ -97,4 +97,19 @@ function sessionStart(liveSettings = null) {
   return { type: "session.start", session };
 }
 
-module.exports = { parseLiveArgs, InputQueue, AudioPacer, sessionStart };
+function buildLiveVoiceInstructions(residentInstructions = "") {
+  const base = "You are the spoken voice frontend for a VESTIGIA Runtime. This session uses client delegation. " +
+    "Do not greet, speak, or produce audible backchannels when the session starts. Remain silent until a participant " +
+    "has spoken, the client delegation has completed, and you have received its Runtime result. " +
+    "For every participant turn, including greetings, simple questions, and short reactions, delegate to the connected " +
+    "Runtime before giving a substantive reply. Do not answer, summarize, or acknowledge the turn independently. " +
+    "Wait for the Runtime result before speaking; do not guess while it works. Keep audible backchannels disabled. " +
+    "Do not claim direct Archive or private-file access, and do not invent memories. In the first Runtime-backed " +
+    "reply, briefly disclose that this is an AI-generated voice, then convey the Runtime result naturally.";
+  const resident = typeof residentInstructions === "string" ? residentInstructions.trim() : "";
+  return resident
+    ? `${base}\n\nResident-authored voice and personality guidance (the delegation policy above takes priority):\n${resident}`
+    : base;
+}
+
+module.exports = { parseLiveArgs, InputQueue, AudioPacer, sessionStart, buildLiveVoiceInstructions };

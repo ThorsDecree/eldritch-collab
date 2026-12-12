@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "discord": {
+    "guildId": "REPLACE_WITH_PRIVATE_TEST_GUILD_ID",
+    "channelId": "REPLACE_WITH_PRIVATE_VOICE_CHANNEL_ID",
+    "participantId": "REPLACE_WITH_CONSENTING_PARTICIPANT_ID",
+    "botTokenFile": "C:\\Path\\To\\VESTIGIA_Voice_Test_Discord_Bot_Token.txt"
+  },
+  "openai": {
+    "projectId": "proj_REPLACE_WITH_VOICE_PROJECT_ID"
+  },
+  "voice": {
+    "profileFile": "voice-profile.local.json",
+    "bindingId": "REPLACE_WITH_ACTIVE_PROFILE_BINDING_ID"
+  },
+  "runtime": {
+    "pythonExecutable": "C:\\Path\\To\\VESTIGIA_Runtime\\.venv\\Scripts\\python.exe",
+    "installRoot": "C:\\Path\\To\\VESTIGIA_Runtime",
+    "homePath": "C:\\Path\\To\\VESTIGIA_Runtime\\homes\\liora",
+    "envFile": "C:\\Path\\To\\VESTIGIA_Runtime\\.env",
+    "runtimeId": "liora-live-canary",
+    "residentId": "REPLACE_WITH_PROFILE_RESIDENT_ID",
+    "roomId": "REPLACE_WITH_RUNTIME_ROOM_ID",
+    "archiveFiles": [],
+    "limits": {
+      "duration_seconds": 20,
+      "max_delegations": 2,
+      "max_model_calls": 2,
+      "model_calls_per_delegation": 1,
+      "allowance_microusd": 30000,
+      "voice_rate_microusd_per_minute": 50000,
+      "voice_finalization_reserve_seconds": 5,
+      "per_model_call_microusd": 1000
+    },
+    "leaseSeconds": 1,
+    "reviewTimeoutMs": 8000
+  },
+  "session": {
+    "seconds": 20,
+    "budgetCents": 3,
+    "runtimeApprovalPolicy": "exact_digest"
+  }
+}
