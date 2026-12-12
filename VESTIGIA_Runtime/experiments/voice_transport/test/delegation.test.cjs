@@ -99,6 +99,64 @@ test("a delayed transcript is assembled in delivery order with uncertain spoken 
   assert.equal(coordinator.fragments.length, 0);
 });
 
+test("a settled participant turn reaches Runtime even when Live does not delegate", async () => {
+  let runtimeResultAppend;
+  const { coordinator, observed } = setup({ onRuntimeResult: (eventId, requestId) => {
+    runtimeResultAppend = { eventId, requestId };
+  } });
+  coordinator.handle(transcript("evt_user", "Well, this is new.", 100, 700));
+  assert.equal(coordinator.submitObservedTurn(), true);
+  await wait();
+  assert.equal(observed.calls.length, 1);
+  assert.match(observed.calls[0].request.delegationId, /^app_/);
+  assert.equal(observed.calls[0].request.transcriptCompleteness, "provisional");
+  assert.equal(observed.calls[0].request.freshInputSequences.length, 1);
+  const thinking = observed.sends.find((event) => event.type === "session.thinking.append");
+  const commentary = observed.sends.find((event) => event.type === "session.commentary.append");
+  assert.equal(thinking.delegation_id, null);
+  assert.equal(commentary.delegation_id, null);
+  assert.equal(commentary.content, "The fixture says hello.");
+  assert.deepEqual(runtimeResultAppend, { eventId: commentary.event_id,
+    requestId: observed.calls[0].request.delegationId });
+  assert.equal(coordinator.submitObservedTurn(), false);
+  assert.equal(coordinator.deliverySummary().delegations[0].source, "application");
+  coordinator.close();
+});
+
+test("late transcript fragments extend the app-owned turn while it settles", async () => {
+  const { coordinator, observed } = setup({ settleMs: 20 });
+  coordinator.handle(transcript("evt_user_1", "Well, ", 100, 300));
+  assert.equal(coordinator.submitObservedTurn(), true);
+  coordinator.handle(transcript("evt_user_2", "this is new.", 320, 700));
+  await wait(35);
+  assert.equal(observed.calls.length, 1);
+  assert.deepEqual(observed.calls[0].request.freshInputSequences, [1, 2]);
+  assert.equal(observed.calls[0].request.fragments
+    .filter((fragment) => fragment.kind === "participant_transcript")
+    .map((fragment) => fragment.text).join(""), "Well, this is new.");
+  coordinator.close();
+});
+
+test("a late provider delegation joins the pending app-owned Runtime request", async () => {
+  let finish;
+  const calls = [];
+  const backend = { readOnly: true, persistsTranscripts: false,
+    run(request) { calls.push(request); return new Promise((resolve) => { finish = () => resolve({ text: "Runtime reply." }); }); } };
+  const { coordinator, observed } = setup({ backend, settleMs: 0 });
+  coordinator.handle(transcript("evt_user", "Well, this is new.", 100, 700));
+  assert.equal(coordinator.submitObservedTurn(), true);
+  await wait();
+  assert.equal(calls.length, 1);
+  coordinator.handle(delegation("del_late", 900));
+  assert.equal(coordinator.delegations.get("del_late"), coordinator.requests.values().next().value);
+  finish();
+  await wait();
+  assert.equal(calls.length, 1);
+  const commentary = observed.sends.find((event) => event.type === "session.commentary.append");
+  assert.equal(commentary.delegation_id, "del_late");
+  coordinator.close();
+});
+
 test("an unacknowledged commentary append stays unknown after close and ignores a late ack", async () => {
   const { coordinator, observed } = setup();
   coordinator.handle(transcript("evt_1", "Find the fixture", 100, 300));

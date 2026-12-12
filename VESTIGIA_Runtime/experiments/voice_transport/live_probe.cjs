@@ -11,6 +11,7 @@ const { participantsAreAllowed, enforceParticipants, makeGuard, hasSignal } = re
 const { Stereo48ToMono24, Mono24ToStereo48 } = require("./audio.cjs");
 const { parseLiveArgs, InputQueue, AudioPacer, sessionStart, buildLiveVoiceInstructions } = require("./live_policy.cjs");
 const { buildLiveVoiceSessionSettings } = require("./voice_profile.cjs");
+const { ParticipantTurnWatcher } = require("./participant_turns.cjs");
 
 class Stopped extends Error {}
 function whileActive(promise, guard) {
@@ -63,10 +64,12 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   const inputConverter = new Stereo48ToMono24();
   const outputConverter = new Mono24ToStereo48();
   let guild, connection, stream, decoder, player, resource, output, socket, inputTimer, closeTimer, coordinator;
-  let workerShutdown = null, workerShutdownEvidence = null;
+  let workerShutdown = null, workerShutdownEvidence = null, participantTurnWatcher = null;
   let voiceReady = false, started = false, finalized = false, settled = false;
   const runtimeBound = typeof dependencies.createDelegation === "function";
   let runtimePlaybackGateOpen = !runtimeBound, suppressedOutputChunks = 0;
+  let runtimePlaybackGateAwaitingTranscript = false, runtimeResultAckEndMs = null;
+  let latestOutputTranscriptStartMs = -1;
   let setupStage = "discord_login";
   let latestUsageSeconds = null, inputPackets = 0, outputChunks = 0, errorCode = null;
   const localErrors = [];
@@ -120,6 +123,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   }
   const guard = makeGuard(options.seconds, () => {
     try { workerShutdown = coordinator?.close("session_stopped") ?? workerShutdown; } catch {}
+    participantTurnWatcher?.close();
     clearInterval(inputTimer);
     queue.clear();
     try { stream?.destroy(); } catch {}
@@ -259,9 +263,25 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       else if (event.type === "session.commentary.appended") {
         providerEventCounts.commentaryAppendAcks++;
         if (typeof event.client_event_id === "string" && runtimeResultAppendIds.delete(event.client_event_id)) {
-          runtimePlaybackGateOpen = true;
-          tracePlayback("runtime_result_context_ack", { playbackGateOpen: true });
+          runtimeResultAckEndMs = Number.isSafeInteger(event.end_ms) && event.end_ms >= 0 ? event.end_ms : null;
+          const transcriptReady = runtimeResultAckEndMs !== null &&
+            latestOutputTranscriptStartMs >= runtimeResultAckEndMs;
+          runtimePlaybackGateAwaitingTranscript = !participantTurnWatcher?.hasPendingTurn &&
+            runtimeResultAckEndMs !== null && !transcriptReady;
+          runtimePlaybackGateOpen = !participantTurnWatcher?.hasPendingTurn && transcriptReady;
+          tracePlayback("runtime_result_context_ack", { playbackGateOpen: runtimePlaybackGateOpen });
         }
+      }
+      if (event.type === "session.output_transcript.delta" && runtimePlaybackGateAwaitingTranscript &&
+          !participantTurnWatcher?.hasPendingTurn && typeof event.delta === "string" && event.delta.trim() &&
+          Number.isSafeInteger(event.start_ms) && event.start_ms >= runtimeResultAckEndMs) {
+        runtimePlaybackGateAwaitingTranscript = false;
+        runtimePlaybackGateOpen = true;
+        tracePlayback("runtime_output_transcript_authorized", { playbackGateOpen: true });
+      }
+      if (event.type === "session.output_transcript.delta" && typeof event.delta === "string" && event.delta.trim() &&
+          Number.isSafeInteger(event.start_ms)) {
+        latestOutputTranscriptStartMs = Math.max(latestOutputTranscriptStartMs, event.start_ms);
       }
       if (event.type === "session.closed") {
         finalized = true;
@@ -313,6 +333,27 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
               onFailure: () => guard.stop("delegation_error"),
             });
             tracePlayback("runtime_worker_launched");
+            participantTurnWatcher = new ParticipantTurnWatcher({
+              participantId: options.participant,
+              settleMs: dependencies.participantTurnSettleMs ?? 1500,
+              onStart: () => {
+                coordinator?.noteParticipantSpeechStart();
+                runtimePlaybackGateOpen = false;
+                runtimePlaybackGateAwaitingTranscript = false;
+                runtimeResultAckEndMs = null;
+                latestOutputTranscriptStartMs = -1;
+                runtimeResultAppendIds.clear();
+                tracePlayback("participant_speech_started", { playbackGateOpen: false });
+              },
+              onTurn: () => {
+                if (!guard.active || !coordinator) return;
+                try {
+                  const submitted = coordinator.submitObservedTurn();
+                  tracePlayback(submitted ? "application_turn_submitted" : "application_turn_no_fresh_text",
+                    { playbackGateOpen: runtimePlaybackGateOpen });
+                } catch { guard.stop("delegation_error"); }
+              },
+            }).attach(connection.receiver.speaking);
           }
           decoder = new Decoder(48000, 2, Decoder.Application.AUDIO);
           stream = connection.receiver.subscribe(options.participant, { end: { behavior: transport.EndBehaviorType.Manual } });
@@ -453,7 +494,8 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     inputFramesSent, inputAudioBytes, maxInputPacketBytes, peakQueueBytes, outputSignalChunks, playbackMilliseconds,
     playerStates: [...playerStates], localErrors, deliveryEvidence, runtimeWorkerShutdown: workerShutdownEvidence,
     diagnostics: { providerEventCounts: { ...providerEventCounts }, runtimePlaybackGateOpen,
-      suppressedOutputChunks, playbackTrace: playbackTrace.map((event) => ({ ...event })) } };
+      runtimePlaybackGateAwaitingTranscript, suppressedOutputChunks,
+      playbackTrace: playbackTrace.map((event) => ({ ...event })) } };
 }
 
 async function main() {

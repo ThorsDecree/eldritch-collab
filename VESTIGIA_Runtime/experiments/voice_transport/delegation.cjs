@@ -33,6 +33,7 @@ class LiveDelegationCoordinator {
     this.maxTextBytes = maxTextBytes;
     this.events = new Map();
     this.delegations = new Map();
+    this.requests = new Map();
     this.commentaryEvents = new Map();
     this.fragments = [];
     this.textBytes = 0;
@@ -84,6 +85,12 @@ class LiveDelegationCoordinator {
       endMs: event.end_ms,
       delivery: event.type === "session.output_transcript.delta" ? "unknown" : null,
     });
+    if (event.type === "session.input_transcript.delta" && this.pending?.source === "application" &&
+        !this.pending.followupSpeech && this.pending.state === "settling" &&
+        event.start_ms >= this.pending.lowerBound) {
+      this.pending.offset = Math.max(this.pending.offset, event.end_ms);
+      this.lastOffset = Math.max(this.lastOffset, event.end_ms);
+    }
   }
 
   _schedule(event) {
@@ -92,7 +99,23 @@ class LiveDelegationCoordinator {
     if (!validId(id) || !Number.isSafeInteger(offset) || offset < 0) return this.close("invalid_delegation_event");
     const previous = this.delegations.get(id);
     if (previous) {
-      if (previous.offset !== offset) this.close("conflicting_delegation_id");
+      if (previous.providerOffset !== offset) this.close("conflicting_delegation_id");
+      return;
+    }
+
+    // The app-owned transcript path is a fallback for turns that GPT-Live
+    // doesn't delegate. If Live emits its delegation just after that fallback
+    // starts, attach the provider ID to the already-running request instead of
+    // making a second Runtime call.
+    const appRequest = this.pending;
+    if (appRequest?.source === "application" && !appRequest.followupSpeech &&
+        !appRequest.liveDelegationId && offset >= appRequest.lowerBound &&
+        offset <= appRequest.offset + 3000) {
+      appRequest.liveDelegationId = id;
+      appRequest.providerOffset = offset;
+      this.delegations.set(id, appRequest);
+      appRequest.offset = Math.max(appRequest.offset, offset);
+      this.lastOffset = Math.max(this.lastOffset, offset);
       return;
     }
     if (this.delegations.size >= this.maxEvents) return this.close("delegation_capacity");
@@ -100,10 +123,12 @@ class LiveDelegationCoordinator {
     // Every request establishes a boundary, including one that is busy or
     // lacks a transcript. A delayed fragment from it must not be reused as a
     // future task. Keep the previous boundary on this request while it waits.
-    const request = { id, offset, lowerBound: this.lastOffset, state: "received", backendOutcome: "not_started",
+    const request = { id, liveDelegationId: id, providerOffset: offset, source: "provider", offset,
+      lowerBound: this.lastOffset, state: "received", backendOutcome: "not_started",
       controller: new AbortController(), timer: null, commentaryEvents: [] };
     this.lastOffset = offset;
     this.delegations.set(id, request);
+    this.requests.set(id, request);
     if (!this._authorized()) { request.state = "unauthorized"; return; }
     if (!this._sendThinking(request) || this.closed) return;
     if (this.pending) {
@@ -114,6 +139,31 @@ class LiveDelegationCoordinator {
     this.pending = request;
     request.state = "settling";
     request.timer = setTimeout(() => { void this._dispatch(request); }, this.settleMs);
+  }
+
+  noteParticipantSpeechStart() {
+    if (this.pending?.source === "application") this.pending.followupSpeech = true;
+  }
+
+  submitObservedTurn() {
+    if (this.closed || !this._authorized() || this.pending) return false;
+    const fresh = this.fragments.filter((fragment) => fragment.kind === "participant_transcript" &&
+      fragment.sequence > this.lastInputSequence && fragment.startMs >= this.lastOffset && fragment.text.trim());
+    if (!fresh.length) return false;
+    if (this.requests.size >= this.maxEvents) return this.close("request_capacity");
+    const offset = Math.max(...fresh.map((fragment) => fragment.endMs));
+    if (!Number.isSafeInteger(offset) || offset < this.lastOffset) return false;
+    const id = `app_${randomUUID()}`;
+    const request = { id, liveDelegationId: null, providerOffset: null, source: "application", offset,
+      lowerBound: this.lastOffset, state: "received", backendOutcome: "not_started", followupSpeech: false,
+      controller: new AbortController(), timer: null, commentaryEvents: [] };
+    this.lastOffset = offset;
+    this.requests.set(id, request);
+    this.pending = request;
+    request.state = "settling";
+    if (!this._sendThinking(request) || this.closed) return false;
+    request.timer = setTimeout(() => { void this._dispatch(request); }, this.settleMs);
+    return true;
   }
 
   async _dispatch(request) {
@@ -183,7 +233,8 @@ class LiveDelegationCoordinator {
     request.commentaryEvents.push(commentary);
     this.commentaryEvents.set(eventId, commentary);
     try {
-      this.send({ type: "session.commentary.append", event_id: eventId, delegation_id: request.id, content });
+      this.send({ type: "session.commentary.append", event_id: eventId,
+        delegation_id: request.liveDelegationId, content });
       if (kind === "runtime_result") this.onRuntimeResult(eventId, request.id);
     }
     catch { commentary.status = "send_failed"; this.commentaryEvents.delete(eventId); this.close("send_failed"); }
@@ -195,7 +246,7 @@ class LiveDelegationCoordinator {
       this.send({
         type: "session.thinking.append",
         event_id: `voice_thinking_${randomUUID()}`,
-        delegation_id: request.id,
+        delegation_id: request.liveDelegationId,
         content: "",
       });
       return true;
@@ -218,12 +269,16 @@ class LiveDelegationCoordinator {
     }
     return {
       commentaryAppends: commentary,
-      delegations: [...this.delegations.values()].map((request) => ({
-        delegationId: request.id,
-        state: request.state,
-        backendOutcome: request.backendOutcome,
-        commentaryStatuses: request.commentaryEvents.map((event) => event.status),
-      })),
+      delegations: [...this.requests.values()].map((request) => {
+        const summary = {
+          delegationId: request.liveDelegationId ?? request.id,
+          state: request.state,
+          backendOutcome: request.backendOutcome,
+          commentaryStatuses: request.commentaryEvents.map((event) => event.status),
+        };
+        if (request.source === "application") summary.source = "application";
+        return summary;
+      }),
       generatedOutputTranscriptFragments: this.fragments.filter((fragment) =>
         fragment.kind === "generated_audio_transcript").length,
       generatedOutputTranscriptDelivery: "unknown",
