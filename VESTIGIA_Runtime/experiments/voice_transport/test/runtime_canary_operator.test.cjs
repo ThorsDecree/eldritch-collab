@@ -6,7 +6,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { profileDigest } = require("../voice_profile.cjs");
-const { prepareCanary, runPreparedCanary, parseOperatorArgs } = require("../runtime_canary_operator.cjs");
+const { prepareCanary, runPreparedCanary, parseOperatorArgs,
+  buildRuntimeChannelOptions, createCanaryReviewer } = require("../runtime_canary_operator.cjs");
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "voice-canary-operator-"));
@@ -87,7 +88,93 @@ test("preflight validates a private, profile-bound Runtime canary without connec
   assert.doesNotMatch(prepared.liveSessionSettings.instructions, /first spoken reply/);
   assert.equal(prepared.seconds, 20);
   assert.equal(prepared.budgetCents, 3);
+  assert.equal(prepared.runtimeApprovalPolicy, "exact_digest");
   assert.equal(prepared.homePath, item.config.runtime.homePath);
+});
+
+test("preflight accepts the authorized 40-second, four-cent session ceiling", (t) => {
+  const item = fixture(t);
+  item.config.session = { seconds: 40, budgetCents: 4,
+    runtimeApprovalPolicy: "one_request_per_session" };
+  item.config.runtime.limits = { ...item.config.runtime.limits,
+    duration_seconds: 40, max_delegations: 1, max_model_calls: 1,
+    allowance_microusd: 40000 };
+  fs.writeFileSync(item.configPath, JSON.stringify(item.config), "utf8");
+  const prepared = prepareCanary(item.configPath);
+  assert.equal(prepared.seconds, 40);
+  assert.equal(prepared.budgetCents, 4);
+  assert.equal(prepared.runtimeApprovalPolicy, "one_request_per_session");
+});
+
+test("preflight rejects an explicit null approval policy instead of treating it as the default", (t) => {
+  const item = fixture(t);
+  item.config.session.runtimeApprovalPolicy = null;
+  fs.writeFileSync(item.configPath, JSON.stringify(item.config), "utf8");
+  assert.throws(() => prepareCanary(item.configPath), /invalid_runtime_approval_policy/);
+});
+
+test("session-scoped approval requires exactly one Runtime delegation and model call", (t) => {
+  const item = fixture(t);
+  item.config.session.runtimeApprovalPolicy = "one_request_per_session";
+  fs.writeFileSync(item.configPath, JSON.stringify(item.config), "utf8");
+  assert.throws(() => prepareCanary(item.configPath), /session_grant_requires_single_runtime_request/);
+});
+
+test("one-request session grant approves one matching target without printing or prompting on the preview", async (t) => {
+  const runtime = fixture(t).config.runtime;
+  const output = [];
+  let prompted = 0;
+  const reviewer = createCanaryReviewer({
+    policy: "one_request_per_session",
+    runtime,
+    rl: { async question() { prompted++; return ""; } },
+    write: (chunk) => output.push(chunk),
+  });
+  const preview = { sha256: "a".repeat(64), delegation_id: "delegation-1", turn_id: "turn-1",
+    scope: { resident_id: runtime.residentId, room_id: runtime.roomId },
+    messages: [{ role: "user", content: "private turn content" }] };
+  const signal = new AbortController().signal;
+  assert.equal(await reviewer.reviewRequest(preview, { signal }), true);
+  assert.equal(await reviewer.reviewRequest({ ...preview, delegation_id: "delegation-2" }, { signal }), false);
+  assert.equal(prompted, 0);
+  assert.equal(output.join(""), "");
+  assert.deepEqual(reviewer.stats().reviewOutcomes.map((entry) => entry.decision),
+    ["approved_session_grant", "session_grant_exhausted"]);
+  assert.equal(reviewer.stats().approvedRequests, 1);
+});
+
+test("session-scoped approval is consumed and denied when the Runtime target differs", async (t) => {
+  const runtime = fixture(t).config.runtime;
+  const reviewer = createCanaryReviewer({ policy: "one_request_per_session", runtime,
+    rl: { async question() { throw new Error("must not prompt"); } }, write() {} });
+  const preview = { sha256: "b".repeat(64), delegation_id: "delegation-1", turn_id: "turn-1",
+    scope: { resident_id: "other-resident", room_id: runtime.roomId } };
+  assert.equal(await reviewer.reviewRequest(preview, { signal: new AbortController().signal }), false);
+  assert.equal(reviewer.stats().reviewOutcomes[0].decision, "session_grant_target_mismatch");
+  assert.equal(await reviewer.reviewRequest({ ...preview, scope: {
+    resident_id: runtime.residentId, room_id: runtime.roomId,
+  } }, { signal: new AbortController().signal }), false);
+  assert.equal(reviewer.stats().reviewOutcomes[1].decision, "session_grant_exhausted");
+});
+
+test("exact-digest review remains the default policy", async (t) => {
+  const runtime = fixture(t).config.runtime;
+  const digest = "c".repeat(64), prompts = [], output = [];
+  const reviewer = createCanaryReviewer({ policy: "exact_digest", runtime,
+    rl: { async question(prompt) { prompts.push(prompt); return `APPROVE ${digest}`; } },
+    write: (chunk) => output.push(chunk) });
+  assert.equal(await reviewer.reviewRequest({ sha256: digest, delegation_id: "delegation-1",
+    turn_id: "turn-1", messages: [{ role: "user", content: "private" }] },
+  { signal: new AbortController().signal }), true);
+  assert.match(prompts[0], new RegExp(digest));
+  assert.match(output.join(""), /private/);
+  assert.equal(reviewer.stats().reviewOutcomes[0].decision, "approved");
+});
+
+test("Runtime request timeout leaves five seconds beyond the reviewer timeout", () => {
+  assert.deepEqual(buildRuntimeChannelOptions(8000), { startupMs: 12000, requestMs: 13000 });
+  assert.deepEqual(buildRuntimeChannelOptions(15000), { startupMs: 12000, requestMs: 20000 });
+  assert.throws(() => buildRuntimeChannelOptions(30000), /invalid_runtime_worker_bounds/);
 });
 
 test("preflight rejects an env file outside the selected Runtime installation root", (t) => {
@@ -109,6 +196,26 @@ test("declining current consent does not call the Live runner", async (t) => {
   });
   assert.deepEqual(result, { started: false, reason: "consent_not_given" });
   assert.equal(liveCalls, 0);
+});
+
+test("session-grant mode requires its distinct consent phrase before starting Live", async (t) => {
+  const item = fixture(t);
+  item.config.session.runtimeApprovalPolicy = "one_request_per_session";
+  item.config.runtime.limits.max_delegations = 1;
+  item.config.runtime.limits.max_model_calls = 1;
+  fs.writeFileSync(item.configPath, JSON.stringify(item.config), "utf8");
+  const prepared = prepareCanary(item.configPath);
+  const output = [];
+  let liveCalls = 0;
+  const result = await runPreparedCanary(prepared, {
+    createInterface: () => ({ question: async () => "I CONSENT TO LIVE VOICE TEST", close() {} }),
+    write: (chunk) => output.push(chunk),
+    async runLive() { liveCalls++; throw new Error("must not start"); },
+  });
+  assert.deepEqual(result, { started: false, reason: "consent_not_given" });
+  assert.equal(liveCalls, 0);
+  assert.match(output.join(""), /APPROVE ONE RUNTIME REQUEST/);
+  assert.match(output.join(""), /fixture-runtime \/ fixture-resident \/ fixture-room/);
 });
 
 test("canary summary preserves bounded transport and provider error codes", async (t) => {

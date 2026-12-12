@@ -37,6 +37,7 @@
   },
   "session": {
     "seconds": 20,
-    "budgetCents": 3
+    "budgetCents": 3,
+    "runtimeApprovalPolicy": "exact_digest"
   }
 }

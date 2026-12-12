@@ -96,7 +96,9 @@ Run a no-network preflight first. It reads the local API key and bot token into 
 node runtime_canary_operator.cjs --config .\runtime-canary.local.json --preflight
 ```
 
-Starting requires a separate explicit mode and a fresh interactive consent phrase. The host asks again before sending each exact Runtime request; it prints the request in the terminal and only forwards it when the operator types the full preview digest. Review content is not written by this host. Ctrl+C, consent withdrawal, participant departure, an audience change, or the short session limit stops the session and drains the worker.
+Starting requires a separate explicit mode and a fresh interactive consent phrase. The default `session.runtimeApprovalPolicy` is `exact_digest`: before sending each Runtime request, the host prints the exact preview in memory and requires its full digest. Review content is not written by this host.
+
+For an explicitly authorized, single-turn test, set `session.runtimeApprovalPolicy` to `one_request_per_session`. The start prompt then states the selected Runtime/resident/room scope and requires `I CONSENT TO LIVE VOICE TEST AND APPROVE ONE RUNTIME REQUEST`. That fresh phrase authorizes at most one request using the turn transcript and the selected Runtime context; the per-request preview is not displayed. Preflight requires exactly one delegation, one model call, and one model call per delegation. The grant is consumed on the first review attempt and cannot authorize another request in that session. Ctrl+C, consent withdrawal, participant departure, an audience change, or the session limit stops the session and drains the worker.
 
 ```powershell
 node runtime_canary_operator.cjs --config .\runtime-canary.local.json --start

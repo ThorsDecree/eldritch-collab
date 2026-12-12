@@ -17,6 +17,10 @@ const VOICE_KEYS = ["profileFile", "bindingId"];
 const RUNTIME_KEYS = ["pythonExecutable", "installRoot", "homePath", "envFile", "runtimeId",
   "residentId", "roomId", "archiveFiles", "limits", "leaseSeconds", "reviewTimeoutMs"];
 const SESSION_KEYS = ["seconds", "budgetCents"];
+const OPTIONAL_SESSION_KEYS = ["runtimeApprovalPolicy"];
+const APPROVAL_POLICIES = new Set(["exact_digest", "one_request_per_session"]);
+const REVIEW_TIMEOUT_MARGIN_MS = 5000;
+const MAX_RUNTIME_REQUEST_MS = 30000;
 const LIMIT_KEYS = ["duration_seconds", "max_delegations", "max_model_calls",
   "model_calls_per_delegation", "allowance_microusd", "voice_rate_microusd_per_minute",
   "voice_finalization_reserve_seconds", "per_model_call_microusd"];
@@ -39,6 +43,13 @@ function isRecord(value) {
 
 function exactKeys(value, keys, code) {
   if (!isRecord(value) || Object.keys(value).sort().join(",") !== [...keys].sort().join(",")) fail(code);
+}
+
+function exactKeysWithOptional(value, requiredKeys, optionalKeys, code) {
+  if (!isRecord(value)) fail(code);
+  const allowed = new Set([...requiredKeys, ...optionalKeys]);
+  const actual = Object.keys(value);
+  if (requiredKeys.some((key) => !Object.hasOwn(value, key)) || actual.some((key) => !allowed.has(key))) fail(code);
 }
 
 function requireText(value, code, max = 4096) {
@@ -112,10 +123,10 @@ function validateArchiveFiles(files) {
   }
 }
 
-function validateSessionLimits(limits, seconds, budgetCents) {
+function validateSessionLimits(limits, seconds, budgetCents, runtimeApprovalPolicy) {
   exactKeys(limits, LIMIT_KEYS, "invalid_voice_limits");
   if (Object.values(limits).some((value) => !Number.isSafeInteger(value) || value < 1) ||
-      limits.duration_seconds !== seconds || seconds > 30 ||
+      limits.duration_seconds !== seconds || seconds > 40 ||
       limits.max_delegations > 2 || limits.max_model_calls > 4 ||
       limits.model_calls_per_delegation > 2 ||
       limits.model_calls_per_delegation > limits.max_model_calls ||
@@ -123,6 +134,11 @@ function validateSessionLimits(limits, seconds, budgetCents) {
       limits.voice_rate_microusd_per_minute > 50_000 ||
       limits.voice_finalization_reserve_seconds > 10 || limits.per_model_call_microusd > 2_000) {
     fail("voice_limits_exceed_canary_bounds");
+  }
+  if (runtimeApprovalPolicy === "one_request_per_session" &&
+      (limits.max_delegations !== 1 || limits.max_model_calls !== 1 ||
+       limits.model_calls_per_delegation !== 1)) {
+    fail("session_grant_requires_single_runtime_request");
   }
   const reservedVoice = Math.ceil(limits.voice_rate_microusd_per_minute *
     (seconds + limits.voice_finalization_reserve_seconds) / 60);
@@ -159,7 +175,7 @@ function prepareCanary(configPath) {
   exactKeys(config.openai, OPENAI_KEYS, "invalid_openai_config");
   exactKeys(config.voice, VOICE_KEYS, "invalid_voice_config");
   exactKeys(config.runtime, RUNTIME_KEYS, "invalid_runtime_config");
-  exactKeys(config.session, SESSION_KEYS, "invalid_session_config");
+  exactKeysWithOptional(config.session, SESSION_KEYS, OPTIONAL_SESSION_KEYS, "invalid_session_config");
 
   for (const key of ["guildId", "channelId", "participantId"]) {
     if (!DISCORD_ID.test(config.discord[key] || "")) fail("invalid_discord_identity");
@@ -167,8 +183,12 @@ function prepareCanary(configPath) {
   const projectId = requireText(config.openai.projectId, "invalid_openai_project_id", 256);
   if (!/^proj_[A-Za-z0-9_-]{8,128}$/.test(projectId)) fail("invalid_openai_project_id");
   const seconds = config.session.seconds, budgetCents = config.session.budgetCents;
-  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 30 ||
-      !Number.isSafeInteger(budgetCents) || budgetCents < 1 || budgetCents > 3 ||
+  const runtimeApprovalPolicy = Object.hasOwn(config.session, "runtimeApprovalPolicy")
+    ? config.session.runtimeApprovalPolicy
+    : "exact_digest";
+  if (!APPROVAL_POLICIES.has(runtimeApprovalPolicy)) fail("invalid_runtime_approval_policy");
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 40 ||
+      !Number.isSafeInteger(budgetCents) || budgetCents < 1 || budgetCents > 4 ||
       (seconds + 5) * 5 / 60 > budgetCents) fail("invalid_canary_session_bounds");
 
   const runtime = config.runtime;
@@ -188,15 +208,83 @@ function prepareCanary(configPath) {
   const liveSessionSettings = buildRuntimeVoiceSettings(profilePath,
     requireText(config.voice.bindingId, "invalid_voice_binding_id", 128), runtime.residentId);
   validateArchiveFiles(runtime.archiveFiles);
-  validateSessionLimits(runtime.limits, seconds, budgetCents);
+  validateSessionLimits(runtime.limits, seconds, budgetCents, runtimeApprovalPolicy);
   if (typeof runtime.leaseSeconds !== "number" || !Number.isFinite(runtime.leaseSeconds) ||
       runtime.leaseSeconds < 0.2 || runtime.leaseSeconds > 5 ||
       !Number.isInteger(runtime.reviewTimeoutMs) || runtime.reviewTimeoutMs < 100 ||
       runtime.reviewTimeoutMs > 15000) fail("invalid_runtime_worker_bounds");
 
   return {
-    config, configDir, projectId, seconds, budgetCents, apiKey, discordToken,
+    config, configDir, projectId, seconds, budgetCents, runtimeApprovalPolicy, apiKey, discordToken,
     liveSessionSettings, profilePath, botTokenFile, pythonExecutable, installRoot, homePath, envFile,
+  };
+}
+
+function buildRuntimeChannelOptions(reviewTimeoutMs) {
+  if (!Number.isInteger(reviewTimeoutMs) || reviewTimeoutMs < 100 ||
+      reviewTimeoutMs > MAX_RUNTIME_REQUEST_MS - REVIEW_TIMEOUT_MARGIN_MS) {
+    fail("invalid_runtime_worker_bounds");
+  }
+  return {
+    startupMs: 12000,
+    requestMs: Math.min(MAX_RUNTIME_REQUEST_MS, reviewTimeoutMs + REVIEW_TIMEOUT_MARGIN_MS),
+  };
+}
+
+function createCanaryReviewer({ policy, runtime, rl, write }) {
+  if (!APPROVAL_POLICIES.has(policy)) fail("invalid_runtime_approval_policy");
+  let reviewedRequests = 0;
+  let approvedRequests = 0;
+  let sessionGrantUsed = false;
+  const reviewOutcomes = [];
+
+  const reviewRequest = async (preview, { signal } = {}) => {
+    if (signal?.aborted || !preview || typeof preview.sha256 !== "string" ||
+        !/^[0-9a-f]{64}$/.test(preview.sha256)) return false;
+    reviewedRequests++;
+    const outcome = { delegationId: preview.delegation_id, turnId: preview.turn_id, decision: "pending" };
+    reviewOutcomes.push(outcome);
+
+    if (policy === "one_request_per_session") {
+      if (sessionGrantUsed) {
+        outcome.decision = "session_grant_exhausted";
+        return false;
+      }
+      sessionGrantUsed = true;
+      const scopeMatches = preview.scope?.resident_id === runtime.residentId &&
+        preview.scope?.room_id === runtime.roomId;
+      if (!scopeMatches) {
+        outcome.decision = "session_grant_target_mismatch";
+        return false;
+      }
+      if (signal?.aborted) {
+        outcome.decision = "cancelled";
+        return false;
+      }
+      outcome.decision = "approved_session_grant";
+      approvedRequests++;
+      return true;
+    }
+
+    write("\nExact Runtime request for approval (shown in memory; this host does not save it):\n");
+    write(`${JSON.stringify(preview, null, 2)}\n`);
+    try {
+      const approval = await rl.question(`Type APPROVE ${preview.sha256} to send this exact request: `, { signal });
+      const matchesDigest = approval.trim() === `APPROVE ${preview.sha256}`;
+      const approved = matchesDigest && !signal?.aborted;
+      outcome.decision = signal?.aborted ? "cancelled" : (matchesDigest ? "approved" : "denied");
+      if (approved) approvedRequests++;
+      return approved;
+    } catch {
+      outcome.decision = signal?.aborted ? "cancelled" : "unavailable";
+      return false;
+    }
+  };
+
+  return {
+    reviewRequest,
+    stats: () => ({ reviewedRequests, approvedRequests,
+      reviewOutcomes: reviewOutcomes.map((outcome) => ({ ...outcome })) }),
   };
 }
 
@@ -221,15 +309,24 @@ async function runPreparedCanary(prepared, {
 } = {}) {
   const rl = createInterface({ input: stdin, output: stdout, terminal: true });
   try {
+    const runtime = prepared.config.runtime;
+    const sessionGrant = prepared.runtimeApprovalPolicy === "one_request_per_session";
+    const consentPhrase = sessionGrant
+      ? "I CONSENT TO LIVE VOICE TEST AND APPROVE ONE RUNTIME REQUEST"
+      : "I CONSENT TO LIVE VOICE TEST";
     write("\nLIVE CANARY CONSENT\n" +
       `A dedicated test bot will join the configured private voice channel for up to ${prepared.seconds} seconds. ` +
       "Your microphone audio goes to OpenAI Live; approved Runtime requests go to the provider configured in the selected Runtime. " +
       "The saved AI-generated voice will speak Runtime replies. Runtime transcript and room-history persistence are disabled; " +
       "session audit metadata is enabled. The provider may retain data under its own controls: store:false is not Zero Data Retention. " +
+      `The selected Runtime target is ${runtime.runtimeId} / ${runtime.residentId} / ${runtime.roomId}. ` +
+      (sessionGrant
+        ? "This consent authorizes at most one Runtime model request for a spoken turn, using that turn's Live transcript and the selected Runtime context; no per-request preview or digest prompt will be shown. The Runtime limits are restricted to one delegation and one model call. "
+        : "Each Runtime request will be shown in memory and needs its own exact-digest approval. ") +
       `The estimated ceiling is ${prepared.budgetCents} cents, not a provider-side guarantee. You can withdraw consent with Ctrl+C.\n` +
-      "Type I CONSENT TO LIVE VOICE TEST to proceed; anything else cancels.\n");
+      `Type ${consentPhrase} to proceed; anything else cancels.\n`);
     const answer = await rl.question("> ");
-    if (answer.trim() !== "I CONSENT TO LIVE VOICE TEST") {
+    if (answer.trim() !== consentPhrase) {
       return { started: false, reason: "consent_not_given" };
     }
 
@@ -258,27 +355,13 @@ async function runPreparedCanary(prepared, {
       leaseSeconds: config.runtime.leaseSeconds,
       reviewTimeoutMs: config.runtime.reviewTimeoutMs,
     });
-    let reviewedRequests = 0, approvedRequests = 0, workerLaunches = 0;
-    const reviewOutcomes = [];
+    let workerLaunches = 0;
+    const reviewer = createCanaryReviewer({ policy: prepared.runtimeApprovalPolicy,
+      runtime: config.runtime, rl, write });
     const createDelegation = createRuntimeDelegationFactory({
       launchWorker(args) { workerLaunches++; return launchWorker(args); },
-      reviewRequest: async (preview, { signal }) => {
-        if (signal?.aborted || !preview || typeof preview.sha256 !== "string") return false;
-        reviewedRequests++;
-        const outcome = { delegationId: preview.delegation_id, turnId: preview.turn_id, decision: "pending" };
-        reviewOutcomes.push(outcome);
-        write("\nExact Runtime request for approval (shown in memory; this host does not save it):\n");
-        write(`${JSON.stringify(preview, null, 2)}\n`);
-        try {
-          const approval = await rl.question(`Type APPROVE ${preview.sha256} to send this exact request: `, { signal });
-          const matchesDigest = approval.trim() === `APPROVE ${preview.sha256}`;
-          const approved = matchesDigest && !signal?.aborted;
-          outcome.decision = signal?.aborted ? "cancelled" : (matchesDigest ? "approved" : "denied");
-          if (approved) approvedRequests++;
-          return approved;
-        } catch { outcome.decision = signal?.aborted ? "cancelled" : "unavailable"; return false; }
-      },
-      channelOptions: { startupMs: 12000, requestMs: 15000 },
+      reviewRequest: reviewer.reviewRequest,
+      channelOptions: buildRuntimeChannelOptions(config.runtime.reviewTimeoutMs),
     });
     const options = createLiveOptions(prepared);
     const result = await runLive(options, prepared.discordToken, prepared.apiKey, {
@@ -307,9 +390,7 @@ async function runPreparedCanary(prepared, {
       providerErrorCode: result.errorCode ?? null,
       localErrors: Array.isArray(result.localErrors) ? result.localErrors.slice(0, 4) : [],
       runtimeWorkerShutdown: result.runtimeWorkerShutdown,
-      reviewedRequests,
-      approvedRequests,
-      reviewOutcomes: reviewOutcomes.map((outcome) => ({ ...outcome })),
+      ...reviewer.stats(),
       workerLaunches,
     };
   } finally {
@@ -358,4 +439,5 @@ async function main(args = process.argv.slice(2)) {
 }
 
 if (require.main === module) main();
-module.exports = { main, parseOperatorArgs, prepareCanary, runPreparedCanary };
+module.exports = { main, parseOperatorArgs, prepareCanary, runPreparedCanary,
+  buildRuntimeChannelOptions, createCanaryReviewer };

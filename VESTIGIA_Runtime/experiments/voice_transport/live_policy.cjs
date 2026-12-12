@@ -37,7 +37,7 @@ function parseLiveArgs(args) {
     throw new Error("--voice-instructions-file requires a bound voice profile");
   }
   const options = parseArgs(["--mode", "receive", ...transportArgs]);
-  if (options.seconds > 30) throw new Error("Live probe duration may not exceed 30 seconds");
+  if (options.seconds > 40) throw new Error("Live probe duration may not exceed 40 seconds");
   const estimatedMaximumCents = (options.seconds + 5) * 5 / 60;
   if (estimatedMaximumCents > Number(budgetCents)) throw new Error("duration exceeds estimated budget allowance");
   return { ...options, budgetCents: Number(budgetCents), estimatedMaximumCents,

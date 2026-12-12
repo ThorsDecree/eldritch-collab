@@ -8,8 +8,12 @@ test("Live requires separate external consent and a duration within the allowanc
   const opts = parseLiveArgs([...base, "--seconds", "20", "--budget-cents", "3"]);
   assert.equal(opts.seconds, 20);
   assert.ok(opts.estimatedMaximumCents < 3);
+  const extended = parseLiveArgs([...base, "--seconds", "40", "--budget-cents", "4"]);
+  assert.equal(extended.seconds, 40);
+  assert.equal(extended.estimatedMaximumCents, 3.75);
   assert.throws(() => parseLiveArgs(base.filter((v) => v !== "--external-consent")));
-  assert.throws(() => parseLiveArgs([...base, "--seconds", "31"]));
+  assert.throws(() => parseLiveArgs([...base, "--seconds", "41"]));
+  assert.throws(() => parseLiveArgs([...base, "--seconds", "40", "--budget-cents", "3"]));
   assert.throws(() => parseLiveArgs([...base, "--seconds", "20", "--budget-cents", "2"]));
   assert.throws(() => parseLiveArgs([...base, "--budget-cents", "6"]));
   assert.throws(() => parseLiveArgs([...base, "--mode", "send"]));
