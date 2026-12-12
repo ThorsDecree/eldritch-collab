@@ -50,7 +50,10 @@ test("failure to send the silent delegation update closes before backend work st
 });
 
 test("a delayed transcript is assembled in delivery order with uncertain spoken delivery", async () => {
-  const { coordinator, observed } = setup();
+  let runtimeResultAppend;
+  const { coordinator, observed } = setup({ onRuntimeResult: (eventId, delegationId) => {
+    runtimeResultAppend = { eventId, delegationId };
+  } });
   coordinator.handle(transcript("evt_1", "Find ", 100, 300));
   coordinator.handle(transcript("evt_2", "one moment", 350, 500, "output"));
   coordinator.handle(delegation());
@@ -74,6 +77,7 @@ test("a delayed transcript is assembled in delivery order with uncertain spoken 
   assert.match(commentary.event_id, /^voice_commentary_/);
   assert.equal(commentary.delegation_id, "del_1");
   assert.equal(commentary.content, "The fixture says hello.");
+  assert.deepEqual(runtimeResultAppend, { eventId: commentary.event_id, delegationId: "del_1" });
   assert.ok(observed.sends.indexOf(thinking) < observed.sends.indexOf(commentary));
   const state = coordinator.delegations.get("del_1");
   assert.deepEqual(state.commentaryEvents.map((event) => event.status), ["sent_to_transport"]);
@@ -147,10 +151,12 @@ test("fresh input keeps whitespace fragments but silence alone cannot delegate",
 });
 
 test("missing fresh words and late old fragments cannot trigger a second request", async () => {
-  const { coordinator, observed } = setup();
+  let runtimeResultAppend;
+  const { coordinator, observed } = setup({ onRuntimeResult: (eventId) => { runtimeResultAppend = eventId; } });
   coordinator.handle(delegation());
   await wait();
   assert.equal(observed.calls.length, 0);
+  assert.equal(runtimeResultAppend, undefined);
   assert.match(observed.sends.find((event) => event.type === "session.commentary.append").content, /missed/);
   coordinator.handle(transcript("evt_old", "delayed first request", 100, 300));
   coordinator.handle(delegation("del_2", 2500));

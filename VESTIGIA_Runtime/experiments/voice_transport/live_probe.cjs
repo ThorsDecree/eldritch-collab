@@ -1,6 +1,7 @@
 "use strict";
 
 const { PassThrough } = require("node:stream");
+const { performance } = require("node:perf_hooks");
 const fs = require("node:fs");
 const { Client, GatewayIntentBits, ChannelType, Events } = require("discord.js");
 const voice = require("@discordjs/voice");
@@ -64,6 +65,8 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   let guild, connection, stream, decoder, player, resource, output, socket, inputTimer, closeTimer, coordinator;
   let workerShutdown = null, workerShutdownEvidence = null;
   let voiceReady = false, started = false, finalized = false, settled = false;
+  const runtimeBound = typeof dependencies.createDelegation === "function";
+  let runtimePlaybackGateOpen = !runtimeBound, suppressedOutputChunks = 0;
   let setupStage = "discord_login";
   let latestUsageSeconds = null, inputPackets = 0, outputChunks = 0, errorCode = null;
   const localErrors = [];
@@ -71,6 +74,34 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   let outputSignalChunks = 0, outputPcmBytes = 0, queuedOutputChunks = 0, queuedOutputPcmBytes = 0;
   let playbackMilliseconds = 0, playbackDurationObserved = false, deliveryEvidence = null;
   const playerStates = new Set();
+  const traceStartedAt = performance.now();
+  const playbackTrace = [];
+  const runtimeResultAppendIds = new Set();
+  const providerEventCounts = {
+    inputTranscriptFragments: 0,
+    clientDelegations: 0,
+    outputTranscriptFragments: 0,
+    outputAudioDeltas: 0,
+    thinkingAppendAcks: 0,
+    commentaryAppendAcks: 0,
+  };
+  function tracePlayback(event, details = {}) {
+    if (playbackTrace.length >= 48) return;
+    const item = { event, elapsedMs: Math.max(0, Math.round(performance.now() - traceStartedAt)) };
+    for (const key of ["from", "to", "playerState"]) {
+      if (typeof details[key] === "string" && /^[A-Za-z_]{1,24}$/.test(details[key])) item[key] = details[key];
+    }
+    if (typeof details.code === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(details.code)) item.code = details.code;
+    for (const key of ["sourceDestroyed", "sourceReadableEnded", "resourceDestroyed", "resourceReadableEnded",
+      "playbackGateOpen"]) {
+      if (typeof details[key] === "boolean") item[key] = details[key];
+    }
+    playbackTrace.push(item);
+  }
+  function safeStatus(value, allowed) { return allowed.includes(value) ? value : "other"; }
+  function safeErrorCode(error) {
+    return typeof error?.code === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(error.code) ? error.code : null;
+  }
   let resolveFinal;
   const finalEvent = new Promise((resolve) => { resolveFinal = resolve; });
   function settleFinal() { if (!settled) { settled = true; clearTimeout(closeTimer); resolveFinal(); } }
@@ -181,7 +212,11 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       recordLocalError("discord_voice_connection", error);
       guard.stop("voice_connection_error");
     });
-    connection.on("stateChange", (_old, next) => {
+    connection.on("stateChange", (old, next) => {
+      tracePlayback("voice_connection_state", {
+        from: safeStatus(old?.status, ["connecting", "signalling", "ready", "disconnected", "destroyed"]),
+        to: safeStatus(next?.status, ["connecting", "signalling", "ready", "disconnected", "destroyed"]),
+      });
       if (guard.active && (next.status === transport.VoiceConnectionStatus.Disconnected ||
         next.status === transport.VoiceConnectionStatus.Destroyed)) guard.stop("voice_connection_lost");
     });
@@ -212,6 +247,22 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     socket.on("message", (data) => {
       let event;
       try { event = JSON.parse(data.toString()); } catch { return guard.stop("invalid_provider_event"); }
+      if (event.type === "session.started") {
+        providerEventCounts.sessionStarted = (providerEventCounts.sessionStarted || 0) + 1;
+        tracePlayback("live_session_started");
+      } else if (event.type === "session.input_transcript.delta") providerEventCounts.inputTranscriptFragments++;
+      else if (event.type === "session.delegation.created" && event.delegation?.target === "client") {
+        providerEventCounts.clientDelegations++;
+      } else if (event.type === "session.output_transcript.delta") providerEventCounts.outputTranscriptFragments++;
+      else if (event.type === "session.output_audio.delta") providerEventCounts.outputAudioDeltas++;
+      else if (event.type === "session.thinking.appended") providerEventCounts.thinkingAppendAcks++;
+      else if (event.type === "session.commentary.appended") {
+        providerEventCounts.commentaryAppendAcks++;
+        if (typeof event.client_event_id === "string" && runtimeResultAppendIds.delete(event.client_event_id)) {
+          runtimePlaybackGateOpen = true;
+          tracePlayback("runtime_result_context_ack", { playbackGateOpen: true });
+        }
+      }
       if (event.type === "session.closed") {
         finalized = true;
         if (Number.isFinite(event.usage?.seconds)) latestUsageSeconds = event.usage.seconds;
@@ -236,11 +287,13 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
         if (!enforceParticipants(guild.voiceStates.cache.values(), options.channel,
           options.participant, client.user.id, guard, true)) return;
         started = true;
+        tracePlayback("live_session_initialized");
         try {
           // The CLI never supplies a delegation factory. A trusted caller can
           // inject one for isolated experiments; real Runtime authority and
           // transcript retention must be established separately.
           if (dependencies.createDelegation) {
+            tracePlayback("runtime_worker_launch_requested");
             coordinator = dependencies.createDelegation({
               sessionId: event.session?.id,
               guildId: options.guild,
@@ -253,8 +306,13 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
                   options.participant, client.user.id, true),
               readMembers: () => [...guild.voiceStates.cache.values()]
                 .filter((state) => state.channelId === options.channel).map((state) => state.id),
+              onRuntimeResult: (eventId) => {
+                if (typeof eventId === "string" && eventId.length <= 200) runtimeResultAppendIds.add(eventId);
+                tracePlayback("runtime_result_append_sent");
+              },
               onFailure: () => guard.stop("delegation_error"),
             });
+            tracePlayback("runtime_worker_launched");
           }
           decoder = new Decoder(48000, 2, Decoder.Application.AUDIO);
           stream = connection.receiver.subscribe(options.participant, { end: { behavior: transport.EndBehaviorType.Manual } });
@@ -273,12 +331,55 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
             } catch { guard.stop("decode_error"); }
           });
           output = new PassThrough({ highWaterMark: 384000 });
-          output.on("error", (error) => { recordLocalError("audio_output_stream", error); guard.stop("playback_error"); });
+          tracePlayback("audio_source_created");
+          output.on("error", (error) => {
+            tracePlayback("audio_source_error", {
+              code: safeErrorCode(error), playerState: safeStatus(player?.state?.status,
+                ["idle", "buffering", "playing", "paused", "autopaused"]),
+              sourceDestroyed: output.destroyed, sourceReadableEnded: output.readableEnded,
+              playbackGateOpen: runtimePlaybackGateOpen,
+            });
+            recordLocalError("audio_output_stream", error);
+            guard.stop("playback_error");
+          });
+          for (const eventName of ["end", "finish", "close"]) {
+            output.on(eventName, () => tracePlayback(`audio_source_${eventName}`, {
+              playerState: safeStatus(player?.state?.status, ["idle", "buffering", "playing", "paused", "autopaused"]),
+              sourceDestroyed: output.destroyed, sourceReadableEnded: output.readableEnded,
+              playbackGateOpen: runtimePlaybackGateOpen,
+            }));
+          }
           player = transport.createAudioPlayer();
-          player.on("error", (error) => { recordLocalError("discord_audio_player", error); guard.stop("playback_error"); });
-          player.on("stateChange", (_old, next) => { if (next?.status) playerStates.add(next.status); });
+          player.on("error", (error) => {
+            tracePlayback("discord_player_error", { code: safeErrorCode(error),
+              playerState: safeStatus(player?.state?.status, ["idle", "buffering", "playing", "paused", "autopaused"]),
+              playbackGateOpen: runtimePlaybackGateOpen });
+            recordLocalError("discord_audio_player", error);
+            guard.stop("playback_error");
+          });
+          player.on("stateChange", (old, next) => {
+            const from = safeStatus(old?.status, ["idle", "buffering", "playing", "paused", "autopaused"]);
+            const to = safeStatus(next?.status, ["idle", "buffering", "playing", "paused", "autopaused"]);
+            if (next?.status) playerStates.add(next.status);
+            tracePlayback("player_state", { from, to, playbackGateOpen: runtimePlaybackGateOpen });
+          });
           connection.subscribe(player);
           resource = transport.createAudioResource(output, { inputType: transport.StreamType.Raw });
+          if (resource?.playStream && typeof resource.playStream.on === "function") {
+            resource.playStream.on("error", (error) => tracePlayback("discord_resource_error", {
+              code: safeErrorCode(error),
+              resourceDestroyed: resource.playStream.destroyed,
+              resourceReadableEnded: resource.playStream.readableEnded,
+              playbackGateOpen: runtimePlaybackGateOpen,
+            }));
+            for (const eventName of ["end", "finish", "close"]) {
+              resource.playStream.on(eventName, () => tracePlayback(`discord_resource_${eventName}`, {
+                resourceDestroyed: resource.playStream.destroyed,
+                resourceReadableEnded: resource.playStream.readableEnded,
+                playbackGateOpen: runtimePlaybackGateOpen,
+              }));
+            }
+          }
           player.play(resource);
           if (!guard.active) return;
           const pacer = new AudioPacer(performance.now());
@@ -307,6 +408,11 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
           options.participant, client.user.id, guard, true)) return;
         try {
           if (typeof event.delta !== "string" || event.delta.length > 256000) return guard.stop("output_buffer_exceeded");
+          if (!runtimePlaybackGateOpen) {
+            suppressedOutputChunks++;
+            if (suppressedOutputChunks === 1) tracePlayback("runtime_audio_suppressed", { playbackGateOpen: false });
+            return;
+          }
           const input = Buffer.from(event.delta, "base64");
           if (hasSignal(input)) outputSignalChunks++;
           const pcm = outputConverter.convert(input);
@@ -345,7 +451,9 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   }
   return { reason: guard.reason, voiceReady, started, finalized, latestUsageSeconds, inputPackets, outputChunks, errorCode,
     inputFramesSent, inputAudioBytes, maxInputPacketBytes, peakQueueBytes, outputSignalChunks, playbackMilliseconds,
-    playerStates: [...playerStates], localErrors, deliveryEvidence, runtimeWorkerShutdown: workerShutdownEvidence };
+    playerStates: [...playerStates], localErrors, deliveryEvidence, runtimeWorkerShutdown: workerShutdownEvidence,
+    diagnostics: { providerEventCounts: { ...providerEventCounts }, runtimePlaybackGateOpen,
+      suppressedOutputChunks, playbackTrace: playbackTrace.map((event) => ({ ...event })) } };
 }
 
 async function main() {

@@ -287,9 +287,18 @@ test("a worker acknowledges shutdown after its session drains", async () => {
   assert.equal(channel.closed, true);
   await until(() => channel.shutdownAck !== null);
   assert.deepEqual(channel.shutdownAck, { bridge_closed: true, delegations_drained: true });
-  assert.deepEqual(await shutdown, { ack: { bridge_closed: true, delegations_drained: true },
-    timedOut: false, childExited: true, childClosed: true, workerHello: true, workerReady: true,
-    workerStage: null, workerStages: [], failureCode: null });
+  const result = await shutdown;
+  assert.deepEqual(result.ack, { bridge_closed: true, delegations_drained: true });
+  assert.equal(result.timedOut, false);
+  assert.equal(result.childExited, true);
+  assert.equal(result.childClosed, true);
+  assert.equal(result.workerHello, true);
+  assert.equal(result.workerReady, true);
+  assert.equal(Number.isInteger(result.readyElapsedMs), true);
+  assert.equal(result.workerStage, null);
+  assert.deepEqual(result.workerStages, []);
+  assert.deepEqual(result.workerStageTimings, []);
+  assert.equal(result.failureCode, null);
   await wait(10);
   assert.equal(channel.shutdownTimedOut, false);
   assert.equal(child.killed, undefined);
@@ -324,6 +333,11 @@ test("startup timeout retains the last bounded worker bootstrap stage", async ()
     "module_ready", "bootstrap_received", "bootstrap_parsed", "runtime_initializing",
     "runtime_home_initializing",
   ]);
+  assert.equal(result.readyElapsedMs, null);
+  assert.deepEqual(result.workerStageTimings.map(({ stage }) => stage), result.workerStages);
+  assert.equal(result.workerStageTimings.every(({ elapsedMs }) => Number.isInteger(elapsedMs) && elapsedMs >= 0), true);
+  assert.equal(result.workerStageTimings.every((entry, index, entries) => index === 0 ||
+    entry.elapsedMs >= entries[index - 1].elapsedMs), true);
 });
 
 test("the parent enforces its kill deadline when shutdown is unacknowledged or undrained", async () => {

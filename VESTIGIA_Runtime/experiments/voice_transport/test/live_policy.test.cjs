@@ -15,7 +15,7 @@ test("Live requires separate external consent and a duration within the allowanc
   assert.throws(() => parseLiveArgs([...base, "--mode", "send"]));
 });
 
-test("session configuration disables storage and gives client delegation the first response", () => {
+test("session configuration disables storage and routes speech through client delegation", () => {
   const event = sessionStart();
   assert.equal(event.type, "session.start");
   assert.equal(event.session.store, false);
@@ -23,6 +23,10 @@ test("session configuration disables storage and gives client delegation the fir
   assert.equal(event.session.model, "gpt-live-1.1");
   assert.match(event.session.instructions, /For every participant turn/);
   assert.match(event.session.instructions, /delegate to the connected Runtime/);
+  assert.match(event.session.instructions, /Do not greet, speak, or produce audible backchannels when the session starts/);
+  assert.match(event.session.instructions, /Remain silent until a participant has spoken/);
+  assert.match(event.session.instructions, /first Runtime-backed reply/);
+  assert.doesNotMatch(event.session.instructions, /first spoken reply/);
   assert.match(event.session.instructions, /AI-generated voice/);
 });
 

@@ -96,10 +96,13 @@ class RuntimeChannel {
     this.shutdownResult = null;
     this.failureCode = null;
     this.shutdownPromise = new Promise((resolve) => { this.resolveShutdown = resolve; });
+    this.startedAt = performance.now();
     this.ready = false;
     this.hello = false;
     this.workerStage = null;
     this.workerStages = [];
+    this.workerStageTimings = [];
+    this.readyElapsedMs = null;
     this.busy = false;
     this.sequence = 0;
     this.requestId = 0;
@@ -246,6 +249,8 @@ class RuntimeChannel {
       if (stageIndex <= previousIndex) { this._fail("worker_stage_invalid"); return false; }
       this.workerStage = message.stage;
       this.workerStages.push(message.stage);
+      this.workerStageTimings.push({ stage: message.stage,
+        elapsedMs: Math.max(0, Math.round(performance.now() - this.startedAt)) });
       return true;
     }
     if (message.type === "lease_ack" && keys === "sequence,type") {
@@ -259,6 +264,7 @@ class RuntimeChannel {
     }
     if (message.type === "ready" && keys === "type" && !this.ready && this._leaseCurrent()) {
       this.ready = true;
+      this.readyElapsedMs = Math.max(0, Math.round(performance.now() - this.startedAt));
       clearTimeout(this.startupTimer);
       this.resolveReady();
       return true;
@@ -389,8 +395,10 @@ class RuntimeChannel {
       childClosed: this.childClosed,
       workerHello: this.hello,
       workerReady: this.ready,
+      readyElapsedMs: this.readyElapsedMs,
       workerStage: this.workerStage,
       workerStages: [...this.workerStages],
+      workerStageTimings: this.workerStageTimings.map((entry) => ({ ...entry })),
       failureCode: this.failureCode,
     };
     this.resolveShutdown(this.shutdownResult);

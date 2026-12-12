@@ -82,6 +82,9 @@ test("preflight validates a private, profile-bound Runtime canary without connec
   const prepared = prepareCanary(item.configPath);
   assert.equal(prepared.liveSessionSettings.audio.output.voice.id, "voice_fixture");
   assert.equal(prepared.liveSessionSettings.model, "gpt-live-1.1");
+  assert.match(prepared.liveSessionSettings.instructions, /Do not greet or speak when the session starts/);
+  assert.match(prepared.liveSessionSettings.instructions, /first Runtime-backed reply/);
+  assert.doesNotMatch(prepared.liveSessionSettings.instructions, /first spoken reply/);
   assert.equal(prepared.seconds, 20);
   assert.equal(prepared.budgetCents, 3);
   assert.equal(prepared.homePath, item.config.runtime.homePath);
@@ -128,6 +131,12 @@ test("canary summary preserves bounded transport and provider error codes", asyn
         errorCode: null,
         localErrors,
         deliveryEvidence: { heardByParticipant: "unknown" },
+        diagnostics: {
+          providerEventCounts: { clientDelegations: 1, inputTranscriptFragments: 1 },
+          runtimePlaybackGateOpen: false,
+          suppressedOutputChunks: 2,
+          playbackTrace: [{ event: "runtime_audio_suppressed", elapsedMs: 12, playbackGateOpen: false }],
+        },
         runtimeWorkerShutdown: { ack: null, timedOut: true, childExited: false, childClosed: false },
       };
     },
@@ -135,6 +144,12 @@ test("canary summary preserves bounded transport and provider error codes", asyn
   assert.equal(result.providerErrorCode, null);
   assert.deepEqual(result.localErrors, localErrors);
   assert.deepEqual(result.voiceEvidence.delegations, []);
+  assert.equal(result.voiceEvidence.clientDelegationsObserved, 1);
+  assert.equal(result.voiceEvidence.providerEventCounts.inputTranscriptFragments, 1);
+  assert.equal(result.voiceEvidence.runtimePlaybackGateOpen, false);
+  assert.equal(result.voiceEvidence.suppressedOutputChunks, 2);
+  assert.deepEqual(result.voiceEvidence.playbackTrace,
+    [{ event: "runtime_audio_suppressed", elapsedMs: 12, playbackGateOpen: false }]);
   assert.deepEqual(result.reviewOutcomes, []);
 });
 

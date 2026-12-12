@@ -24,7 +24,7 @@ const ARCHIVE_KEYS = ["source", "path", "sha256"];
 const DISCORD_ID = /^[0-9]{17,20}$/;
 const RUNTIME_ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 const MAX_CONFIG_BYTES = 64 * 1024;
-const RUNTIME_INSTRUCTIONS = "You are the spoken interface to the selected VESTIGIA Runtime for this private, one-participant session. In your first spoken reply, briefly identify the speech as AI-generated. For each user request, use the client delegation and wait for the Runtime response before speaking. Speak that response faithfully and naturally; do not add facts, claim personal experiences, or imply that human delivery has been verified.";
+const RUNTIME_INSTRUCTIONS = "You are the spoken interface to the selected VESTIGIA Runtime for this private, one-participant session. Do not greet or speak when the session starts; remain silent until a participant speaks and the connected Runtime returns a result. For each user request, use the client delegation and wait for that Runtime result before speaking. In the first Runtime-backed reply, briefly identify the speech as AI-generated. Speak the Runtime result faithfully and naturally; do not add facts, claim personal experiences, or imply that human delivery has been verified.";
 
 function fail(code) {
   const error = new Error(code);
@@ -296,9 +296,13 @@ async function runPreparedCanary(prepared, {
         Number((result.latestUsageSeconds * 5 / 60).toFixed(3)),
       heardByParticipant: result.deliveryEvidence?.heardByParticipant ?? "unknown",
       voiceEvidence: {
-        clientDelegationsObserved: result.clientDelegationsObserved ?? 0,
+        clientDelegationsObserved: result.diagnostics?.providerEventCounts?.clientDelegations ?? 0,
+        providerEventCounts: result.diagnostics?.providerEventCounts ?? {},
         commentaryAppends: result.deliveryEvidence?.commentaryAppends ?? null,
         delegations: result.deliveryEvidence?.delegations ?? [],
+        runtimePlaybackGateOpen: result.diagnostics?.runtimePlaybackGateOpen ?? false,
+        suppressedOutputChunks: result.diagnostics?.suppressedOutputChunks ?? 0,
+        playbackTrace: result.diagnostics?.playbackTrace ?? [],
       },
       providerErrorCode: result.errorCode ?? null,
       localErrors: Array.isArray(result.localErrors) ? result.localErrors.slice(0, 4) : [],

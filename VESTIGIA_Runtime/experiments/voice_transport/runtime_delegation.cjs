@@ -13,10 +13,10 @@ const CHANNEL_OPTIONS = new Set(["heartbeatMs", "leaseMs", "startupMs", "request
  * also supplies an exact-request reviewer; omitting one denies every request.
  * This composition adds no Discord connection or provider credentials.
  */
-function createRuntimeDelegationFactory({ launchWorker, reviewRequest = () => false,
+function createRuntimeDelegationFactory({ launchWorker, reviewRequest = () => false, onRuntimeResult = () => {},
   settleMs = 400, channelOptions = {} } = {}) {
   if (typeof launchWorker !== "function" || !Number.isInteger(settleMs) || settleMs < 0 || settleMs > 2000 ||
-      typeof reviewRequest !== "function" ||
+      typeof reviewRequest !== "function" || typeof onRuntimeResult !== "function" ||
       !channelOptions || typeof channelOptions !== "object" || Array.isArray(channelOptions) ||
       Object.keys(channelOptions).some((key) => !CHANNEL_OPTIONS.has(key))) {
     throw new Error("invalid_runtime_delegation_factory");
@@ -30,10 +30,10 @@ function createRuntimeDelegationFactory({ launchWorker, reviewRequest = () => fa
       participantId: options.participantId,
       botId: options.botId,
     };
-    const { send, isAuthorized, readMembers, onFailure } = options;
+    const { send, isAuthorized, readMembers, onFailure, onRuntimeResult: sessionOnRuntimeResult = onRuntimeResult } = options;
     if (!Object.values(identity).every((value) => typeof value === "string" && ID.test(value)) ||
         identity.participantId === identity.botId ||
-        ![send, isAuthorized, readMembers, onFailure].every((callback) => typeof callback === "function")) {
+        ![send, isAuthorized, readMembers, onFailure, sessionOnRuntimeResult].every((callback) => typeof callback === "function")) {
       throw new Error("invalid_runtime_delegation_session");
     }
 
@@ -82,6 +82,7 @@ function createRuntimeDelegationFactory({ launchWorker, reviewRequest = () => fa
         backend,
         send,
         isAuthorized,
+        onRuntimeResult: sessionOnRuntimeResult,
         settleMs,
       });
       if (failedDuringConstruction || isAuthorized() !== true) {

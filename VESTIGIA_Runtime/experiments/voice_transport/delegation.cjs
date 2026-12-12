@@ -7,11 +7,13 @@ const { randomUUID } = require("node:crypto");
 // for Runtime tools and is not connected to the live probe by default.
 class LiveDelegationCoordinator {
   constructor({ sessionId, guildId, channelId, participantId, backend, send, isAuthorized, retainTranscript = false,
-    settleMs = 400, maxEvents = 1024, maxTextBytes = 32000 }) {
+    settleMs = 400, maxEvents = 1024, maxTextBytes = 32000, onRuntimeResult = () => {} }) {
     if (![sessionId, guildId, channelId, participantId].every(validId)) throw new Error("invalid_session_identity");
     if (!backend || backend.readOnly !== true || typeof backend.run !== "function") throw new Error("read_only_backend_required");
     if (typeof backend.persistsTranscripts !== "boolean") throw new Error("backend_retention_must_be_declared");
-    if (typeof send !== "function" || typeof isAuthorized !== "function") throw new Error("session_callbacks_required");
+    if (typeof send !== "function" || typeof isAuthorized !== "function" || typeof onRuntimeResult !== "function") {
+      throw new Error("session_callbacks_required");
+    }
     if (!Number.isInteger(settleMs) || settleMs < 0 || settleMs > 2000) throw new Error("invalid_settle_delay");
     if (!Number.isSafeInteger(maxEvents) || maxEvents < 1 || maxEvents > 10000 ||
         !Number.isSafeInteger(maxTextBytes) || maxTextBytes < 1 || maxTextBytes > 128000) {
@@ -24,6 +26,7 @@ class LiveDelegationCoordinator {
     this.backend = backend;
     this.send = send;
     this.isAuthorized = isAuthorized;
+    this.onRuntimeResult = onRuntimeResult;
     this.retainTranscript = retainTranscript === true;
     this.settleMs = settleMs;
     this.maxEvents = maxEvents;
@@ -156,7 +159,7 @@ class LiveDelegationCoordinator {
         this._send(request, "That result is too long for this voice test. Please ask a shorter question.");
         return this._finish(request, "result_too_long");
       }
-      this._send(request, result.text);
+      this._send(request, result.text, "runtime_result");
       this._finish(request, "completed");
     } catch {
       request.backendOutcome = request.controller.signal.aborted ? "cancelled" : "failed";
@@ -173,13 +176,16 @@ class LiveDelegationCoordinator {
     return this.pending === request && !request.controller.signal.aborted && this._authorized();
   }
 
-  _send(request, content) {
+  _send(request, content, kind = "status") {
     if (!this._authorized() || request.controller.signal.aborted) return;
     const eventId = `voice_commentary_${randomUUID()}`;
     const commentary = { eventId, status: "sent_to_transport" };
     request.commentaryEvents.push(commentary);
     this.commentaryEvents.set(eventId, commentary);
-    try { this.send({ type: "session.commentary.append", event_id: eventId, delegation_id: request.id, content }); }
+    try {
+      this.send({ type: "session.commentary.append", event_id: eventId, delegation_id: request.id, content });
+      if (kind === "runtime_result") this.onRuntimeResult(eventId, request.id);
+    }
     catch { commentary.status = "send_failed"; this.commentaryEvents.delete(eventId); this.close("send_failed"); }
   }
 

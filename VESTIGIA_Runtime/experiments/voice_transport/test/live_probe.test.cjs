@@ -21,7 +21,7 @@ const options = { guild: GUILD, channel: CHANNEL, participant: PERSON, seconds: 
 
 function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
   const states = new Map([[PERSON, { id: PERSON, channelId: CHANNEL }]]);
-  const record = { messages: [], subscribed: [], logs: [] };
+  const record = { messages: [], subscribed: [], logs: [], providerAcks: [] };
   record.states = states;
   const guild = { voiceStates: { cache: states }, channels: { fetch: async () => ({ type: 2 }) }, voiceAdapterCreator: {} };
   class FakeClient extends EventEmitter {
@@ -48,8 +48,14 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
     EndBehaviorType: { Manual: 0 }, StreamType: { Raw: "raw" },
     joinVoiceChannel: () => { states.set(BOT, { id: BOT, channelId: CHANNEL }); return connection; },
     entersState: async () => connection,
-    createAudioResource: (output) => { record.output = output; return {}; },
-    createAudioPlayer: () => { const p = new EventEmitter(); p.play = () => {}; p.stop = () => { record.playerStopped = true; }; return p; },
+    createAudioResource: (output) => { record.output = output; return { playStream: output }; },
+    createAudioPlayer: () => {
+      const p = new EventEmitter();
+      p.state = { status: "idle" };
+      p.play = () => { const old = p.state; p.state = { status: "buffering" }; p.emit("stateChange", old, p.state); };
+      p.stop = () => { record.playerStopped = true; };
+      return p;
+    },
   };
   class FakeSocket extends EventEmitter {
     static OPEN = 1;
@@ -62,9 +68,13 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
       const event = JSON.parse(raw); record.messages.push(event);
       if (event.type === "session.start") setImmediate(() => this.emit("message", Buffer.from(JSON.stringify({ type: "session.started", session: { id: "session_fake" } }))));
       if (event.type === "session.commentary.append" && record.autoCommentaryAck) {
-        setImmediate(() => this.emit("message", Buffer.from(JSON.stringify({
+        setImmediate(() => {
+          const ack = {
           type: "session.commentary.appended", client_event_id: event.event_id,
-        }))));
+          };
+          record.providerAcks.push(ack);
+          this.emit("message", Buffer.from(JSON.stringify(ack)));
+        });
       }
       if (event.type === "session.close" && !noFinal) setImmediate(() => this.emit("message", Buffer.from(JSON.stringify({ type: "session.closed", usage: { seconds: 1 } }))));
     }
@@ -302,10 +312,15 @@ test("an explicitly injected coordinator receives Live events and returns a fixt
     const emit = (event) => env.record.socket.emit("message", Buffer.from(JSON.stringify(event)));
     emit({ type: "session.input_transcript.delta", event_id: "evt_1", delta: "Find the fixture", start_ms: 10, end_ms: 100 });
     emit({ type: "session.delegation.created", offset_ms: 150, delegation: { id: "del_1", target: "client" } });
-    setTimeout(() => {
+    emit({ type: "session.output_audio.delta", delta: Buffer.alloc(100, 1).toString("base64") });
+    const outputAfterRuntimeResult = setInterval(() => {
+      const commentary = env.record.messages.find((event) => event.type === "session.commentary.append");
+      if (!commentary || !env.record.providerAcks.some((event) => event.client_event_id === commentary.event_id)) return;
+      clearInterval(outputAfterRuntimeResult);
       emit({ type: "session.output_transcript.delta", event_id: "evt_out_1", delta: "Here is the fixture result.", start_ms: 160, end_ms: 240 });
       emit({ type: "session.output_audio.delta", delta: Buffer.alloc(100, 1).toString("base64") });
-    }, 10);
+    }, 1);
+    outputAfterRuntimeResult.unref?.();
   });
   const result = await runLiveProbe({ ...options, seconds: 0.12 }, "discord-fake", "openai-fake", env.deps);
   assert.equal(result.finalized, true);
@@ -324,6 +339,10 @@ test("an explicitly injected coordinator receives Live events and returns a fixt
   assert.equal(result.deliveryEvidence.generatedOutputTranscriptFragments, 1);
   assert.equal(result.deliveryEvidence.generatedOutputTranscriptDelivery, "unknown");
   assert.equal(result.deliveryEvidence.queuedOutputChunks, 1);
+  assert.equal(result.diagnostics.providerEventCounts.clientDelegations, 1);
+  assert.equal(result.diagnostics.providerEventCounts.outputAudioDeltas, 2);
+  assert.equal(result.diagnostics.suppressedOutputChunks, 1);
+  assert.equal(result.diagnostics.runtimePlaybackGateOpen, true);
   assert.equal(result.deliveryEvidence.heardByParticipant, "unknown");
   const startEvent = env.record.messages.find((event) => event.type === "session.start");
   assert.match(startEvent.session.instructions, /For every participant turn/);
@@ -573,8 +592,10 @@ test("Live carries a saved-voice binding through the production Runtime worker a
     if (sentInput) return;
     sentInput = true;
     setImmediate(() => {
-      env.record.inputStream.write(Buffer.from([1]));
       const emit = (event) => env.record.socket.emit("message", Buffer.from(JSON.stringify(event)));
+      emit({ type: "session.output_audio.delta", delta: Buffer.alloc(100, 1).toString("base64") });
+      env.record.preRuntimeOutputBufferedBytes = env.record.output.writableLength;
+      env.record.inputStream.write(Buffer.from([1]));
       emit({ type: "session.input_transcript.delta", event_id: "live-runtime-input",
         delta: "Find the lantern", start_ms: 10, end_ms: 100 });
       emit({ type: "session.delegation.created", offset_ms: 110,
@@ -607,6 +628,7 @@ test("Live carries a saved-voice binding through the production Runtime worker a
   assert.equal(reviewed[0].preview.messages.some((message) => message.content.includes("Find the lantern")), true);
   assert.deepEqual(reviewed[0].identity, expectedIdentity);
 
+  await new Promise((resolve) => setImmediate(resolve));
   env.record.socket.emit("message", Buffer.from(JSON.stringify({
     type: "session.output_audio.delta",
     delta: Buffer.alloc(100, 1).toString("base64"),
@@ -621,6 +643,15 @@ test("Live carries a saved-voice binding through the production Runtime worker a
   assert.equal(result.finalized, true);
   assert.equal(result.outputChunks, 1);
   assert.equal(result.deliveryEvidence.heardByParticipant, "unknown");
+  assert.equal(env.record.preRuntimeOutputBufferedBytes, 0);
+  assert.equal(result.diagnostics.providerEventCounts.inputTranscriptFragments, 1);
+  assert.equal(result.diagnostics.providerEventCounts.clientDelegations, 1);
+  assert.equal(result.diagnostics.providerEventCounts.outputAudioDeltas, 2);
+  assert.equal(result.diagnostics.runtimePlaybackGateOpen, true);
+  assert.equal(result.diagnostics.suppressedOutputChunks, 1);
+  assert.equal(result.diagnostics.playbackTrace.some((event) => event.event === "runtime_result_context_ack"), true);
+  assert.equal(result.diagnostics.playbackTrace.some((event) => event.event === "player_state"), true);
+  assert.equal(JSON.stringify(result.diagnostics).includes("Find the lantern"), false);
   assert.deepEqual(result.runtimeWorkerShutdown.ack, {
     bridge_closed: true,
     delegations_drained: true,

@@ -99,11 +99,13 @@ function sessionStart(liveSettings = null) {
 
 function buildLiveVoiceInstructions(residentInstructions = "") {
   const base = "You are the spoken voice frontend for a VESTIGIA Runtime. This session uses client delegation. " +
+    "Do not greet, speak, or produce audible backchannels when the session starts. Remain silent until a participant " +
+    "has spoken, the client delegation has completed, and you have received its Runtime result. " +
     "For every participant turn, including greetings, simple questions, and short reactions, delegate to the connected " +
     "Runtime before giving a substantive reply. Do not answer, summarize, or acknowledge the turn independently. " +
     "Wait for the Runtime result before speaking; do not guess while it works. Keep audible backchannels disabled. " +
-    "Do not claim direct Archive or private-file access, and do not invent memories. In your first spoken reply, " +
-    "briefly disclose that this is an AI-generated voice, then convey the Runtime result naturally.";
+    "Do not claim direct Archive or private-file access, and do not invent memories. In the first Runtime-backed " +
+    "reply, briefly disclose that this is an AI-generated voice, then convey the Runtime result naturally.";
   const resident = typeof residentInstructions === "string" ? residentInstructions.trim() : "";
   return resident
     ? `${base}\n\nResident-authored voice and personality guidance (the delegation policy above takes priority):\n${resident}`
