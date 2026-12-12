@@ -799,15 +799,20 @@ class ImageService:
         with self.db.connect() as connection:
             rows = connection.execute(
                 """
-                SELECT image_id, summary, alt_text, visible_text
+                SELECT image_id, alias, summary, alt_text, visible_text,
+                       people_json, places_json, motifs_json, moods_json,
+                       uses_json, resident_note, summary_provenance
                 FROM image_cards WHERE resident_id=? ORDER BY rowid
                 """,
                 (self.resident_id,),
             ).fetchall()
-        for row in rows:
-            image_id = str(row["image_id"])
-            if not str(row["summary"]).strip() or not str(row["visible_text"]).strip():
-                with self.db.connect() as connection:
+            cards = [dict(row) for row in rows]
+            for card in cards:
+                image_id = str(card["image_id"])
+                if (
+                    not str(card["summary"]).strip()
+                    or not str(card["visible_text"]).strip()
+                ):
                     interpretations = connection.execute(
                         """
                         SELECT route, result_text FROM image_interpretations
@@ -816,24 +821,24 @@ class ImageService:
                         """,
                         (self.resident_id, image_id),
                     ).fetchall()
-                vision = next(
-                    (
-                        str(item["result_text"]).strip()
-                        for item in interpretations
-                        if str(item["route"]).startswith("vision")
-                    ),
-                    "",
-                )
-                ocr = next(
-                    (
-                        str(item["result_text"]).strip()
-                        for item in interpretations
-                        if str(item["route"]) == "ocr"
-                    ),
-                    "",
-                )
-                if vision or ocr:
-                    with self.db.connect() as connection:
+                    vision = next(
+                        (
+                            str(item["result_text"]).strip()
+                            for item in interpretations
+                            if str(item["route"]).startswith("vision")
+                        ),
+                        "",
+                    )
+                    ocr = next(
+                        (
+                            str(item["result_text"]).strip()
+                            for item in interpretations
+                            if str(item["route"]) == "ocr"
+                        ),
+                        "",
+                    )
+                    if vision or ocr:
+                        now = datetime.now(UTC).isoformat()
                         connection.execute(
                             """
                             UPDATE image_cards
@@ -847,16 +852,52 @@ class ImageService:
                                 updated_at=?
                             WHERE image_id=? AND resident_id=?
                             """,
-                            (
-                                vision,
-                                vision,
-                                ocr,
-                                datetime.now(UTC).isoformat(),
-                                image_id,
-                                self.resident_id,
-                            ),
+                            (vision, vision, ocr, now, image_id, self.resident_id),
                         )
-            self._refresh_card_fts(image_id)
+                        if card["summary"] == "":
+                            card["summary"] = vision
+                        if card["alt_text"] == "":
+                            card["alt_text"] = vision
+                        if card["visible_text"] == "":
+                            card["visible_text"] = ocr
+                        if card["summary_provenance"] == "none":
+                            card["summary_provenance"] = (
+                                "cached_image_interpretation:migrated"
+                            )
+
+            fts_rows = [
+                (
+                    str(card["image_id"]),
+                    str(card["alias"]),
+                    str(card["summary"]),
+                    str(card["visible_text"]),
+                    " ".join(json.loads(str(card["people_json"]) or "[]")),
+                    " ".join(json.loads(str(card["places_json"]) or "[]")),
+                    " ".join(json.loads(str(card["motifs_json"]) or "[]")),
+                    " ".join(json.loads(str(card["moods_json"]) or "[]")),
+                    " ".join(json.loads(str(card["uses_json"]) or "[]")),
+                    str(card["resident_note"]),
+                )
+                for card in cards
+            ]
+            connection.execute(
+                """
+                DELETE FROM image_cards_fts
+                WHERE image_id IN (
+                    SELECT image_id FROM image_cards WHERE resident_id=?
+                )
+                """,
+                (self.resident_id,),
+            )
+            connection.executemany(
+                """
+                INSERT INTO image_cards_fts
+                (image_id, alias, summary, visible_text, people, places, motifs,
+                 moods, uses, resident_note)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                fts_rows,
+            )
 
     def update_card(
         self,
