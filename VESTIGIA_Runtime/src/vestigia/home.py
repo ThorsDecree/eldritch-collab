@@ -191,7 +191,7 @@ Write only on the bounded resident shelf:
 [[TOOL_ACTION {"action":"file.write","path":"house://workspace/chalkboard.md","content":"...","after":"continue"}]]
 
 Workspace text is low-authority and does not become identity or memory. Identity remains on the
-existing exact draft → diff → later hash-bound claim lane. Stable bookmarks and pinned receipts
+existing exact draft  diff  later hash-bound claim lane. Stable bookmarks and pinned receipts
 may survive context rollover without converting prior verification into present pixel or file
 access.
 
@@ -262,6 +262,26 @@ Navigation is available when useful and may be set down at any point. Search res
 bookmarks, and tray cards organize evidence; they do not require adoption, sharing, or further
 work.
 """
+RUNTIME_CONTRACT += """
+
+## Voice invitations and consent (v0.6.3)
+
+A configured mention may offer a bounded voice invitation only when the Runtime capability is
+enabled and the authenticated event matches its configured participant and channel. An invite
+is an opportunity, not a summons. A mention, invitation, or resident acceptance does not start
+voice, capture audio, or authorize playback.
+
+Respond to the invitation actually present in this turn with its exact ID:
+
+[[TOOL_ACTION {"action":"voice.invitation.respond","invitation_id":"voice_invite_...","decision":"accept","after":"finish"}]]
+
+Use `decision:"decline"` or remain silent to decline. Acceptance records only the resident's
+choice; a separate fresh participant consent is required before a Live session can begin. During
+a session, `voice.session.stop` withdraws resident participation. Check the live capability
+contract before relying on availability; configuration or an Archive connection alone does not
+prove that this Runtime has a reachable voice host. DM voice calls are outside this invitation
+path.
+"""
 
 
 V03_CONTRACT_MARKER = "## Resident house and curation controls (v0.3)"
@@ -271,6 +291,7 @@ V06_CONTRACT_MARKER = "## Picture Drawer and resident attention (v0.6)"
 V061_CONTRACT_MARKER = "## Legible capability contracts and recovery (v0.6.1)"
 QUICK_NAVIGATION_MARKER = "## Quick navigation: where am I, what next?"
 V062_CONTRACT_MARKER = "## Runtime and source boundaries (v0.6.2)"
+V063_CONTRACT_MARKER = "## Voice invitations and consent (v0.6.3)"
 
 
 def ensure_v03_contract(home: str | Path) -> None:
@@ -379,6 +400,21 @@ def ensure_v062_contract(home: str | Path) -> None:
         atomic_write_text(contract, current)
 
 
+def ensure_v063_contract(home: str | Path) -> None:
+    """Add the voice invitation consent boundary to an existing home once."""
+    root = Path(home).resolve()
+    ensure_v062_contract(root)
+    contract = root / "runtime_contract.md"
+    current = contract.read_text(encoding="utf-8") if contract.is_file() else ""
+    if V063_CONTRACT_MARKER in current:
+        return
+    addition = RUNTIME_CONTRACT.split(V063_CONTRACT_MARKER, 1)[1]
+    atomic_write_text(
+        contract,
+        current.rstrip() + "\n\n" + V063_CONTRACT_MARKER + addition,
+    )
+
+
 def starter_identity_context(name: str) -> str:
     text = f"""# Identity Context
 
@@ -412,7 +448,7 @@ def initialize_home(
     path: str | Path,
     *,
     name: str,
-    glyph: str = "🏮",
+    glyph: str = "??",
     resident_id: str | None = None,
     room_id: str = "hearth",
     state: RuntimeState = RuntimeState.ORIENTATION,
@@ -489,3 +525,4 @@ def validate_home(path: str | Path) -> Path:
     if missing:
         raise FileNotFoundError("Invalid VESTIGIA home; missing: " + ", ".join(missing))
     return home
+

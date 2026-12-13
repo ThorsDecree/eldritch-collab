@@ -25,6 +25,7 @@ from vestigia.home import (
     V061_CONTRACT_MARKER,
     QUICK_NAVIGATION_MARKER,
     V062_CONTRACT_MARKER,
+    V063_CONTRACT_MARKER,
     initialize_home,
 )
 from vestigia.house_tools import HousePort
@@ -44,6 +45,7 @@ CONTRACT_MARKERS = [
     V06_CONTRACT_MARKER,
     V061_CONTRACT_MARKER,
     V062_CONTRACT_MARKER,
+    V063_CONTRACT_MARKER,
 ]
 
 
@@ -72,7 +74,7 @@ def _truncate_contract(home: Path, marker: str | None) -> None:
         index = CONTRACT_MARKERS.index(marker)
         if index + 1 < len(CONTRACT_MARKERS):
             text = text.split(CONTRACT_MARKERS[index + 1], 1)[0].rstrip() + "\n"
-    if marker != V062_CONTRACT_MARKER:
+    if marker not in (V062_CONTRACT_MARKER, V063_CONTRACT_MARKER):
         start = text.find(QUICK_NAVIGATION_MARKER)
         end = text.find("\n## Resident bell creation", start) if start >= 0 else -1
         if start >= 0 and end >= 0:
@@ -457,3 +459,4 @@ def test_doctor_and_support_bundle_are_private_by_default(tmp_path: Path) -> Non
     assert "VERY_PRIVATE_MEMORY_SENTENCE" not in combined
     assert str(home) not in combined
     assert "raw SQLite database" in combined
+
