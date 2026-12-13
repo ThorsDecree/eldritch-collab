@@ -2,6 +2,7 @@
 
 const { PassThrough } = require("node:stream");
 const { performance } = require("node:perf_hooks");
+const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const { Client, GatewayIntentBits, ChannelType, Events } = require("discord.js");
 const voice = require("@discordjs/voice");
@@ -14,6 +15,8 @@ const { buildLiveVoiceSessionSettings } = require("./voice_profile.cjs");
 const { ParticipantTurnWatcher } = require("./participant_turns.cjs");
 
 class Stopped extends Error {}
+const MAX_RUNTIME_PREROLL_CHUNKS = 64;
+const MAX_RUNTIME_PREROLL_BYTES = 256 * 1024;
 function whileActive(promise, guard) {
   return Promise.race([promise, guard.stopped.then((why) => { throw new Stopped(why); })]);
 }
@@ -79,7 +82,12 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   const playerStates = new Set();
   const traceStartedAt = performance.now();
   const playbackTrace = [];
-  const runtimeResultAppendIds = new Set();
+  const runtimeResultAppendIds = new Map();
+  const runtimeReplyPromptIds = new Set();
+  const runtimeAudioPreroll = [];
+  const outputResourceStates = new WeakMap();
+  let runtimeAudioPrerollBytes = 0;
+  let pendingRuntimeReplyRequestId = null, runtimeReplyPromptInFlight = false;
   const providerEventCounts = {
     inputTranscriptFragments: 0,
     clientDelegations: 0,
@@ -104,6 +112,116 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     }
     playbackTrace.push(item);
   }
+  function sendRuntimeReplyPrompt() {
+    if (!guard.active || !socket || socket.readyState !== Socket.OPEN) return false;
+    const eventId = `voice_reply_prompt_${randomUUID()}`;
+    runtimeReplyPromptIds.add(eventId);
+    try {
+      socket.send(JSON.stringify({ type: "session.thinking.append", event_id: eventId,
+        delegation_id: null,
+        content: "The verified Runtime result is in the latest commentary update. Reply aloud now using that result; do not add facts." }));
+      runtimeReplyPromptInFlight = true;
+      tracePlayback("runtime_reply_prompt_sent", { playbackGateOpen: false });
+      return true;
+    } catch {
+      runtimeReplyPromptIds.delete(eventId);
+      guard.stop("provider_send_error");
+      return false;
+    }
+  }
+  function discardRuntimeAudioPreroll() {
+    suppressedOutputChunks += runtimeAudioPreroll.length;
+    runtimeAudioPreroll.length = 0;
+    runtimeAudioPrerollBytes = 0;
+  }
+  function createOutputResource() {
+    const source = new PassThrough({ highWaterMark: 384000 });
+    const sourceState = { hadAudio: false, retiredByPlayer: false };
+    output = source;
+    tracePlayback("audio_source_created");
+    source.on("error", (error) => {
+      tracePlayback("audio_source_error", {
+        code: safeErrorCode(error), playerState: safeStatus(player?.state?.status,
+          ["idle", "buffering", "playing", "paused", "autopaused"]),
+        sourceDestroyed: source.destroyed, sourceReadableEnded: source.readableEnded,
+        playbackGateOpen: runtimePlaybackGateOpen,
+      });
+      if (sourceState.retiredByPlayer && error?.code === "ERR_STREAM_PREMATURE_CLOSE") {
+        tracePlayback("audio_resource_retired_cleanly", { playbackGateOpen: runtimePlaybackGateOpen });
+        return;
+      }
+      recordLocalError("audio_output_stream", error);
+      guard.stop("playback_error");
+    });
+    for (const eventName of ["end", "finish", "close"]) {
+      source.on(eventName, () => tracePlayback(`audio_source_${eventName}`, {
+        playerState: safeStatus(player?.state?.status, ["idle", "buffering", "playing", "paused", "autopaused"]),
+        sourceDestroyed: source.destroyed, sourceReadableEnded: source.readableEnded,
+        playbackGateOpen: runtimePlaybackGateOpen,
+      }));
+    }
+    const nextResource = transport.createAudioResource(source, { inputType: transport.StreamType.Raw });
+    resource = nextResource;
+    outputResourceStates.set(nextResource, sourceState);
+    if (nextResource?.playStream && typeof nextResource.playStream.on === "function") {
+      nextResource.playStream.on("error", (error) => tracePlayback("discord_resource_error", {
+        code: safeErrorCode(error), resourceDestroyed: nextResource.playStream.destroyed,
+        resourceReadableEnded: nextResource.playStream.readableEnded,
+        playbackGateOpen: runtimePlaybackGateOpen,
+      }));
+      for (const eventName of ["end", "finish", "close"]) {
+        nextResource.playStream.on(eventName, () => tracePlayback(`discord_resource_${eventName}`, {
+          resourceDestroyed: nextResource.playStream.destroyed,
+          resourceReadableEnded: nextResource.playStream.readableEnded,
+          playbackGateOpen: runtimePlaybackGateOpen,
+        }));
+      }
+    }
+    return nextResource;
+  }
+  function ensureOutputResource() {
+    if (output && !output.destroyed && !output.writableEnded) return true;
+    if (!guard.active || !player || player.state?.status !== "idle") {
+      if (guard.active) guard.stop("playback_error");
+      return false;
+    }
+    try {
+      player.play(createOutputResource());
+      tracePlayback("audio_resource_restarted", { playerState: "buffering", playbackGateOpen: runtimePlaybackGateOpen });
+      return true;
+    } catch {
+      guard.stop("playback_error");
+      return false;
+    }
+  }
+  function playOutputAudio(input) {
+    if (!guard.active) return false;
+    if (hasSignal(input)) outputSignalChunks++;
+    const pcm = outputConverter.convert(input);
+    outputChunks++;
+    outputPcmBytes += pcm.length;
+    if (!pcm.length) return true;
+    if (!ensureOutputResource()) return false;
+    const sourceState = outputResourceStates.get(resource);
+    if (!sourceState) { guard.stop("playback_error"); return false; }
+    sourceState.hadAudio = true;
+    const accepted = output.write(pcm);
+    queuedOutputChunks++;
+    queuedOutputPcmBytes += pcm.length;
+    if (!accepted) {
+      guard.stop("output_buffer_exceeded");
+      return false;
+    }
+    return true;
+  }
+  function flushRuntimeAudioPreroll() {
+    while (runtimeAudioPreroll.length && runtimePlaybackGateOpen && guard.active) {
+      const input = runtimeAudioPreroll.shift();
+      runtimeAudioPrerollBytes -= input.length;
+      if (!playOutputAudio(input)) return false;
+    }
+    return guard.active;
+  }
   function safeStatus(value, allowed) { return allowed.includes(value) ? value : "other"; }
   function safeErrorCode(error) {
     return typeof error?.code === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(error.code) ? error.code : null;
@@ -127,6 +245,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   const guard = makeGuard(options.seconds, () => {
     try { workerShutdown = coordinator?.close("session_stopped") ?? workerShutdown; } catch {}
     participantTurnWatcher?.close();
+    discardRuntimeAudioPreroll();
     clearInterval(inputTimer);
     queue.clear();
     try { stream?.destroy(); } catch {}
@@ -262,19 +381,24 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
         providerEventCounts.clientDelegations++;
       } else if (event.type === "session.output_transcript.delta") providerEventCounts.outputTranscriptFragments++;
       else if (event.type === "session.output_audio.delta") providerEventCounts.outputAudioDeltas++;
-      else if (event.type === "session.thinking.appended") providerEventCounts.thinkingAppendAcks++;
-      else if (event.type === "session.commentary.appended") {
-        providerEventCounts.commentaryAppendAcks++;
-        if (typeof event.client_event_id === "string" && runtimeResultAppendIds.delete(event.client_event_id)) {
+      else if (event.type === "session.thinking.appended") {
+        providerEventCounts.thinkingAppendAcks++;
+        if (typeof event.client_event_id === "string" && runtimeReplyPromptIds.delete(event.client_event_id)) {
+          runtimeReplyPromptInFlight = false;
           runtimeResultAckEndMs = Number.isSafeInteger(event.end_ms) && event.end_ms >= 0 ? event.end_ms : null;
+          const participantTurnPending = Boolean(participantTurnWatcher?.hasPendingTurn);
           const transcriptReady = runtimeResultAckEndMs !== null &&
             latestOutputTranscriptStartMs >= runtimeResultAckEndMs;
-          runtimePlaybackGateAwaitingTranscript = !participantTurnWatcher?.hasPendingTurn &&
+          runtimePlaybackGateAwaitingTranscript = !participantTurnPending &&
             runtimeResultAckEndMs !== null && !transcriptReady;
-          runtimePlaybackGateOpen = !participantTurnWatcher?.hasPendingTurn && transcriptReady;
-          tracePlayback("runtime_result_context_ack", {
+          runtimePlaybackGateOpen = !participantTurnPending && transcriptReady;
+          if (runtimePlaybackGateOpen) {
+            pendingRuntimeReplyRequestId = null;
+            flushRuntimeAudioPreroll();
+          }
+          tracePlayback("runtime_reply_prompt_ack", {
             playbackGateOpen: runtimePlaybackGateOpen,
-            participantTurnPending: Boolean(participantTurnWatcher?.hasPendingTurn),
+            participantTurnPending,
             transcriptReady,
             awaitingTranscript: runtimePlaybackGateAwaitingTranscript,
             resultAckEndMs: runtimeResultAckEndMs,
@@ -282,12 +406,63 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
           });
         }
       }
+      else if (event.type === "session.commentary.appended") {
+        providerEventCounts.commentaryAppendAcks++;
+        if (coordinator) {
+          try { coordinator.handle(event); } catch { guard.stop("delegation_error"); return; }
+        }
+        if (typeof event.client_event_id === "string" && runtimeResultAppendIds.has(event.client_event_id)) {
+          const requestId = runtimeResultAppendIds.get(event.client_event_id);
+          runtimeResultAppendIds.delete(event.client_event_id);
+          const resultAckEndMs = Number.isSafeInteger(event.end_ms) && event.end_ms >= 0 ? event.end_ms : null;
+          const participantTurnPending = Boolean(participantTurnWatcher?.hasPendingTurn);
+          const transcriptReady = resultAckEndMs !== null && latestOutputTranscriptStartMs >= resultAckEndMs;
+          const appOwnedTurn = typeof requestId === "string" && requestId.startsWith("app_");
+          tracePlayback("runtime_result_context_ack", {
+            playbackGateOpen: !participantTurnPending && transcriptReady,
+            participantTurnPending,
+            transcriptReady,
+            awaitingTranscript: !participantTurnPending && resultAckEndMs !== null && !transcriptReady,
+            resultAckEndMs,
+            latestOutputTranscriptStartMs,
+          });
+          if (appOwnedTurn && participantTurnPending) {
+            pendingRuntimeReplyRequestId = requestId;
+            runtimeReplyPromptInFlight = false;
+            runtimeResultAckEndMs = null;
+            runtimePlaybackGateAwaitingTranscript = false;
+            runtimePlaybackGateOpen = false;
+            tracePlayback("runtime_reply_deferred_until_participant_quiet", {
+              participantTurnPending: true,
+            });
+          } else if (appOwnedTurn && !participantTurnPending && resultAckEndMs !== null && !transcriptReady) {
+            // An app-owned turn has no provider delegation ID to resume. Give
+            // Live an explicit cue to speak the already-appended Runtime result.
+            pendingRuntimeReplyRequestId = requestId;
+            runtimeResultAckEndMs = null;
+            runtimePlaybackGateAwaitingTranscript = false;
+            runtimePlaybackGateOpen = false;
+            sendRuntimeReplyPrompt();
+          } else {
+            runtimeResultAckEndMs = resultAckEndMs;
+            runtimePlaybackGateAwaitingTranscript = !participantTurnPending &&
+              resultAckEndMs !== null && !transcriptReady;
+            runtimePlaybackGateOpen = !participantTurnPending && transcriptReady;
+            if (runtimePlaybackGateOpen) {
+              pendingRuntimeReplyRequestId = null;
+              flushRuntimeAudioPreroll();
+            }
+          }
+        }
+      }
       if (event.type === "session.output_transcript.delta" && runtimePlaybackGateAwaitingTranscript &&
           !participantTurnWatcher?.hasPendingTurn && typeof event.delta === "string" && event.delta.trim() &&
           Number.isSafeInteger(event.start_ms) && event.start_ms >= runtimeResultAckEndMs) {
         runtimePlaybackGateAwaitingTranscript = false;
         runtimePlaybackGateOpen = true;
+        pendingRuntimeReplyRequestId = null;
         tracePlayback("runtime_output_transcript_authorized", { playbackGateOpen: true });
+        flushRuntimeAudioPreroll();
       }
       if (event.type === "session.output_transcript.delta" && typeof event.delta === "string" && event.delta.trim() &&
           Number.isSafeInteger(event.start_ms)) {
@@ -336,8 +511,10 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
                   options.participant, client.user.id, true),
               readMembers: () => [...guild.voiceStates.cache.values()]
                 .filter((state) => state.channelId === options.channel).map((state) => state.id),
-              onRuntimeResult: (eventId) => {
-                if (typeof eventId === "string" && eventId.length <= 200) runtimeResultAppendIds.add(eventId);
+              onRuntimeResult: (eventId, requestId) => {
+                if (typeof eventId === "string" && eventId.length <= 200) {
+                  runtimeResultAppendIds.set(eventId, requestId);
+                }
                 tracePlayback("runtime_result_append_sent");
               },
               onFailure: (failureCode) => guard.stop(failureCode === "worker_stop:budget_limit"
@@ -353,11 +530,27 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
                 runtimePlaybackGateAwaitingTranscript = false;
                 runtimeResultAckEndMs = null;
                 latestOutputTranscriptStartMs = -1;
-                runtimeResultAppendIds.clear();
+                runtimeReplyPromptIds.clear();
+                runtimeReplyPromptInFlight = false;
+                discardRuntimeAudioPreroll();
+                try {
+                  socket.send(JSON.stringify({ type: "session.thinking.append",
+                    event_id: `voice_turn_quiet_${randomUUID()}`, delegation_id: null, content: "" }));
+                } catch { guard.stop("provider_send_error"); return; }
                 tracePlayback("participant_speech_started", { playbackGateOpen: false });
               },
               onTurn: () => {
                 if (!guard.active || !coordinator) return;
+                if (pendingRuntimeReplyRequestId !== null && !runtimeReplyPromptInFlight) {
+                  runtimeResultAckEndMs = null;
+                  runtimePlaybackGateAwaitingTranscript = false;
+                  runtimePlaybackGateOpen = false;
+                  tracePlayback("runtime_reply_prompt_resumed_after_participant", {
+                    playbackGateOpen: false,
+                  });
+                  sendRuntimeReplyPrompt();
+                  return;
+                }
                 try {
                   const submitted = coordinator.submitObservedTurn();
                   tracePlayback(submitted ? "application_turn_submitted" : "application_turn_no_fresh_text",
@@ -382,25 +575,6 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
               inputPackets++;
             } catch { guard.stop("decode_error"); }
           });
-          output = new PassThrough({ highWaterMark: 384000 });
-          tracePlayback("audio_source_created");
-          output.on("error", (error) => {
-            tracePlayback("audio_source_error", {
-              code: safeErrorCode(error), playerState: safeStatus(player?.state?.status,
-                ["idle", "buffering", "playing", "paused", "autopaused"]),
-              sourceDestroyed: output.destroyed, sourceReadableEnded: output.readableEnded,
-              playbackGateOpen: runtimePlaybackGateOpen,
-            });
-            recordLocalError("audio_output_stream", error);
-            guard.stop("playback_error");
-          });
-          for (const eventName of ["end", "finish", "close"]) {
-            output.on(eventName, () => tracePlayback(`audio_source_${eventName}`, {
-              playerState: safeStatus(player?.state?.status, ["idle", "buffering", "playing", "paused", "autopaused"]),
-              sourceDestroyed: output.destroyed, sourceReadableEnded: output.readableEnded,
-              playbackGateOpen: runtimePlaybackGateOpen,
-            }));
-          }
           player = transport.createAudioPlayer();
           player.on("error", (error) => {
             tracePlayback("discord_player_error", { code: safeErrorCode(error),
@@ -413,26 +587,17 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
             const from = safeStatus(old?.status, ["idle", "buffering", "playing", "paused", "autopaused"]);
             const to = safeStatus(next?.status, ["idle", "buffering", "playing", "paused", "autopaused"]);
             if (next?.status) playerStates.add(next.status);
+            if (guard.active && old?.status === "playing" && next?.status === "idle" && old.resource) {
+              const sourceState = outputResourceStates.get(old.resource);
+              if (sourceState?.hadAudio) {
+                sourceState.retiredByPlayer = true;
+                tracePlayback("audio_resource_retired_by_player", { playbackGateOpen: runtimePlaybackGateOpen });
+              }
+            }
             tracePlayback("player_state", { from, to, playbackGateOpen: runtimePlaybackGateOpen });
           });
           connection.subscribe(player);
-          resource = transport.createAudioResource(output, { inputType: transport.StreamType.Raw });
-          if (resource?.playStream && typeof resource.playStream.on === "function") {
-            resource.playStream.on("error", (error) => tracePlayback("discord_resource_error", {
-              code: safeErrorCode(error),
-              resourceDestroyed: resource.playStream.destroyed,
-              resourceReadableEnded: resource.playStream.readableEnded,
-              playbackGateOpen: runtimePlaybackGateOpen,
-            }));
-            for (const eventName of ["end", "finish", "close"]) {
-              resource.playStream.on(eventName, () => tracePlayback(`discord_resource_${eventName}`, {
-                resourceDestroyed: resource.playStream.destroyed,
-                resourceReadableEnded: resource.playStream.readableEnded,
-                playbackGateOpen: runtimePlaybackGateOpen,
-              }));
-            }
-          }
-          player.play(resource);
+          player.play(createOutputResource());
           if (!guard.active) return;
           const pacer = new AudioPacer(performance.now());
           inputTimer = setInterval(() => {
@@ -460,22 +625,25 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
           options.participant, client.user.id, guard, true)) return;
         try {
           if (typeof event.delta !== "string" || event.delta.length > 256000) return guard.stop("output_buffer_exceeded");
+          const input = Buffer.from(event.delta, "base64");
           if (!runtimePlaybackGateOpen) {
+            if (runtimePlaybackGateAwaitingTranscript && runtimeResultAckEndMs !== null) {
+              if (runtimeAudioPreroll.length >= MAX_RUNTIME_PREROLL_CHUNKS ||
+                  runtimeAudioPrerollBytes + input.length > MAX_RUNTIME_PREROLL_BYTES) {
+                return guard.stop("output_buffer_exceeded");
+              }
+              runtimeAudioPreroll.push(input);
+              runtimeAudioPrerollBytes += input.length;
+              if (runtimeAudioPreroll.length === 1) {
+                tracePlayback("runtime_audio_buffered_until_transcript", { playbackGateOpen: false });
+              }
+              return;
+            }
             suppressedOutputChunks++;
             if (suppressedOutputChunks === 1) tracePlayback("runtime_audio_suppressed", { playbackGateOpen: false });
             return;
           }
-          const input = Buffer.from(event.delta, "base64");
-          if (hasSignal(input)) outputSignalChunks++;
-          const pcm = outputConverter.convert(input);
-          outputChunks++;
-          outputPcmBytes += pcm.length;
-          if (pcm.length) {
-            const accepted = output.write(pcm);
-            queuedOutputChunks++;
-            queuedOutputPcmBytes += pcm.length;
-            if (!accepted) return guard.stop("output_buffer_exceeded");
-          }
+          playOutputAudio(input);
         } catch { guard.stop("output_decode_error"); }
       } else if (started && coordinator) {
         try { coordinator.handle(event); } catch { guard.stop("delegation_error"); }

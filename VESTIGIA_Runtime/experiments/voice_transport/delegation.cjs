@@ -259,7 +259,7 @@ class LiveDelegationCoordinator {
   deliverySummary() {
     if (this.lastDeliverySummary) return structuredClone(this.lastDeliverySummary);
     const commentary = { sentToTransport: 0, providerAccepted: 0, unknownAtClose: 0, sendFailed: 0 };
-    for (const request of this.delegations.values()) {
+    for (const request of new Set(this.requests.values())) {
       for (const event of request.commentaryEvents) {
         if (event.status === "sent_to_transport") commentary.sentToTransport++;
         else if (event.status === "provider_accepted") commentary.providerAccepted++;

@@ -21,7 +21,7 @@ const options = { guild: GUILD, channel: CHANNEL, participant: PERSON, seconds: 
 
 function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
   const states = new Map([[PERSON, { id: PERSON, channelId: CHANNEL }]]);
-  const record = { messages: [], subscribed: [], logs: [], providerAcks: [] };
+  const record = { messages: [], subscribed: [], logs: [], providerAcks: [], outputStreams: [], audioResources: [] };
   record.states = states;
   const guild = { voiceStates: { cache: states }, channels: { fetch: async () => ({ type: 2 }) }, voiceAdapterCreator: {} };
   class FakeClient extends EventEmitter {
@@ -49,14 +49,45 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
     EndBehaviorType: { Manual: 0 }, StreamType: { Raw: "raw" },
     joinVoiceChannel: () => { states.set(BOT, { id: BOT, channelId: CHANNEL }); return connection; },
     entersState: async () => connection,
-    createAudioResource: (output) => { record.output = output; return { playStream: output }; },
+    createAudioResource: (output) => {
+      const resource = { playStream: output };
+      record.output = output;
+      record.outputStreams.push(output);
+      record.audioResources.push(resource);
+      return resource;
+    },
     createAudioPlayer: () => {
       const p = new EventEmitter();
       p.state = { status: "idle" };
-      p.play = () => { const old = p.state; p.state = { status: "buffering" }; p.emit("stateChange", old, p.state); };
-      p.stop = () => { record.playerStopped = true; };
+      record.player = p;
+      p.play = (resource) => {
+        const old = p.state;
+        p.state = { status: "buffering", resource };
+        p.emit("stateChange", old, p.state);
+        resource.playStream.once("readable", () => {
+          if (p.state.status !== "buffering" || p.state.resource !== resource) return;
+          const buffering = p.state;
+          p.state = { status: "playing", resource };
+          p.emit("stateChange", buffering, p.state);
+        });
+      };
+      p.stop = () => {
+        record.playerStopped = true;
+        if (p.state.status === "idle") return;
+        const old = p.state;
+        p.state = { status: "idle" };
+        p.emit("stateChange", old, p.state);
+      };
       return p;
     },
+  };
+  record.retirePlayerResource = () => {
+    const old = record.player.state;
+    if (old.status !== "playing" || !old.resource) throw new Error("fake_player_not_playing");
+    record.player.state = { status: "idle" };
+    record.player.emit("stateChange", old, record.player.state);
+    const error = Object.assign(new Error("fake stream retirement"), { code: "ERR_STREAM_PREMATURE_CLOSE" });
+    old.resource.playStream.destroy(error);
   };
   class FakeSocket extends EventEmitter {
     static OPEN = 1;
@@ -69,6 +100,11 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
       const event = JSON.parse(raw); record.messages.push(event);
       if (event.type === "session.start") setImmediate(() => this.emit("message", Buffer.from(JSON.stringify({ type: "session.started", session: { id: "session_fake" } }))));
       if (event.type === "session.commentary.append" && record.autoCommentaryAck) {
+        if (record.startSpeechOnCommentaryAppend) {
+          record.connection.receiver.speaking.emit("start", PERSON);
+          setTimeout(() => record.connection.receiver.speaking.emit("end", PERSON),
+            record.speechDuringCommentaryMs ?? 20);
+        }
         setImmediate(() => {
           if (record.autoTranscriptBeforeCommentaryAck) {
             this.emit("message", Buffer.from(JSON.stringify({ type: "session.output_transcript.delta",
@@ -88,6 +124,25 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
             this.emit("message", Buffer.from(JSON.stringify({ type: "session.output_audio.delta",
               delta: Buffer.alloc(100, 1).toString("base64") })));
           }
+        });
+      }
+      if (event.type === "session.thinking.append" && record.autoReplyPrompt &&
+          typeof event.content === "string" && event.content.includes("Reply aloud now")) {
+        setImmediate(() => {
+          const ack = { type: "session.thinking.appended", client_event_id: event.event_id,
+            start_ms: 160, end_ms: 180 };
+          record.providerAcks.push(ack);
+          this.emit("message", Buffer.from(JSON.stringify(ack)));
+          this.emit("message", Buffer.from(JSON.stringify({ type: "session.output_audio.delta",
+            delta: Buffer.alloc(100, 1).toString("base64") })));
+          this.emit("message", Buffer.from(JSON.stringify({ type: "session.output_transcript.delta",
+            event_id: "evt_output_after_reply_prompt", delta: "The fixture result.", start_ms: 200, end_ms: 300 })));
+          if (record.retireOutputAfterReply) setTimeout(() => {
+            record.retirePlayerResource();
+            setImmediate(() => this.emit("message", Buffer.from(JSON.stringify({
+              type: "session.output_audio.delta", delta: Buffer.alloc(100, 2).toString("base64"),
+            }))));
+          }, 25);
         });
       }
       if (event.type === "session.close" && !noFinal) setImmediate(() => this.emit("message", Buffer.from(JSON.stringify({ type: "session.closed", usage: { seconds: 1 } }))));
@@ -376,8 +431,8 @@ test("an explicitly injected coordinator receives Live events and returns a fixt
 test("a participant speech-end boundary triggers one app-owned Runtime turn", async () => {
   const env = fakeEnvironment();
   env.record.autoCommentaryAck = true;
-  env.record.autoAudioAfterCommentaryAck = true;
-  env.record.autoTranscriptBeforeCommentaryAck = true;
+  env.record.autoReplyPrompt = true;
+  env.record.retireOutputAfterReply = true;
   env.deps.participantTurnSettleMs = 100;
   const calls = [];
   env.deps.createDelegation = (args) => new LiveDelegationCoordinator({ ...args, settleMs: 1,
@@ -387,9 +442,11 @@ test("a participant speech-end boundary triggers one app-owned Runtime turn", as
     } } });
   env.deps.log = () => setImmediate(() => {
     const emit = (event) => env.record.socket.emit("message", Buffer.from(JSON.stringify(event)));
+    env.record.connection.receiver.speaking.emit("start", PERSON);
+    env.record.quietContextBeforeTranscript = env.record.messages.find((event) =>
+      event.type === "session.thinking.append" && event.event_id.startsWith("voice_turn_quiet_"));
     emit({ type: "session.input_transcript.delta", event_id: "evt_app_user",
       delta: "Well, this is new.", start_ms: 10, end_ms: 100 });
-    env.record.connection.receiver.speaking.emit("start", PERSON);
     env.record.connection.receiver.speaking.emit("end", PERSON);
     emit({ type: "session.output_audio.delta", delta: Buffer.alloc(100, 1).toString("base64") });
   });
@@ -398,13 +455,77 @@ test("a participant speech-end boundary triggers one app-owned Runtime turn", as
   assert.match(calls[0].delegationId, /^app_/);
   assert.equal(calls[0].freshInputSequences.length, 1);
   const commentary = env.record.messages.find((event) => event.type === "session.commentary.append");
+  const quietContext = env.record.messages.find((event) => event.type === "session.thinking.append" &&
+    event.event_id.startsWith("voice_turn_quiet_"));
+  const replyPrompt = env.record.messages.find((event) => event.type === "session.thinking.append" &&
+    event.event_id.startsWith("voice_reply_prompt_"));
+  assert.ok(quietContext);
+  assert.equal(env.record.quietContextBeforeTranscript.event_id, quietContext.event_id);
+  assert.equal(quietContext.delegation_id, null);
+  assert.equal(quietContext.content, "");
   assert.equal(commentary.delegation_id, null);
   assert.equal(commentary.content, "Fixture result.");
+  assert.ok(replyPrompt);
+  assert.equal(replyPrompt.delegation_id, null);
+  assert.match(replyPrompt.content, /Reply aloud now/);
+  assert.ok(env.record.messages.indexOf(replyPrompt) > env.record.messages.indexOf(commentary));
+  assert.ok(result.diagnostics.playbackTrace.some((event) =>
+    event.event === "runtime_audio_buffered_until_transcript"));
+  assert.ok(result.diagnostics.playbackTrace.some((event) =>
+    event.event === "runtime_output_transcript_authorized"));
+  assert.ok(result.diagnostics.playbackTrace.some((event) =>
+    event.event === "audio_resource_retired_by_player"));
+  assert.ok(result.diagnostics.playbackTrace.some((event) =>
+    event.event === "audio_resource_retired_cleanly"));
+  assert.ok(result.diagnostics.playbackTrace.some((event) =>
+    event.event === "audio_resource_restarted"));
+  assert.equal(env.record.outputStreams.length, 2);
+  assert.equal(result.reason, "duration_limit");
+  assert.deepEqual(result.localErrors, []);
   assert.equal(result.diagnostics.providerEventCounts.clientDelegations, 0);
   assert.equal(result.diagnostics.runtimePlaybackGateOpen, true);
   assert.equal(result.diagnostics.suppressedOutputChunks, 1);
-  assert.equal(result.deliveryEvidence.queuedOutputChunks, 1);
+  assert.equal(result.deliveryEvidence.queuedOutputChunks, 2);
+  assert.deepEqual(result.deliveryEvidence.commentaryAppends,
+    { sentToTransport: 0, providerAccepted: 1, unknownAtClose: 0, sendFailed: 0 });
   assert.equal(result.diagnostics.runtimePlaybackGateAwaitingTranscript, false);
+});
+
+test("an app-owned Runtime reply waits for a later participant turn to go quiet", async () => {
+  const env = fakeEnvironment();
+  env.record.autoCommentaryAck = true;
+  env.record.autoReplyPrompt = true;
+  env.record.startSpeechOnCommentaryAppend = true;
+  env.record.speechDuringCommentaryMs = 20;
+  env.deps.participantTurnSettleMs = 100;
+  const calls = [];
+  env.deps.createDelegation = (args) => new LiveDelegationCoordinator({ ...args, settleMs: 1,
+    backend: { readOnly: true, persistsTranscripts: false, async run(request) {
+      calls.push(request);
+      return { text: "Fixture result." };
+    } } });
+  env.deps.log = () => setImmediate(() => {
+    const emit = (event) => env.record.socket.emit("message", Buffer.from(JSON.stringify(event)));
+    env.record.connection.receiver.speaking.emit("start", PERSON);
+    emit({ type: "session.input_transcript.delta", event_id: "evt_deferred_user",
+      delta: "Check the fixture.", start_ms: 10, end_ms: 100 });
+    env.record.connection.receiver.speaking.emit("end", PERSON);
+  });
+
+  const result = await runLiveProbe({ ...options, seconds: 0.6 }, "discord-fake", "openai-fake", env.deps);
+  const trace = result.diagnostics.playbackTrace;
+  const deferred = trace.find((event) => event.event === "runtime_reply_deferred_until_participant_quiet");
+  const resumed = trace.find((event) => event.event === "runtime_reply_prompt_resumed_after_participant");
+  assert.equal(calls.length, 1, "the deferred reply must not trigger another Runtime request");
+  assert.ok(deferred);
+  assert.equal(deferred.participantTurnPending, true);
+  assert.ok(resumed);
+  assert.ok(trace.indexOf(resumed) > trace.indexOf(deferred));
+  assert.ok(env.record.messages.some((event) => event.type === "session.thinking.append" &&
+    event.event_id.startsWith("voice_reply_prompt_")));
+  assert.ok(trace.some((event) => event.event === "runtime_output_transcript_authorized"));
+  assert.equal(result.diagnostics.runtimePlaybackGateOpen, true);
+  assert.equal(result.reason, "duration_limit");
 });
 
 test("consent withdrawal stops Live and waits for Runtime worker drain", async () => {
