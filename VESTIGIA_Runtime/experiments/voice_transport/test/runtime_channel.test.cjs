@@ -35,7 +35,7 @@ function setup({ respond = true, acknowledge = true, shutdownAck = true, delegat
     });
   };
   const seen = [], state = { allowed: true, members: ["human-1", "bot-1"], failures: 0,
-    request: null, reviewResults: [] };
+    fatalFailureCode: null, request: null, reviewResults: [] };
   let initialized = false;
   const send = (frame) => { if (!child.stdout.destroyed) child.stdout.write(JSON.stringify(frame) + "\n"); };
   child.stdin.write = (raw) => {
@@ -78,7 +78,10 @@ function setup({ respond = true, acknowledge = true, shutdownAck = true, delegat
     });
   };
   const channel = new RuntimeChannel({ child, identity, isAuthorized: () => state.allowed,
-    readMembers: () => state.members, onFatal: () => { state.failures++; },
+    readMembers: () => state.members, onFatal: (code) => {
+      state.failures++;
+      state.fatalFailureCode = code;
+    },
     heartbeatMs: 100, leaseMs: 400, startupMs, requestMs: 2000, shutdownMs, reviewMs, reviewRequest,
     expectedBootstrapDigest: bootstrapDigest });
   if (sendHello) setImmediate(() => send({ type: "hello", bootstrap_digest: bootstrapDigest }));
@@ -304,15 +307,17 @@ test("a worker acknowledges shutdown after its session drains", async () => {
   assert.equal(child.killed, undefined);
 });
 
-test("shutdown evidence retains a bounded worker failure code and readiness", async () => {
-  const { channel, send } = setup({ shutdownMs: 300 });
+test("shutdown evidence and fatal callback retain a bounded worker stop code", async () => {
+  const { channel, send, state } = setup({ shutdownMs: 300 });
   await channel.readyPromise;
-  send({ type: "stop", reason: "worker_error" });
+  send({ type: "stop", reason: "budget_limit" });
   const shutdown = await channel.shutdownPromise;
   assert.equal(shutdown.workerHello, true);
   assert.equal(shutdown.workerReady, true);
-  assert.equal(shutdown.failureCode, "worker_stop:worker_error");
+  assert.equal(shutdown.failureCode, "worker_stop:budget_limit");
   assert.equal(shutdown.timedOut, false);
+  assert.equal(state.failures, 1);
+  assert.equal(state.fatalFailureCode, "worker_stop:budget_limit");
 });
 
 test("startup timeout retains the last bounded worker bootstrap stage", async () => {
