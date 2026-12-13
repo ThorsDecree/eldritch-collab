@@ -359,6 +359,13 @@ test("an explicitly injected coordinator receives Live events and returns a fixt
   assert.equal(result.diagnostics.providerEventCounts.outputAudioDeltas, 2);
   assert.equal(result.diagnostics.suppressedOutputChunks, 1);
   assert.equal(result.diagnostics.runtimePlaybackGateOpen, true);
+  const runtimeAck = result.diagnostics.playbackTrace.find((event) => event.event === "runtime_result_context_ack");
+  assert.ok(runtimeAck);
+  assert.equal(runtimeAck.participantTurnPending, false);
+  assert.equal(runtimeAck.transcriptReady, false);
+  assert.equal(runtimeAck.awaitingTranscript, true);
+  assert.equal(runtimeAck.resultAckEndMs, 150);
+  assert.equal(runtimeAck.latestOutputTranscriptStartMs, 20);
   assert.equal(result.deliveryEvidence.heardByParticipant, "unknown");
   const startEvent = env.record.messages.find((event) => event.type === "session.start");
   assert.match(startEvent.session.instructions, /For every participant turn/);
@@ -445,7 +452,7 @@ test("consent withdrawal stops Live and waits for Runtime worker drain", async (
   assert.equal(env.record.connectionDestroyed, true);
 });
 
-test("the injected seam receives observed membership and can stop the transport on worker failure", async () => {
+test("the injected seam classifies a Runtime budget stop separately from transport failure", async () => {
   const env = fakeEnvironment();
   let observed, closed = false;
   env.deps.createDelegation = (args) => {
@@ -453,16 +460,19 @@ test("the injected seam receives observed membership and can stop the transport 
     return { handle() {}, close() { closed = true; } };
   };
   env.deps.log = () => setImmediate(() => {
-    // Simulate an injected bridge reporting worker/IPC failure.
-    env.record.failBridge();
+    // Simulate the worker reaching its one-request session budget.
+    env.record.failBridge("worker_stop:budget_limit");
   });
   const factory = env.deps.createDelegation;
-  env.deps.createDelegation = (args) => { env.record.failBridge = args.onFailure; return factory(args); };
+  env.deps.createDelegation = (args) => {
+    env.record.failBridge = args.onFailure;
+    return factory(args);
+  };
   const result = await runLiveProbe({ ...options, seconds: 1 }, "discord-fake", "openai-fake", env.deps);
   assert.equal(observed.botId, BOT);
   assert.deepEqual(new Set(observed.members), new Set([PERSON, BOT]));
   assert.equal(observed.authorized, true);
-  assert.equal(result.reason, "delegation_error");
+  assert.equal(result.reason, "runtime_budget_limit");
   assert.equal(closed, true);
   assert.equal(env.record.connectionDestroyed, true);
 });
