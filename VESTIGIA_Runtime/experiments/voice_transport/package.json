@@ -4,11 +4,12 @@
   "private": true,
   "description": "Opt-in, single-participant Discord voice transport experiment",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "test": "node --test test/*.test.cjs",
-    "probe": "node probe.cjs"
+    "probe": "node probe.cjs",
+    "invite-host": "node runtime_voice_invitation_host.cjs"
   },
   "dependencies": {
     "@discordjs/voice": "0.19.2",

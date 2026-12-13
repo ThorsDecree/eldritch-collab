@@ -40,6 +40,7 @@ from .resident_controls import (
     default_resident_controls,
     list_listening_events,
 )
+from .voice_invitations import VoiceInvitationService
 from .utils import (
     TokenCounter,
     atomic_write_text,
@@ -426,6 +427,7 @@ class HousePort:
         self.home = config.home_path.resolve()
         self.resident_id = str(config.get("resident.id"))
         self.room_id = str(config.get("room.id"))
+        self.voice_invitations = VoiceInvitationService(db, self.resident_id, self.room_id)
         self.counter = TokenCounter(str(config.get("models.default")))
         self.queue_for_review = queue_for_review
         self.open_curation = open_curation
@@ -1256,6 +1258,50 @@ class HousePort:
                     {key: value for key, value in payload.items() if key != "after"}
                 ),
             )
+        voice_invitation_contract = contract_for("voice.invitation.respond")
+        self.registry.register(
+            CapabilitySpec(
+                name="voice.invitation.respond",
+                description=(
+                    "Accept or decline the current bounded voice invitation. Acceptance records "
+                    "resident willingness only; the human must separately approve a session "
+                    "before Discord joins or microphone audio is sent."
+                ),
+                effects=("database:write_voice_invitation",),
+                cost_class="free",
+                confirmation="none",
+                default_after="finish",
+                result_visibility="resident_private",
+                config_key="discord.voice_invitation.enabled",
+                next_step=(
+                    "After acceptance, wait for the human's separate per-session consent. "
+                    "Declining or leaving the invitation unanswered starts no voice session."
+                ),
+                **voice_invitation_contract,
+            ),
+            self._voice_invitation_respond,
+            authorizer=self._voice_invitation_authorizer,
+        )
+        voice_session_stop_contract = contract_for("voice.session.stop")
+        self.registry.register(
+            CapabilitySpec(
+                name="voice.session.stop",
+                description=(
+                    "Immediately withdraw from the current live voice session. The Runtime records "
+                    "the scoped stop request and the host disconnects audio; no explanation is required."
+                ),
+                effects=("database:write_voice_invitation",),
+                cost_class="free",
+                confirmation="none",
+                default_after="finish",
+                result_visibility="resident_private",
+                config_key="discord.voice_invitation.enabled",
+                next_step="The active voice session will stop; no further voice turns are required.",
+                **voice_session_stop_contract,
+            ),
+            self._voice_session_stop,
+            authorizer=self._voice_session_stop_authorizer,
+        )
         experiment_contract = contract_for("memory.experiment")
         self.registry.register(
             CapabilitySpec(
@@ -4129,6 +4175,57 @@ class HousePort:
                 "or permit an arbitrary destination."
             ),
         }
+
+    def _voice_invitation_authorizer(
+        self,
+        _spec: CapabilitySpec,
+        payload: dict[str, Any],
+        context: dict[str, Any],
+    ) -> None:
+        if not bool(self.config.get("discord.voice_invitation.enabled", False)):
+            raise PermissionError("voice invitations are disabled for this Runtime")
+        if context.get("interface") != "discord":
+            raise PermissionError("voice invitation response requires its authenticated Discord turn")
+        if context.get("invocation") != "conversation":
+            raise PermissionError("voice invitation response is unavailable from this invocation")
+        self.voice_invitations.authorize_response(
+            str(payload.get("invitation_id") or ""), context=context
+        )
+
+    def _voice_invitation_respond(
+        self, payload: dict[str, Any], context: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.voice_invitations.respond(
+            str(payload.get("invitation_id") or ""),
+            str(payload.get("decision") or ""),
+            context=context,
+            turn_id=str(context.get("turn_id") or "") or None,
+        )
+
+    def _voice_session_stop_authorizer(
+        self,
+        _spec: CapabilitySpec,
+        _payload: dict[str, Any],
+        context: dict[str, Any],
+    ) -> None:
+        authority = context.get("voice_authority")
+        if (not bool(self.config.get("discord.voice_invitation.enabled", False)) or
+                context.get("interface") != "discord_voice" or
+                context.get("invocation") != "voice_delegation" or
+                authority is None or context.get("voice_session_id") !=
+                getattr(getattr(authority, "scope", None), "session_id", None)):
+            raise PermissionError("voice session stop requires its active Runtime voice session")
+
+    def _voice_session_stop(
+        self, _payload: dict[str, Any], context: dict[str, Any]
+    ) -> dict[str, str]:
+        result = self.voice_invitations.withdraw_active_session(context=context)
+        authority = context.get("voice_authority")
+        request_stop = getattr(authority, "request_resident_stop", None)
+        if not callable(request_stop):
+            raise PermissionError("voice session stop authority is unavailable")
+        request_stop()
+        return result
 
     def _discord_react_authorizer(
         self,

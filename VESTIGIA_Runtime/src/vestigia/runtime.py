@@ -60,6 +60,8 @@ def _remote_quarantine_followup_allowed(
     if not quarantine or not bool(quarantine.get("active", False)):
         return True
     action = str(payload.get("action") or "").strip().lower()
+    if action == "voice.session.stop" and payload.get("after", "finish") == "finish":
+        return True
     allowed = {str(item).strip().lower() for item in quarantine.get("allowed_followups", [])}
     if action in allowed:
         return True
@@ -597,6 +599,7 @@ class CoreRuntime:
                         else {}
                     ),
                     "is_group_dm": bool(message.metadata.get("is_group_dm", False)),
+                    "voice_invitation": message.metadata.get("voice_invitation"),
                 },
             )
         except ModelApprovalRequired as exc:
@@ -1352,6 +1355,8 @@ class CoreRuntime:
                                 "delivery_target": metadata.get("delivery_target"),
                                 "is_group_dm": bool(metadata.get("is_group_dm", False)),
                                 "participant_id": metadata.get("participant_id"),
+                                "resident_id": metadata.get("resident_id"),
+                                "room_id": metadata.get("room_id"),
                                 **({key: metadata.get(key) for key in (
                                     "resident_id", "room_id", "guild_id", "channel_id",
                                     "voice_session_id", "voice_delegation_id")}
@@ -1359,6 +1364,7 @@ class CoreRuntime:
                                 **({"voice_authority": voice_authority} if voice_authority is not None else {}),
                                 "trigger_message_id": metadata.get("trigger_message_id"),
                                 "ambient_message_ids": metadata.get("ambient_message_ids"),
+                                "voice_invitation": metadata.get("voice_invitation"),
                                 "source_envelope": (
                                     "HOUSE_TOOL"
                                     if kind == "house_tool"

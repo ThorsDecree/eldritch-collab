@@ -37,11 +37,26 @@ def governed_preview(runtime: CoreRuntime, snapshot: dict[str, Any], *, governor
         raise PermissionError("separate transcript and room-history policy hooks are required")
     evidence = snapshot_to_evidence(governor.scope, snapshot)
     message = message_from_snapshot(governor.scope, snapshot, delegation_id=delegation_id)
+
+    def session_authorized(scope: VoiceScope, scoped_delegation_id: str) -> bool:
+        if not governor.is_authorized(scope, scoped_delegation_id):
+            return False
+        try:
+            with runtime.db.connect() as connection:
+                invitation = connection.execute(
+                    """SELECT decision FROM runtime_voice_invitations
+                       WHERE voice_session_id=? AND status='session_started'""",
+                    (scope.session_id,),
+                ).fetchone()
+        except Exception:
+            return False
+        return not invitation or invitation["decision"] != "resident_withdrawn"
+
     # Validate the authority before claiming a request. Its active callback will
     # only become true once the governor has atomically claimed that ID.
     authority = VoiceReadAuthority(
         scope=governor.scope, delegation_id=delegation_id, files=files,
-        active=governor.is_authorized, disclosure_allowed=disclosure_allowed,
+        active=session_authorized, disclosure_allowed=disclosure_allowed,
         context_review=context_review,
         audit_retention_consent=True, max_reads=max_reads,
         max_model_calls=governor.limits.model_calls_per_delegation,

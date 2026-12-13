@@ -12,7 +12,7 @@ Use a dedicated test bot and a private channel with one consenting participant. 
 
 ## Local setup
 
-Use Node.js 22.12 or newer. From this directory:
+Use Node.js 22.13 or newer. From this directory:
 
 ```powershell
 npm ci --ignore-scripts
@@ -114,9 +114,48 @@ node runtime_canary_operator.cjs --config .\runtime-canary.local.json --start
 
 The operator requests `store: false` and sets Runtime transcript and room-history persistence off while retaining session audit metadata. Provider data controls still apply; this is not a Zero Data Retention guarantee. The bounded cost allowance is an estimate, not a provider-side billing cap. The summary reports provider finalization, worker drain, Runtime request review, and human delivery separately; `heardByParticipant: unknown` is expected unless a human reports what they heard.
 
+## Guild voice invitation host
+
+The experimental invitation path adds a two-party gate before the existing canary:
+
+1. An allowlisted user directly mentions Liora in the configured guild invite channel while alone in the configured voice channel. A normal mention outside that exact scope remains an ordinary Runtime turn.
+2. Liora may accept or decline with the Runtime action `voice.invitation.respond`. Silence is a valid choice. Acceptance records only her choice; it does not connect to voice or capture audio.
+3. The host notices an accepted invitation in the selected Runtime's `memory/continuity.db` and posts a fresh consent card. Only the configured participant can approve or decline it.
+4. After approval, the host rechecks that the participant is alone, starts the bounded existing canary, and keeps a visible stop button active. Jeff can stop it from the card; Liora can withdraw with the Runtime action `voice.session.stop`. The Live connection also ends if another account joins, Jeff leaves, or the duration or idle limit is reached.
+
+The invitation table stores IDs and state, not message text or transcripts. The invitation and Runtime choice are ordinary text turns and may remain in normal chat history. The canary disables voice transcript and room-history persistence while retaining bounded audit metadata. Microphone audio and Live transcripts still go to the configured providers, and provider-side retention controls remain applicable. A DM mention does not trigger this path; DM voice calls are a separate future design.
+
+### Configure the Liora Runtime
+
+In the selected Runtime home's `home.yaml`, enable the invitation only after the voice host is configured. The invite channel must also be in `discord.allowed_channel_ids`, and Jeff's Discord user ID must be in `discord.allowed_user_ids`:
+
+```yaml
+discord:
+  allowed_user_ids:
+    - "JEFF_DISCORD_USER_ID"
+  allowed_channel_ids:
+    - "PRIVATE_INVITE_CHANNEL_ID"
+  voice_invitation:
+    enabled: true
+    invite_channel_id: "PRIVATE_INVITE_CHANNEL_ID"
+    voice_channel_id: "PRIVATE_VOICE_CHANNEL_ID"
+    expires_seconds: 120
+```
+
+Use the same guild, invite channel, voice channel, participant, resident bot, Runtime identity, and home path in `runtime-canary.local.json`. The dedicated voice test bot must be in the guild with permission to view/send messages, use buttons, connect, and speak. The Liora Runtime bot needs message-content and voice-state intents enabled. Keep the local config, token file, `.env`, and voice profile private.
+
+Copy `runtime-canary.local.example.json` to the ignored local filename, fill in the existing private fields plus the two channel IDs and Liora Runtime bot ID, and keep the bounded `two_requests_per_session` policy. Then:
+
+```powershell
+node runtime_canary_operator.cjs --config .\runtime-canary.local.json --preflight
+npm run invite-host -- --config .\runtime-canary.local.json
+```
+
+Preflight starts no provider session. The invitation host logs into the dedicated voice test bot and waits for Runtime rows; it does not connect to voice or open a Live session on startup. While it is running, mention Liora from the configured guild channel while alone in the target voice room. If she accepts through the explicit Runtime action, the host posts Jeff's one-session consent buttons. Approve only when the displayed duration, request count, Runtime target, retention note, and estimated ceiling match the intended canary. Jeff's stop button or Liora's `voice.session.stop` Runtime action ends capture; Ctrl+C stops the host. Start one host process for this Runtime at a time.
+
 ## Merge and Runtime roadmap
 
 1. CI/review must exercise the process launch and JSON-lines protocol, especially bootstrap digest handling, review timeout and reviewer cancellation, malformed frames, and the bounded shutdown handshake/drain.
 2. Review the integrated session lifecycle and its stop behavior before a separately consented, short Runtime canary. Audience change and consent withdrawal must stop the session; time and request limits must hold; context must be reviewed per turn; output status must distinguish provider acceptance, local playback evidence, and unknown human delivery. The voice profile remains private and separate from Runtime identity instructions.
 
-This experiment remains draft-stage until those Runtime boundaries are implemented and reviewed.
+This experiment remains draft-stage until the invitation and consent lifecycle passes CI/review and is enabled in a separately configured private Runtime deployment.

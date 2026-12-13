@@ -2,6 +2,14 @@
 
 Updated 2026-12-11 during PR [#164](https://github.com/ThorsDecree/eldritch-collab/pull/164) worker-integration work. This remains an experimental effort, not a released Runtime feature.
 
+## Update 2026-12-13: guild voice invitation path
+
+The current implementation adds an opt-in guild trigger and separate Runtime action to this draft PR. When enabled in Liora's Runtime, an allowlisted direct `@Liora` mention in one configured guild channel creates a short-lived invitation only if Jeff is alone in the configured voice channel. Liora receives an explicit `voice.invitation.respond` action and can accept, decline, or remain silent. Her acceptance does not join Discord or authorize audio.
+
+A separate `runtime_voice_invitation_host.cjs` process watches the selected Runtime database for accepted invitations. It posts a fresh, bounded consent card and accepts button responses only from the configured participant. After approval it rechecks single-person room membership, starts the existing Runtime canary on the same Discord client, and exposes a stop button. The active Live session ID is bound to the invitation so Liora can use the scoped `voice.session.stop` action to withdraw at any time; the host polls that state and closes audio. The session retains the existing duration, request, and cost ceilings, with an idle timeout. Audience change, departure, either participant's withdrawal, duration, and idle stops route through the existing cleanup/drain path. DM voice calls are outside this slice.
+
+The local PR config example remains secret-free. Deployment still requires matching private channel/bot IDs, enabling `discord.voice_invitation` in the Liora Runtime home, restarting that Runtime, and running exactly one invitation host. The linked Runtime view available during development is read-only and its provider was not initialized; no listener, voice session, or provider call was started here. Review/CI and a separate Jeff-approved field canary remain the next gate.
+
 ## Current status
 
 - The opt-in Discord voice probe defaults to a stock voice. Its custom-voice path uses a private profile and remains separate from Runtime.

@@ -219,6 +219,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "rate_limit_user_window": 60,
         "activity_window": False,
         "activity_poll_seconds": 2,
+        "voice_invitation": {
+            "enabled": False,
+            "invite_channel_id": "",
+            "voice_channel_id": "",
+            "expires_seconds": 120,
+        },
     },
     "resident_controls": {
         "allowed_private_image_modes": [

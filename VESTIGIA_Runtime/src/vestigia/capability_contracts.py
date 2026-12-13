@@ -55,6 +55,8 @@ GROUPS: dict[str, str] = {
         "context.control", "source.visibility", "resident.control",
         "source.listening", "connection.panel", "connection.control", "discord.react",
     )},
+    "voice.invitation.respond": "voice",
+    "voice.session.stop": "voice",
     **{name: "editing" for name in ("file.diff", "file.write", "file.patch")},
     **{name: "evidence" for name in (
         "bookmark.add", "bookmark.list", "bookmark.open", "bookmark.remove",
@@ -201,6 +203,11 @@ FIELDS: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
         "emoji": S(minLength=1, maxLength=100),
         "emoji_id": ID,
     }, ("emoji",)),
+    "voice.invitation.respond": ({
+        "invitation_id": ID,
+        "decision": S(enum=["accept", "decline"]),
+    }, ("invitation_id", "decision")),
+    "voice.session.stop": ({}, ()),
     "memory.search": ({"query": S(minLength=1), "limit": I(minimum=1, maximum=30)}, ("query",)),
     "memory.read": ({"memory_id": ID}, ("memory_id",)),
     "memory.history": ({"memory_id": ID}, ("memory_id",)),
@@ -244,6 +251,13 @@ FIELDS: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
 EXAMPLES: dict[str, tuple[dict[str, Any], ...]] = {
     "gif.plan": ({"action": "gif.plan", "brief": {"subject": "Librarian cat and lantern", "motion": "Tail curls then returns to its starting pose"}, "render": {"frame_count": 9, "size": "512x512"}, "after": "continue"},),
     "gif.revise": ({"action": "gif.revise", "recipe_id": "gif_...", "change_note": "Hold the camera still", "changes": {"brief": {"camera": "locked"}}, "after": "continue"},),
+    "voice.invitation.respond": (
+        {"action": "voice.invitation.respond", "invitation_id": "vinvite_...",
+         "decision": "accept", "after": "finish"},
+        {"action": "voice.invitation.respond", "invitation_id": "vinvite_...",
+         "decision": "decline", "after": "finish"},
+    ),
+    "voice.session.stop": ({"action": "voice.session.stop", "after": "finish"},),
     "capabilities": (
         {"action": "capabilities", "after": "continue"},
         {"action": "capabilities", "target": "attention.tray", "after": "continue"},
@@ -377,6 +391,8 @@ RELATED: dict[str, tuple[str, ...]] = {
     "resident.control": ("source.listening", "image.drawer", "image.share"),
     "source.listening": ("resident.control", "source.visibility"),
     "discord.react": ("image.drawer",),
+    "voice.invitation.respond": ("discord.react",),
+    "voice.session.stop": ("voice.invitation.respond",),
     "bookmark.add": ("bookmark.open", "bookmark.remove"),
     "jobs.create": ("jobs.step", "jobs.inspect", "jobs.cancel"),
     "image.drawer": ("image.inspect", "image.share"),

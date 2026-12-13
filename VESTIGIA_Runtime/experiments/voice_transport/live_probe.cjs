@@ -62,7 +62,10 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       typeof consentSignal.removeEventListener !== "function")) {
     throw localVoiceError("invalid_consent_signal");
   }
-  const client = new DiscordClient({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
+  const ownsClient = !dependencies.client;
+  const client = dependencies.client || new DiscordClient({
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
+  });
   const queue = new InputQueue();
   const inputConverter = new Stereo48ToMono24();
   const outputConverter = new Mono24ToStereo48();
@@ -311,7 +314,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     try { player?.stop(true); } catch {}
     try { output?.destroy(); } catch {}
     try { connection?.destroy(); } catch {}
-    try { client.destroy(); } catch {}
+    if (ownsClient) { try { client.destroy(); } catch {} }
     closeProvider();
   });
   function recordLocalError(stage, error) {
@@ -327,14 +330,18 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     localErrors.push({ stage, name, code });
   }
   const stopBySignal = () => guard.stop("operator_cancelled");
-  const withdrawConsent = () => guard.stop("consent_withdrawn");
+  const withdrawConsent = () => {
+    const reason = consentSignal?.reason;
+    guard.stop(["idle_timeout", "resident_withdrawn", "session_authority_failed"].includes(reason)
+      ? reason : "consent_withdrawn");
+  };
   process.once("SIGINT", stopBySignal);
   process.once("SIGTERM", stopBySignal);
   consentSignal?.addEventListener("abort", withdrawConsent, { once: true });
   if (consentSignal?.aborted) withdrawConsent();
-  client.on("error", (error) => { recordLocalError("discord_gateway", error); guard.stop("discord_gateway_error"); });
-  client.on("shardDisconnect", () => guard.stop("discord_gateway_disconnected"));
-  client.on("voiceStateUpdate", (oldState, newState) => {
+  const onClientError = (error) => { recordLocalError("discord_gateway", error); guard.stop("discord_gateway_error"); };
+  const onShardDisconnect = () => guard.stop("discord_gateway_disconnected");
+  const onVoiceStateUpdate = (oldState, newState) => {
     if (!guild || !client.user || !guard.active) return;
     if (newState?.channelId === options.channel && newState.id !== options.participant &&
       newState.id !== client.user.id) return guard.stop("membership_changed");
@@ -344,16 +351,21 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     }
     enforceParticipants(guild.voiceStates.cache.values(), options.channel,
       options.participant, client.user.id, guard, voiceReady);
-  });
+  };
+  client.on("error", onClientError);
+  client.on("shardDisconnect", onShardDisconnect);
+  client.on("voiceStateUpdate", onVoiceStateUpdate);
 
   try {
     const ready = new Promise((resolve) => {
       if (client.isReady()) resolve(); else client.once(Events.ClientReady, resolve);
     });
-    setupStage = "discord_login";
-    const login = client.login(discordToken);
-    login.then(() => { if (!guard.active) client.destroy(); }, () => {});
-    await whileActive(login, guard);
+    if (ownsClient) {
+      setupStage = "discord_login";
+      const login = client.login(discordToken);
+      login.then(() => { if (!guard.active) client.destroy(); }, () => {});
+      await whileActive(login, guard);
+    }
     setupStage = "gateway_ready";
     await whileActive(ready, guard);
     if (!client.user || client.user.id === options.participant) throw new Error("invalid_test_bot");
@@ -529,6 +541,16 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
         if (!enforceParticipants(guild.voiceStates.cache.values(), options.channel,
           options.participant, client.user.id, guard, true)) return;
         started = true;
+        try {
+          if (dependencies.onSessionStarted?.(event.session?.id) === false) {
+            guard.stop("session_authority_failed");
+            return;
+          }
+        } catch {
+          guard.stop("session_authority_failed");
+          return;
+        }
+        try { dependencies.onParticipantActivity?.("session_started"); } catch {}
         tracePlayback("live_session_initialized");
         try {
           // The CLI never supplies a delegation factory. A trusted caller can
@@ -562,6 +584,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
               participantId: options.participant,
               settleMs: dependencies.participantTurnSettleMs ?? 1500,
               onStart: () => {
+                try { dependencies.onParticipantActivity?.("speech_started"); } catch {}
                 coordinator?.noteParticipantSpeechStart();
                 runtimePlaybackGateOpen = false;
                 runtimePlaybackGateAwaitingTranscript = false;
@@ -577,6 +600,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
                 tracePlayback("participant_speech_started", { playbackGateOpen: false });
               },
               onTurn: () => {
+                try { dependencies.onParticipantActivity?.("speech_settled"); } catch {}
                 if (!guard.active || !coordinator) return;
                 if (pendingRuntimeReplyRequestId !== null && !runtimeReplyPromptInFlight) {
                   runtimeResultAckEndMs = null;
@@ -705,6 +729,9 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     process.removeListener("SIGINT", stopBySignal);
     process.removeListener("SIGTERM", stopBySignal);
     consentSignal?.removeEventListener("abort", withdrawConsent);
+    client.removeListener("error", onClientError);
+    client.removeListener("shardDisconnect", onShardDisconnect);
+    client.removeListener("voiceStateUpdate", onVoiceStateUpdate);
   }
   return { reason: guard.reason, voiceReady, started, finalized, latestUsageSeconds, inputPackets, outputChunks, errorCode,
     inputFramesSent, inputAudioBytes, maxInputPacketBytes, peakQueueBytes, outputSignalChunks, playbackMilliseconds,

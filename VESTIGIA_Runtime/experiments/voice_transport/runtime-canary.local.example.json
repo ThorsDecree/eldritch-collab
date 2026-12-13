@@ -3,7 +3,9 @@
   "discord": {
     "guildId": "REPLACE_WITH_PRIVATE_TEST_GUILD_ID",
     "channelId": "REPLACE_WITH_PRIVATE_VOICE_CHANNEL_ID",
+    "inviteChannelId": "REPLACE_WITH_PRIVATE_GUILD_TEXT_OR_VOICE_CHAT_CHANNEL_ID",
     "participantId": "REPLACE_WITH_CONSENTING_PARTICIPANT_ID",
+    "residentBotId": "REPLACE_WITH_LIORA_RUNTIME_BOT_ID",
     "botTokenFile": "C:\\Path\\To\\VESTIGIA_Voice_Test_Discord_Bot_Token.txt"
   },
   "openai": {
@@ -38,6 +40,7 @@
   "session": {
     "seconds": 20,
     "budgetCents": 3,
-    "runtimeApprovalPolicy": "exact_digest"
+    "idleSeconds": 20,
+    "runtimeApprovalPolicy": "two_requests_per_session"
   }
 }
