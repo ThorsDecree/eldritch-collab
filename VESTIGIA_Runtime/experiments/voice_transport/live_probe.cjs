@@ -96,8 +96,11 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     }
     if (typeof details.code === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(details.code)) item.code = details.code;
     for (const key of ["sourceDestroyed", "sourceReadableEnded", "resourceDestroyed", "resourceReadableEnded",
-      "playbackGateOpen"]) {
+      "playbackGateOpen", "participantTurnPending", "transcriptReady", "awaitingTranscript"]) {
       if (typeof details[key] === "boolean") item[key] = details[key];
+    }
+    for (const key of ["resultAckEndMs", "latestOutputTranscriptStartMs"]) {
+      if (Number.isSafeInteger(details[key]) && details[key] >= -1) item[key] = details[key];
     }
     playbackTrace.push(item);
   }
@@ -269,7 +272,14 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
           runtimePlaybackGateAwaitingTranscript = !participantTurnWatcher?.hasPendingTurn &&
             runtimeResultAckEndMs !== null && !transcriptReady;
           runtimePlaybackGateOpen = !participantTurnWatcher?.hasPendingTurn && transcriptReady;
-          tracePlayback("runtime_result_context_ack", { playbackGateOpen: runtimePlaybackGateOpen });
+          tracePlayback("runtime_result_context_ack", {
+            playbackGateOpen: runtimePlaybackGateOpen,
+            participantTurnPending: Boolean(participantTurnWatcher?.hasPendingTurn),
+            transcriptReady,
+            awaitingTranscript: runtimePlaybackGateAwaitingTranscript,
+            resultAckEndMs: runtimeResultAckEndMs,
+            latestOutputTranscriptStartMs,
+          });
         }
       }
       if (event.type === "session.output_transcript.delta" && runtimePlaybackGateAwaitingTranscript &&
@@ -330,7 +340,8 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
                 if (typeof eventId === "string" && eventId.length <= 200) runtimeResultAppendIds.add(eventId);
                 tracePlayback("runtime_result_append_sent");
               },
-              onFailure: () => guard.stop("delegation_error"),
+              onFailure: (failureCode) => guard.stop(failureCode === "worker_stop:budget_limit"
+                ? "runtime_budget_limit" : "delegation_error"),
             });
             tracePlayback("runtime_worker_launched");
             participantTurnWatcher = new ParticipantTurnWatcher({
