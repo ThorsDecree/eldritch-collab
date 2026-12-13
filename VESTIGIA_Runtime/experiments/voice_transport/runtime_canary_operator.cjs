@@ -429,7 +429,8 @@ async function main(args = process.argv.slice(2)) {
        shutdown?.timedOut === false && shutdown?.childExited === true && shutdown?.childClosed === true);
     if (result.reason !== "consent_not_given" && (!result.started || !result.finalized || !workerDrained ||
         result.workerLaunches < 1 || result.approvedRequests < 1 ||
-        !["duration_limit", "operator_cancelled", "consent_withdrawn", "budget_allowance"].includes(result.reason))) {
+        !["duration_limit", "operator_cancelled", "consent_withdrawn", "budget_allowance",
+          "runtime_budget_limit"].includes(result.reason))) {
       process.exitCode = 1;
     }
   } catch {
