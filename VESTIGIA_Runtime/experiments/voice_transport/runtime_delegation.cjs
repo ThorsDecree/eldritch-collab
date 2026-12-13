@@ -71,10 +71,12 @@ function createRuntimeDelegationFactory({ launchWorker, reviewRequest = () => fa
         ...channelOptions,
         reviewRequest,
         reviewMs: Math.min(child.voiceReviewTimeoutMs ?? 8000, channelOptions.requestMs ?? 10000),
-        onFatal: () => {
+        onFatal: (failureCode) => {
           failedDuringConstruction = true;
-          try { coordinator?.close("runtime_channel_failure"); } catch {}
-          try { onFailure(); } catch {}
+          const closeReason = failureCode === "worker_stop:budget_limit"
+            ? "runtime_budget_limit" : "runtime_channel_failure";
+          try { coordinator?.close(closeReason); } catch {}
+          try { onFailure(failureCode); } catch {}
         },
       });
       coordinator = new LiveDelegationCoordinator({
