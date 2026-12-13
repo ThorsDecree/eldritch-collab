@@ -100,6 +100,8 @@ Starting requires a separate explicit mode and a fresh interactive consent phras
 
 For an explicitly authorized, single-turn test, set `session.runtimeApprovalPolicy` to `one_request_per_session`. The start prompt then states the selected Runtime/resident/room scope and requires `I CONSENT TO LIVE VOICE TEST AND APPROVE ONE RUNTIME REQUEST`. That fresh phrase authorizes at most one request using the turn transcript and the selected Runtime context; the per-request preview is not displayed. Preflight requires exactly one delegation, one model call, and one model call per delegation. The grant is consumed on the first review attempt and cannot authorize another request in that session. Ctrl+C, consent withdrawal, participant departure, an audience change, or the session limit stops the session and drains the worker.
 
+If the one-request cap rejects a later turn, the host records a bounded `runtime_budget_limit` stop instead of labeling it a transport failure. Playback remains gated while a newer participant turn is pending; result-ack trace fields expose only turn/gate state and timestamps, never transcript text.
+
 ```powershell
 node runtime_canary_operator.cjs --config .\runtime-canary.local.json --start
 ```
