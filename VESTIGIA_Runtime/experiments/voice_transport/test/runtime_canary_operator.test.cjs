@@ -106,18 +106,18 @@ test("preflight accepts the authorized 40-second, four-cent session ceiling", (t
   assert.equal(prepared.runtimeApprovalPolicy, "one_request_per_session");
 });
 
-test("preflight accepts a two-request session grant only with matching Runtime limits", (t) => {
+test("preflight accepts an 80-second, eight-cent two-request session grant", (t) => {
   const item = fixture(t);
-  item.config.session = { seconds: 40, budgetCents: 4,
+  item.config.session = { seconds: 80, budgetCents: 8,
     runtimeApprovalPolicy: "two_requests_per_session" };
   item.config.runtime.limits = { ...item.config.runtime.limits,
-    duration_seconds: 40, max_delegations: 2, max_model_calls: 2,
-    model_calls_per_delegation: 1, allowance_microusd: 40000,
-    voice_finalization_reserve_seconds: 4 };
+    duration_seconds: 80, max_delegations: 2, max_model_calls: 2,
+    model_calls_per_delegation: 1, allowance_microusd: 80000,
+    voice_finalization_reserve_seconds: 5 };
   fs.writeFileSync(item.configPath, JSON.stringify(item.config), "utf8");
   const prepared = prepareCanary(item.configPath);
-  assert.equal(prepared.seconds, 40);
-  assert.equal(prepared.budgetCents, 4);
+  assert.equal(prepared.seconds, 80);
+  assert.equal(prepared.budgetCents, 8);
   assert.equal(prepared.runtimeApprovalPolicy, "two_requests_per_session");
 
   item.config.runtime.limits.max_model_calls = 1;

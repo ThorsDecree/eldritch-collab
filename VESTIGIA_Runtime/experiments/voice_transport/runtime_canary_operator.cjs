@@ -133,7 +133,7 @@ function validateArchiveFiles(files) {
 function validateSessionLimits(limits, seconds, budgetCents, runtimeApprovalPolicy) {
   exactKeys(limits, LIMIT_KEYS, "invalid_voice_limits");
   if (Object.values(limits).some((value) => !Number.isSafeInteger(value) || value < 1) ||
-      limits.duration_seconds !== seconds || seconds > 40 ||
+      limits.duration_seconds !== seconds || seconds > 80 ||
       limits.max_delegations > 2 || limits.max_model_calls > 4 ||
       limits.model_calls_per_delegation > 2 ||
       limits.model_calls_per_delegation > limits.max_model_calls ||
@@ -196,8 +196,8 @@ function prepareCanary(configPath) {
     ? config.session.runtimeApprovalPolicy
     : "exact_digest";
   if (!APPROVAL_POLICIES.has(runtimeApprovalPolicy)) fail("invalid_runtime_approval_policy");
-  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 40 ||
-      !Number.isSafeInteger(budgetCents) || budgetCents < 1 || budgetCents > 4 ||
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 80 ||
+      !Number.isSafeInteger(budgetCents) || budgetCents < 1 || budgetCents > 8 ||
       (seconds + 5) * 5 / 60 > budgetCents) fail("invalid_canary_session_bounds");
 
   const runtime = config.runtime;

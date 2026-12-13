@@ -104,6 +104,8 @@ For an explicitly authorized, single-turn test, set `session.runtimeApprovalPoli
 
 For a short conversation test, set the policy to `two_requests_per_session`. The start prompt requires `I CONSENT TO LIVE VOICE TEST AND APPROVE UP TO TWO RUNTIME REQUESTS` and states the selected Runtime/resident/room scope. The grant allows at most two spoken turns, using each turn's Live transcript and the selected Runtime context; no per-request preview or digest prompt is shown. Preflight requires exactly two delegations and model calls, with one model call per delegation. A target mismatch fails closed and revokes the remaining grant. This is a one-session grant, not standing approval. Use it only after the participant explicitly approves this exact bounded flow. Ctrl+C, consent withdrawal, participant departure, an audience change, or the session limit stops the session and drains the worker.
 
+The canary operator's hard ceiling is 80 seconds and 8¢. Choose a shorter duration and matching estimated allowance when possible; the allowance includes a five-second finalization reserve and is an estimate, not a provider-side billing cap. Each live session, including any longer two-turn run, requires fresh explicit consent.
+
 If a request cap rejects a later turn, the host records a bounded `runtime_budget_limit` stop instead of labeling it a transport failure. Playback remains gated while a newer participant turn is pending; result-ack trace fields expose only turn/gate state and timestamps, never transcript text.
 
 ```powershell

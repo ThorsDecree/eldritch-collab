@@ -29,7 +29,7 @@ function parseLiveArgs(args) {
     } else transportArgs.push(args[i]);
   }
   if (!externalConsent) throw new Error("--external-consent is required");
-  if (!/^[1-5]$/.test(budgetCents)) throw new Error("--budget-cents must be an integer from 1 to 5");
+  if (!/^[1-8]$/.test(budgetCents)) throw new Error("--budget-cents must be an integer from 1 to 8");
   if ((voiceProfilePath === null) !== (voiceBindingId === null)) {
     throw new Error("--voice-profile and --voice-binding must be used together");
   }
@@ -37,7 +37,7 @@ function parseLiveArgs(args) {
     throw new Error("--voice-instructions-file requires a bound voice profile");
   }
   const options = parseArgs(["--mode", "receive", ...transportArgs]);
-  if (options.seconds > 40) throw new Error("Live probe duration may not exceed 40 seconds");
+  if (options.seconds > 80) throw new Error("Live probe duration may not exceed 80 seconds");
   const estimatedMaximumCents = (options.seconds + 5) * 5 / 60;
   if (estimatedMaximumCents > Number(budgetCents)) throw new Error("duration exceeds estimated budget allowance");
   return { ...options, budgetCents: Number(budgetCents), estimatedMaximumCents,

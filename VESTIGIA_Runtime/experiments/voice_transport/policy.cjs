@@ -33,8 +33,8 @@ function parseArgs(args) {
   const secondsText = result.seconds === undefined ? "20" : result.seconds;
   if (!/^[0-9]+$/.test(secondsText)) throw new Error("--seconds must be an integer");
   result.seconds = Number(secondsText);
-  if (result.seconds < 1 || result.seconds > 60) {
-    throw new Error("--seconds must be between 1 and 60");
+  if (result.seconds < 1 || result.seconds > 80) {
+    throw new Error("--seconds must be between 1 and 80");
   }
   return result;
 }
