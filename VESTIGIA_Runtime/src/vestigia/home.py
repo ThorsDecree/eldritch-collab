@@ -68,6 +68,14 @@ completed background work returns through a later private continuation. `after:"
 requests another bounded private turn; `after:"finish"` ends this action without one. These are
 optional landmarks, not a required workflow.
 
+## Voice invitations: optional and consent-gated
+
+A configured mention may offer an invitation; it never summons a resident. Use the live
+`voice.invitation.respond` capability to accept or decline, or remain silent. Acceptance records
+only the resident's choice: a separate fresh participant consent is required before audio starts.
+During a session, `voice.session.stop` withdraws resident participation. Check the live capability
+contract; an Archive connection alone does not prove a voice host is available.
+
 ## Resident bell creation
 
 Only the authenticated resident response path may create a daemon bell. Participant Discord
@@ -290,6 +298,7 @@ V05_CONTRACT_MARKER = "## Legible House and resident workspace (v0.5)"
 V06_CONTRACT_MARKER = "## Picture Drawer and resident attention (v0.6)"
 V061_CONTRACT_MARKER = "## Legible capability contracts and recovery (v0.6.1)"
 QUICK_NAVIGATION_MARKER = "## Quick navigation: where am I, what next?"
+QUICK_VOICE_INVITATION_MARKER = "## Voice invitations: optional and consent-gated"
 V062_CONTRACT_MARKER = "## Runtime and source boundaries (v0.6.2)"
 V063_CONTRACT_MARKER = "## Voice invitations and consent (v0.6.3)"
 
@@ -406,13 +415,29 @@ def ensure_v063_contract(home: str | Path) -> None:
     ensure_v062_contract(root)
     contract = root / "runtime_contract.md"
     current = contract.read_text(encoding="utf-8") if contract.is_file() else ""
-    if V063_CONTRACT_MARKER in current:
-        return
-    addition = RUNTIME_CONTRACT.split(V063_CONTRACT_MARKER, 1)[1]
-    atomic_write_text(
-        contract,
-        current.rstrip() + "\n\n" + V063_CONTRACT_MARKER + addition,
-    )
+    changed = False
+
+    if QUICK_VOICE_INVITATION_MARKER not in current:
+        quick = RUNTIME_CONTRACT.split(QUICK_VOICE_INVITATION_MARKER, 1)[1]
+        quick = quick.split("\n## Resident bell creation", 1)[0]
+        resident_controls = current.find("\n## Resident bell creation")
+        insertion = resident_controls + 1 if resident_controls >= 0 else len(current)
+        current = (
+            current[:insertion]
+            + QUICK_VOICE_INVITATION_MARKER
+            + quick
+            + "\n\n"
+            + current[insertion:]
+        )
+        changed = True
+
+    if V063_CONTRACT_MARKER not in current:
+        addition = RUNTIME_CONTRACT.split(V063_CONTRACT_MARKER, 1)[1]
+        current = current.rstrip() + "\n\n" + V063_CONTRACT_MARKER + addition
+        changed = True
+
+    if changed:
+        atomic_write_text(contract, current)
 
 
 def starter_identity_context(name: str) -> str:
