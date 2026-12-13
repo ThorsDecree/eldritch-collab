@@ -96,6 +96,42 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     thinkingAppendAcks: 0,
     commentaryAppendAcks: 0,
   };
+  const voiceTransportDebugCounts = {
+    daveSessionInitialized: 0,
+    daveSessionReinitialized: 0,
+    daveExternalSenderSet: 0,
+    daveSessionReset: 0,
+    daveEpochPrepared: 0,
+    daveTransitionPrepared: 0,
+    daveTransitionExecuted: 0,
+    daveDecryptFailures: 0,
+    daveMlsControlErrors: 0,
+  };
+  function countVoiceTransportDebug(message) {
+    if (typeof message !== "string") return;
+    // @discordjs/voice debug strings can include transport addresses and native
+    // error text. Keep only fixed, aggregate DAVE event classes; never retain
+    // or print the source message.
+    if (/^\[DAVE\] Session initialized for protocol version \d+$/.test(message)) {
+      voiceTransportDebugCounts.daveSessionInitialized++;
+    } else if (/^\[DAVE\] Session reinitialized for protocol version \d+$/.test(message)) {
+      voiceTransportDebugCounts.daveSessionReinitialized++;
+    } else if (message === "[DAVE] Set MLS external sender") {
+      voiceTransportDebugCounts.daveExternalSenderSet++;
+    } else if (message === "[DAVE] Session reset") {
+      voiceTransportDebugCounts.daveSessionReset++;
+    } else if (/^\[DAVE\] Preparing for epoch \(\d+\)$/.test(message)) {
+      voiceTransportDebugCounts.daveEpochPrepared++;
+    } else if (/^\[DAVE\] Preparing for transition \(\d+, v\d+\)$/.test(message)) {
+      voiceTransportDebugCounts.daveTransitionPrepared++;
+    } else if (/^\[DAVE\] Transition executed \(v\d+ -> v\d+, id: \d+\)$/.test(message)) {
+      voiceTransportDebugCounts.daveTransitionExecuted++;
+    } else if (/^\[DAVE\] Failed to decrypt a packet(?: \(|$)/.test(message)) {
+      voiceTransportDebugCounts.daveDecryptFailures++;
+    } else if (/^\[DAVE\] MLS (?:commit|welcome) errored from transition \d+:/.test(message)) {
+      voiceTransportDebugCounts.daveMlsControlErrors++;
+    }
+  }
   function tracePlayback(event, details = {}) {
     if (playbackTrace.length >= 48) return;
     const item = { event, elapsedMs: Math.max(0, Math.round(performance.now() - traceStartedAt)) };
@@ -333,7 +369,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       options.participant, client.user.id)) throw new Error("participant_not_alone");
     setupStage = "voice_join";
     connection = transport.joinVoiceChannel({ guildId: options.guild, channelId: options.channel,
-      adapterCreator: guild.voiceAdapterCreator, selfDeaf: false, selfMute: false });
+      adapterCreator: guild.voiceAdapterCreator, selfDeaf: false, selfMute: false, debug: true });
     connection.on("error", (error) => {
       recordLocalError("discord_voice_connection", error);
       guard.stop("voice_connection_error");
@@ -346,6 +382,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       if (guard.active && (next.status === transport.VoiceConnectionStatus.Disconnected ||
         next.status === transport.VoiceConnectionStatus.Destroyed)) guard.stop("voice_connection_lost");
     });
+    connection.on("debug", countVoiceTransportDebug);
     setupStage = "voice_ready";
     await whileActive(transport.entersState(connection, transport.VoiceConnectionStatus.Ready, 15000), guard);
     if (!enforceParticipants(guild.voiceStates.cache.values(), options.channel,
@@ -672,7 +709,8 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   return { reason: guard.reason, voiceReady, started, finalized, latestUsageSeconds, inputPackets, outputChunks, errorCode,
     inputFramesSent, inputAudioBytes, maxInputPacketBytes, peakQueueBytes, outputSignalChunks, playbackMilliseconds,
     playerStates: [...playerStates], localErrors, deliveryEvidence, runtimeWorkerShutdown: workerShutdownEvidence,
-    diagnostics: { providerEventCounts: { ...providerEventCounts }, runtimePlaybackGateOpen,
+    diagnostics: { providerEventCounts: { ...providerEventCounts },
+      voiceTransport: { ...voiceTransportDebugCounts }, runtimePlaybackGateOpen,
       runtimePlaybackGateAwaitingTranscript, suppressedOutputChunks,
       playbackTrace: playbackTrace.map((event) => ({ ...event })) } };
 }

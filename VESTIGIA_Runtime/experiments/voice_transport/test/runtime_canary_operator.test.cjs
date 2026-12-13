@@ -333,6 +333,7 @@ test("canary summary preserves bounded transport and provider error codes", asyn
   assert.equal(result.voiceEvidence.providerEventCounts.inputTranscriptFragments, 1);
   assert.equal(result.voiceEvidence.runtimePlaybackGateOpen, false);
   assert.equal(result.voiceEvidence.suppressedOutputChunks, 2);
+  assert.deepEqual(result.voiceEvidence.voiceTransport, {});
   assert.deepEqual(result.voiceEvidence.playbackTrace,
     [{ event: "runtime_audio_suppressed", elapsedMs: 12, playbackGateOpen: false }]);
   assert.deepEqual(result.reviewOutcomes, []);

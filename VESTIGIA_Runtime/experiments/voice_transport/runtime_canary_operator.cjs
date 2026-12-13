@@ -399,6 +399,7 @@ async function runPreparedCanary(prepared, {
         delegations: result.deliveryEvidence?.delegations ?? [],
         runtimePlaybackGateOpen: result.diagnostics?.runtimePlaybackGateOpen ?? false,
         suppressedOutputChunks: result.diagnostics?.suppressedOutputChunks ?? 0,
+        voiceTransport: result.diagnostics?.voiceTransport ?? {},
         playbackTrace: result.diagnostics?.playbackTrace ?? [],
       },
       providerErrorCode: result.errorCode ?? null,

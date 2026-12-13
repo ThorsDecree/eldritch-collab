@@ -86,6 +86,8 @@ The reviewer receives the full provider destination and exact messages in memory
 
 When a Runtime worker is connected, `runLiveProbe` waits for its bounded shutdown handshake and stdio closure before returning. Its result records whether the bridge closed, delegations drained, and the child exited without a timeout; an unconfirmed drain makes the probe fail rather than reporting a clean Runtime shutdown.
 
+The Live probe enables `@discordjs/voice` diagnostics and reduces recognized DAVE session, transition, and decrypt events to aggregate counters in `diagnostics.voiceTransport`. Raw debug messages are never retained or printed; they can contain transport addresses or native error text. In the Runtime operator output, these counters are available as `voiceEvidence.voiceTransport`.
+
 ## Runtime canary operator
 
 `runtime_canary_operator.cjs` is the opt-in interactive host for one short Runtime canary. Copy `runtime-canary.local.example.json` to the ignored `runtime-canary.local.json`, then fill in the private Discord IDs, bot-token file, project ID, approved local voice-profile path and binding, Python executable, Runtime install root/home/`.env`, Runtime identity, and one to 32 pinned Archive file grants. Keep that local file and the voice profile out of Git.

@@ -47,7 +47,11 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
   const transport = {
     VoiceConnectionStatus: { Ready: "ready", Disconnected: "disconnected", Destroyed: "destroyed" },
     EndBehaviorType: { Manual: 0 }, StreamType: { Raw: "raw" },
-    joinVoiceChannel: () => { states.set(BOT, { id: BOT, channelId: CHANNEL }); return connection; },
+    joinVoiceChannel: (joinOptions) => {
+      record.joinOptions = joinOptions;
+      states.set(BOT, { id: BOT, channelId: CHANNEL });
+      return connection;
+    },
     entersState: async () => connection,
     createAudioResource: (output) => {
       const resource = { playStream: output };
@@ -153,6 +157,7 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
   function log(message) {
     record.logs.push(message);
     setImmediate(() => {
+      for (const debugMessage of record.voiceDebugMessages || []) record.connection.emit("debug", debugMessage);
       record.inputStream.write(Buffer.from([1]));
       record.socket.emit("message", Buffer.from(JSON.stringify({ type: "session.output_audio.delta", delta: Buffer.alloc(100, 1).toString("base64") })));
       if (intruder) record.client.emit("voiceStateUpdate", { id: OTHER, channelId: null }, { id: OTHER, channelId: CHANNEL });
@@ -309,6 +314,33 @@ test("Live streams only after session.started and closes with confirmed usage", 
   assert.equal(env.record.connectionDestroyed, true);
   assert.equal(env.record.decoderDeleted, true);
   assert.equal(env.record.clientDestroyed, true);
+  assert.equal(env.record.joinOptions.debug, true);
+});
+
+test("voice debug is reduced to aggregate DAVE counters", async () => {
+  const env = fakeEnvironment();
+  env.record.voiceDebugMessages = [
+    "[DAVE] Session initialized for protocol version 1",
+    "[DAVE] Set MLS external sender",
+    "[DAVE] Failed to decrypt a packet (25 consecutive fails)",
+    "[UDP] Received packet from 203.0.113.4:12345",
+  ];
+
+  const result = await runLiveProbe(options, "discord-fake", "openai-fake", env.deps);
+
+  assert.deepEqual(result.diagnostics.voiceTransport, {
+    daveSessionInitialized: 1,
+    daveSessionReinitialized: 0,
+    daveExternalSenderSet: 1,
+    daveSessionReset: 0,
+    daveEpochPrepared: 0,
+    daveTransitionPrepared: 0,
+    daveTransitionExecuted: 0,
+    daveDecryptFailures: 1,
+    daveMlsControlErrors: 0,
+  });
+  assert.equal(JSON.stringify(result).includes("25 consecutive fails"), false);
+  assert.equal(JSON.stringify(result).includes("203.0.113.4"), false);
 });
 
 test("setup failures expose only a bounded stage, error name, and safe code", async () => {
