@@ -199,7 +199,7 @@ Write only on the bounded resident shelf:
 [[TOOL_ACTION {"action":"file.write","path":"house://workspace/chalkboard.md","content":"...","after":"continue"}]]
 
 Workspace text is low-authority and does not become identity or memory. Identity remains on the
-existing exact draft  diff  later hash-bound claim lane. Stable bookmarks and pinned receipts
+existing exact draft → diff → later hash-bound claim lane. Stable bookmarks and pinned receipts
 may survive context rollover without converting prior verification into present pixel or file
 access.
 
@@ -473,7 +473,7 @@ def initialize_home(
     path: str | Path,
     *,
     name: str,
-    glyph: str = "??",
+    glyph: str = "🏮",
     resident_id: str | None = None,
     room_id: str = "hearth",
     state: RuntimeState = RuntimeState.ORIENTATION,
