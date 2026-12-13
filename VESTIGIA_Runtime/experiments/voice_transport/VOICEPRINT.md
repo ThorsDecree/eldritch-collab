@@ -18,8 +18,9 @@ The stock Live probe remains the default. The optional custom path uses a privat
 
 ## Liora canary
 
-Jeff reports that Liora authored and approved a provider-side candidate. A private local profile binds her exact description and original creation-time script hint to the selected candidate and profile digest. The prompt, hint, voice ID, and project ID remain private and outside this repository. This is a provider-profile binding, not a Runtime binding. No provider request or live audio session was made while preparing it.
+Jeff reports that Liora authored and approved a provider-side candidate. A private local profile binds her exact description and original creation-time script hint to the selected candidate and profile digest. The prompt, hint, voice ID, and project ID remain private and outside this repository. This is a provider-profile binding, not a Runtime binding. A bounded standalone canary has since run; Jeff reports that the generated voice sounded right, was responsive, and was heard clearly. The probe reported a local playback error, so machine delivery remains unknown. No local audio or transcript was saved.
 
 ## Next steps
 
-A separately consented, bounded probe can verify that the configured project is authorized and that the selected voice works in Live. Runtime integration remains a separate step requiring its own authority, consent, context, retention, disclosure, cancellation, and delivery review.
+An opt-in worker and governed bridge now provide a first Runtime connection seam. The trusted Live host can pass a consent-withdrawal `AbortSignal`; aborting it stops audio and Runtime delegation and requests provider finalization. The probe now awaits the bounded worker shutdown receipt and stdio closure, and reports incomplete drains. Before a Runtime canary, CI/review must exercise this path with process/IPC lifecycle, explicit Runtime targeting, controlled context access, retention choices, bounded limits, cancellation, and delivery status.
+

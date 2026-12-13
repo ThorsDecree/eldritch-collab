@@ -23,6 +23,10 @@ from vestigia.home import (
     V05_CONTRACT_MARKER,
     V06_CONTRACT_MARKER,
     V061_CONTRACT_MARKER,
+    QUICK_NAVIGATION_MARKER,
+    QUICK_VOICE_INVITATION_MARKER,
+    V062_CONTRACT_MARKER,
+    V063_CONTRACT_MARKER,
     initialize_home,
 )
 from vestigia.house_tools import HousePort
@@ -41,6 +45,8 @@ CONTRACT_MARKERS = [
     V05_CONTRACT_MARKER,
     V06_CONTRACT_MARKER,
     V061_CONTRACT_MARKER,
+    V062_CONTRACT_MARKER,
+    V063_CONTRACT_MARKER,
 ]
 
 
@@ -69,6 +75,12 @@ def _truncate_contract(home: Path, marker: str | None) -> None:
         index = CONTRACT_MARKERS.index(marker)
         if index + 1 < len(CONTRACT_MARKERS):
             text = text.split(CONTRACT_MARKERS[index + 1], 1)[0].rstrip() + "\n"
+    if marker not in (V062_CONTRACT_MARKER, V063_CONTRACT_MARKER):
+        for quick_marker in (QUICK_NAVIGATION_MARKER, QUICK_VOICE_INVITATION_MARKER):
+            start = text.find(quick_marker)
+            end = text.find("\n## Resident bell creation", start) if start >= 0 else -1
+            if start >= 0 and end >= 0:
+                text = text[:start] + text[end + 1:]
     (home / "runtime_contract.md").write_text(text, encoding="utf-8")
 
 
@@ -178,6 +190,10 @@ def test_historical_home_fixture_matrix_migrates_idempotently(tmp_path: Path) ->
         assert schema["value"] == "4"
         for marker in CONTRACT_MARKERS:
             assert marker in first_contract
+        assert QUICK_NAVIGATION_MARKER in first_contract
+        assert first_contract.index(QUICK_NAVIGATION_MARKER) < first_contract.index(V03_CONTRACT_MARKER)
+        assert QUICK_VOICE_INVITATION_MARKER in first_contract
+        assert first_contract.index(QUICK_VOICE_INVITATION_MARKER) < first_contract.index(V03_CONTRACT_MARKER)
 
         # A second startup is a no-op for durable evidence and current plaques.
         CoreRuntime.from_home(home, provider=FakeProvider(), fake=True)
@@ -447,3 +463,4 @@ def test_doctor_and_support_bundle_are_private_by_default(tmp_path: Path) -> Non
     assert "VERY_PRIVATE_MEMORY_SENTENCE" not in combined
     assert str(home) not in combined
     assert "raw SQLite database" in combined
+

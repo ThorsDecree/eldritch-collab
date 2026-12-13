@@ -1743,6 +1743,35 @@ class ImageTests(HomeCase):
             migrated.search_cards("six spiral stone")[0]["image_id"],
         )
 
+    def test_card_index_bootstrap_rebuilds_in_one_batch(self) -> None:
+        service = ImageService(self.config, self.db, fake=True)
+        asset = service.ingest_bytes(
+            FakeImageProvider._PNG,
+            filename="batch-index.png",
+        )
+        service.update_card(
+            str(asset["id"]),
+            {
+                "alias": "batch-lantern",
+                "summary": "A lantern at the garden gate.",
+                "people": ["Liora"],
+                "uses": ["orientation"],
+            },
+            actor="resident:test-resident",
+        )
+        with self.db.connect() as connection:
+            connection.execute("DELETE FROM image_cards_fts")
+
+        with patch.object(
+            ImageService,
+            "_refresh_card_fts",
+            side_effect=AssertionError("startup must rebuild the FTS index in one batch"),
+        ):
+            restarted = ImageService(self.config, self.db, fake=True)
+
+        hits = restarted.search_cards("Liora orientation garden gate")
+        self.assertEqual(str(asset["id"]), hits[0]["image_id"])
+
     def test_quick_draw_requires_only_resident_confirmation_for_private_images(self) -> None:
         service = ImageService(self.config, self.db, fake=True)
         private = service.ingest_bytes(

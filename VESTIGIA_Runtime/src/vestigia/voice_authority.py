@@ -1,4 +1,4 @@
-"""Narrow, opt-in authority for experimental voice-delegated Archive reads.
+"""Narrow authority for voice-delegated Archive reads and resident stop control.
 
 This is an in-process application boundary for trusted Runtime composition,
 not an OS sandbox or a Discord identity/consent verifier. A future adapter must
@@ -49,7 +49,7 @@ def _path_is_safe(value: object) -> bool:
 
 
 class VoiceReadAuthority:
-    """A per-delegation grant to read only pinned, complete Archive text files.
+    """A per-delegation grant for pinned Archive reads and resident stop control.
 
     ``active`` and ``disclosure_allowed`` are trusted, nonblocking policy hooks;
     neither is supplied by the voice model. The adapter must bind and maintain
@@ -101,6 +101,7 @@ class VoiceReadAuthority:
         self._max_model_calls = max_model_calls
         self._model_calls = 0
         self._reviewed_requests: set[str] = set()
+        self._resident_stop_requested = False
         self._lock = Lock()
 
     @property
@@ -121,6 +122,9 @@ class VoiceReadAuthority:
         }
         if any(context.get(key) != value for key, value in expected.items()):
             raise VoiceAccessDenied("voice session scope is not authorized")
+        with self._lock:
+            if self._resident_stop_requested:
+                raise VoiceAccessDenied("resident withdrew from the voice session")
         target = context.get("delivery_target")
         if target != {"kind": "discord_voice_channel", "id": self.scope.channel_id}:
             raise VoiceAccessDenied("voice audience is not authorized")
@@ -131,10 +135,19 @@ class VoiceReadAuthority:
         if not allowed:
             raise VoiceAccessDenied("voice session is no longer authorized")
 
+    def request_resident_stop(self) -> None:
+        with self._lock:
+            self._resident_stop_requested = True
+
     def check_payload(self, payload: dict[str, Any], *, kind: str, context: dict[str, Any]) -> None:
         self.check_active(context)
         if kind != "tool_action" or not isinstance(payload, dict):
             raise VoiceAccessDenied("voice capability is not permitted")
+        if payload.get("action") == "voice.session.stop":
+            if (set(payload) - {"action", "source", "after"} or
+                    payload.get("after", "finish") != "finish"):
+                raise VoiceAccessDenied("voice session stop arguments are not permitted")
+            return
         if set(payload) - {"action", "source", "path", "max_chars", "after"}:
             raise VoiceAccessDenied("voice capability arguments are not permitted")
         maximum = payload.get("max_chars")
@@ -200,6 +213,13 @@ class VoiceReadAuthority:
         if context.get("source_envelope") != "TOOL_ACTION":
             raise VoiceAccessDenied("voice capability envelope is not permitted")
         self.check_payload(payload, kind="tool_action", context=context)
+        if spec.name == "voice.session.stop":
+            if (payload.get("action") != spec.name or spec.outward_facing or
+                    spec.confirmation != "none" or spec.result_visibility != "resident_private" or
+                    not spec.dispatchable_via_tool_action or
+                    tuple(spec.effects) != ("database:write_voice_invitation",)):
+                raise VoiceAccessDenied("voice session stop contract changed")
+            return
         if (spec.name != "mcp.archive.read_text" or spec.outward_facing or
                 spec.confirmation != "none" or spec.result_visibility != "resident_private" or
                 not spec.dispatchable_via_tool_action or
@@ -211,6 +231,11 @@ class VoiceReadAuthority:
             self._reads += 1
 
     def authorize_result(self, payload: dict[str, Any], result: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(payload, dict) and payload.get("action") == "voice.session.stop":
+            if (not self._resident_stop_requested or
+                    result != {"status": "resident_withdrawn", "boundary": "The voice session is stopping now."}):
+                raise VoiceAccessDenied("voice session stop result is not approved")
+            return result
         self.check_active(context)
         if not isinstance(result, dict):
             raise VoiceAccessDenied("voice Archive result is not approved")

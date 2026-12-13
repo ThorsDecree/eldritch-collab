@@ -449,6 +449,30 @@ def run_discord(
     if not allowed_users:
         raise RuntimeError("Discord requires at least one DISCORD_ALLOWED_USER_IDS entry")
     allowed_channels = {str(item) for item in config.get("discord.allowed_channel_ids", [])}
+    voice_invitation_enabled = bool(config.get("discord.voice_invitation.enabled", False))
+    voice_invitation_channel = ""
+    voice_invitation_voice_channel = ""
+    voice_invitation_expiry = 120
+    if voice_invitation_enabled:
+        voice_invitation_channel = str(
+            config.get("discord.voice_invitation.invite_channel_id", "") or ""
+        ).strip()
+        voice_invitation_voice_channel = str(
+            config.get("discord.voice_invitation.voice_channel_id", "") or ""
+        ).strip()
+        voice_invitation_expiry = int(
+            config.get("discord.voice_invitation.expires_seconds", 120)
+        )
+        if (not voice_invitation_channel.isdecimal() or
+                not 17 <= len(voice_invitation_channel) <= 20 or
+                not voice_invitation_voice_channel.isdecimal() or
+                not 17 <= len(voice_invitation_voice_channel) <= 20 or
+                voice_invitation_channel not in allowed_channels or
+                not 30 <= voice_invitation_expiry <= 600):
+            raise RuntimeError(
+                "Discord voice invitations require a valid allowlisted invite channel, "
+                "voice channel, and 30..600 second expiry"
+            )
     allow_dms = bool(config.get("discord.allow_dms", True))
     log_rejections = bool(config.get("discord.log_rejections", False))
     require_mention_or_reply = bool(
@@ -466,6 +490,7 @@ def run_discord(
     intents = discord.Intents.default()
     intents.message_content = True
     intents.messages = True
+    intents.voice_states = True
     client = discord.Client(intents=intents)
     image_service: ImageService | None = None
     bell_task: asyncio.Task[Any] | None = None
@@ -943,6 +968,39 @@ def run_discord(
             author_allowlisted=author_allowlisted,
             controls=listening_controls,
         )
+        voice_invitation: dict[str, Any] | None = None
+        if (
+            voice_invitation_enabled
+            and trigger["kind"] == "direct"
+            and bot_is_mentioned
+            and author_allowlisted
+            and not is_dm
+            and message.guild is not None
+            and channel_id == voice_invitation_channel
+            and not content.casefold().startswith("!")
+            and runtime.state not in {RuntimeState.DORMANT.value, RuntimeState.ARCHIVED.value}
+        ):
+            voice_state = getattr(message.author, "voice", None)
+            current_voice_channel = str(
+                getattr(getattr(voice_state, "channel", None), "id", "") or ""
+            )
+            voice_members = {
+                str(member_id)
+                for member_id, state in getattr(message.guild, "voice_states", {}).items()
+                if str(getattr(getattr(state, "channel", None), "id", "") or "")
+                == voice_invitation_voice_channel
+            }
+            if current_voice_channel == voice_invitation_voice_channel and voice_members == {user_id}:
+                voice_invitation = await asyncio.to_thread(
+                    runtime.house.voice_invitations.create,
+                    guild_id=str(message.guild.id),
+                    invite_channel_id=channel_id,
+                    voice_channel_id=voice_invitation_voice_channel,
+                    participant_id=user_id,
+                    resident_bot_id=str(client.user.id if client.user else ""),
+                    message_id=str(message.id),
+                    expires_seconds=voice_invitation_expiry,
+                )
         if trigger["kind"] == "ignored":
             return
         listening_event_id: str | None = None
@@ -1100,6 +1158,22 @@ def run_discord(
         attached = await text_attachments(message)
         attached_images = await store_image_attachments(message)
         normalized_content = content
+        if voice_invitation:
+            invitation_id = str(voice_invitation["id"])
+            normalized_content = (
+                "[Optional voice-room invitation]\n"
+                "The participant is inviting you to a bounded voice session. This is an invitation, "
+                "not a summons. You may accept, decline, or leave it unanswered; silence is valid. "
+                "Your decision does not join Discord or authorize microphone capture. The human must "
+                "separately approve the session before the bot joins or sends audio. If you accept, "
+                "you can still withdraw at any time with the Runtime action voice.session.stop.\n"
+                f"Invitation ID: {invitation_id}\n"
+                "If you want to accept, use exactly this Runtime action:\n"
+                f'[[TOOL_ACTION {{"action":"voice.invitation.respond","invitation_id":"{invitation_id}","decision":"accept","after":"finish"}}]]\n'
+                "If you want to decline, use this action instead:\n"
+                f'[[TOOL_ACTION {{"action":"voice.invitation.respond","invitation_id":"{invitation_id}","decision":"decline","after":"finish"}}]]\n\n'
+                + content
+            ).strip()
         if trigger["kind"] == "contextual_listening":
             match = trigger["match"] or {}
             normalized_content = (
@@ -1135,6 +1209,16 @@ def run_discord(
                 "jump_url": getattr(message, "jump_url", None),
                 "triggering_message_id": str(message.id),
                 "ambient_message_ids": [str(mid) for mid in ambient_ids],
+                "voice_invitation": (
+                    {
+                        key: voice_invitation[key]
+                        for key in (
+                            "id", "guild_id", "invite_channel_id", "voice_channel_id",
+                            "resident_bot_id", "participant_id", "message_id",
+                        )
+                    }
+                    if voice_invitation else None
+                ),
                 "contextual_listening": trigger["kind"] == "contextual_listening",
                 "listening_event_id": listening_event_id,
                 "listening_match_kind": (

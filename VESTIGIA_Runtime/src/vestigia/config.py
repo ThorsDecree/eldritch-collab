@@ -56,7 +56,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "local_file_allowlist": None,
         "show_file_receipt": False,
         "total_tokens": 20000,
-        "runtime_contract_tokens": 1000,
+        "runtime_contract_tokens": 1800,
         "identity_core_tokens": 800,
         "required_identity_files": None,
         "required_identity_tokens": 24000,
@@ -219,6 +219,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "rate_limit_user_window": 60,
         "activity_window": False,
         "activity_poll_seconds": 2,
+        "voice_invitation": {
+            "enabled": False,
+            "invite_channel_id": "",
+            "voice_channel_id": "",
+            "expires_seconds": 120,
+        },
     },
     "resident_controls": {
         "allowed_private_image_modes": [
@@ -390,6 +396,22 @@ ENV_MAP: dict[str, tuple[str, Callable[[str], Any]]] = {
     "VESTIGIA_DISCORD_ENABLED": ("interface.discord.enabled", _as_bool),
     "DISCORD_ALLOWED_USER_IDS": ("discord.allowed_user_ids", parse_csv),
     "DISCORD_ALLOWED_CHANNEL_IDS": ("discord.allowed_channel_ids", parse_csv),
+    "VESTIGIA_DISCORD_VOICE_INVITATION_ENABLED": (
+        "discord.voice_invitation.enabled",
+        _as_bool,
+    ),
+    "VESTIGIA_DISCORD_VOICE_INVITATION_INVITE_CHANNEL_ID": (
+        "discord.voice_invitation.invite_channel_id",
+        str,
+    ),
+    "VESTIGIA_DISCORD_VOICE_INVITATION_VOICE_CHANNEL_ID": (
+        "discord.voice_invitation.voice_channel_id",
+        str,
+    ),
+    "VESTIGIA_DISCORD_VOICE_INVITATION_EXPIRES_SECONDS": (
+        "discord.voice_invitation.expires_seconds",
+        _as_int,
+    ),
     "VESTIGIA_DISCORD_ALLOW_DMS": ("discord.allow_dms", _as_bool),
     "VESTIGIA_DISCORD_REQUIRE_MENTION_OR_REPLY": (
         "discord.require_mention_or_reply_in_guilds",

@@ -21,9 +21,11 @@ const base = ["--mode", "receive", "--guild", GUILD, "--channel", CHANNEL,
 test("requires explicit consent, a dedicated bot assertion, IDs, and a bounded duration", () => {
   assert.equal(parseArgs(base).seconds, 20);
   assert.equal(parseArgs([...base, "--seconds", "60"]).seconds, 60);
+  assert.equal(parseArgs([...base, "--seconds", "80"]).seconds, 80);
+  assert.throws(() => parseArgs([...base, "--seconds", "81"]));
   assert.throws(() => parseArgs(base.filter((x) => x !== "--consent")));
   assert.throws(() => parseArgs(base.filter((x) => x !== "--test-bot")));
-  assert.throws(() => parseArgs([...base, "--seconds", "61"]));
+  assert.throws(() => parseArgs([...base, "--seconds", "81"]));
   assert.throws(() => parseArgs([...base, "--seconds", "1.5"]));
   assert.throws(() => parseArgs([...base, "--channel", CHANNEL]));
   assert.throws(() => parseArgs(base.map((x) => x === PERSON ? "not-an-id" : x)));

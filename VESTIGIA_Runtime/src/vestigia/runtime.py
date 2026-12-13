@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .config import ResolvedConfig, load_config
 from .context import ContextAssembler, RequiredIdentityRefused
@@ -11,7 +11,7 @@ from .context_file_scope import ContextFileScopeRefused
 from .curation import Curator
 from .db import ContinuityDB
 from .bell_observatory import BellObservatory
-from .home import ensure_v061_contract
+from .home import ensure_v063_contract
 from .house_tools import HousePort, extract_action_envelopes
 from .images import ImageService
 from .memory import MemoryService
@@ -36,6 +36,18 @@ _HOME_LOCKS: dict[Path, threading.RLock] = {}
 _HOME_LOCKS_GUARD = threading.Lock()
 
 
+def _report_startup_stage(
+    callback: Callable[[str], None] | None, stage: str
+) -> None:
+    if callback is None:
+        return
+    try:
+        callback(stage)
+    except Exception:
+        # Startup telemetry is advisory and must not affect Runtime construction.
+        pass
+
+
 def home_lock(path: Path) -> threading.RLock:
     key = path.resolve()
     with _HOME_LOCKS_GUARD:
@@ -48,6 +60,8 @@ def _remote_quarantine_followup_allowed(
     if not quarantine or not bool(quarantine.get("active", False)):
         return True
     action = str(payload.get("action") or "").strip().lower()
+    if action == "voice.session.stop" and payload.get("after", "finish") == "finish":
+        return True
     allowed = {str(item).strip().lower() for item in quarantine.get("allowed_followups", [])}
     if action in allowed:
         return True
@@ -97,19 +111,32 @@ class CoreRuntime:
         *,
         provider: Provider | None = None,
         fake: bool = False,
+        startup_stage: Callable[[str], None] | None = None,
     ) -> None:
         self.config = config
         self.home = config.home_path
         self._lock = home_lock(self.home)
         self.resident_id = str(config.get("resident.id"))
         self.room_id = str(config.get("room.id"))
-        ensure_v061_contract(self.home)
+        _report_startup_stage(startup_stage, "runtime_contract_initializing")
+        ensure_v063_contract(self.home)
+        _report_startup_stage(startup_stage, "runtime_contract_ready")
         self.db = ContinuityDB(self.home / "memory" / "continuity.db")
+        _report_startup_stage(startup_stage, "runtime_database_initializing")
         self.db.initialize()
+        _report_startup_stage(startup_stage, "runtime_database_ready")
+        _report_startup_stage(startup_stage, "runtime_services_initializing")
         self.bell_observatory = BellObservatory(self.db, self.resident_id, self.room_id)
+        _report_startup_stage(startup_stage, "runtime_bell_observatory_ready")
         self.memory = MemoryService(self.db, self.resident_id, self.room_id)
+        _report_startup_stage(startup_stage, "runtime_memory_service_ready")
+        _report_startup_stage(startup_stage, "runtime_curator_initializing")
         self.curator = Curator(config, self.db)
-        self.images = ImageService(config, self.db, fake=fake)
+        _report_startup_stage(startup_stage, "runtime_curator_ready")
+        _report_startup_stage(startup_stage, "runtime_images_initializing")
+        self.images = ImageService(config, self.db, fake=fake, startup_stage=startup_stage)
+        _report_startup_stage(startup_stage, "runtime_images_ready")
+        _report_startup_stage(startup_stage, "runtime_house_initializing")
         self.house = HousePort(
             config,
             self.db,
@@ -117,9 +144,14 @@ class CoreRuntime:
             open_curation=self.curator.create_batch,
             image_service=self.images,
         )
+        _report_startup_stage(startup_stage, "runtime_house_ready")
+        _report_startup_stage(startup_stage, "runtime_context_initializing")
         self.assembler = ContextAssembler(config, self.db)
+        _report_startup_stage(startup_stage, "runtime_context_ready")
         self.counter = TokenCounter(str(config.get("models.default")))
+        _report_startup_stage(startup_stage, "runtime_token_counter_ready")
         self.model_approval = ModelApprovalGate(config.get("model_approval", {}), self.house.legible)
+        _report_startup_stage(startup_stage, "runtime_model_approval_ready")
         opening = config.get("first_statement", {})
         if not isinstance(opening, dict) or set(opening) - {"enabled", "switch_phrase", "pre_inference_record"}:
             raise ValueError("first_statement contains unsupported configuration")
@@ -148,8 +180,11 @@ class CoreRuntime:
             or len(self.first_statement_switch_phrase) > 200
         ):
             raise ValueError("first_statement.switch_phrase must be a single nonempty line or null")
+        _report_startup_stage(startup_stage, "runtime_services_ready")
+        _report_startup_stage(startup_stage, "runtime_provider_initializing")
         if provider is None:
             provider = build_provider(config, fake=fake)
+        _report_startup_stage(startup_stage, "runtime_provider_ready")
         self.provider = ReceiptProvider(provider, self.home, self.model_approval)
         self.house.memory_experiments = MemoryExperimentService(
             self.assembler,
@@ -162,6 +197,7 @@ class CoreRuntime:
             provider=provider,
             context_sources=self.assembler.context_sources,
         )
+        _report_startup_stage(startup_stage, "runtime_core_ready")
 
     @classmethod
     def from_home(
@@ -171,8 +207,11 @@ class CoreRuntime:
         provider: Provider | None = None,
         fake: bool = False,
         env_file: str | Path | None = None,
+        startup_stage: Callable[[str], None] | None = None,
     ) -> "CoreRuntime":
-        return cls(load_config(home, env_file=env_file), provider=provider, fake=fake)
+        config = load_config(home, env_file=env_file)
+        _report_startup_stage(startup_stage, "runtime_config_loaded")
+        return cls(config, provider=provider, fake=fake, startup_stage=startup_stage)
 
     @property
     def state(self) -> str:
@@ -560,6 +599,7 @@ class CoreRuntime:
                         else {}
                     ),
                     "is_group_dm": bool(message.metadata.get("is_group_dm", False)),
+                    "voice_invitation": message.metadata.get("voice_invitation"),
                 },
             )
         except ModelApprovalRequired as exc:
@@ -1315,6 +1355,8 @@ class CoreRuntime:
                                 "delivery_target": metadata.get("delivery_target"),
                                 "is_group_dm": bool(metadata.get("is_group_dm", False)),
                                 "participant_id": metadata.get("participant_id"),
+                                "resident_id": metadata.get("resident_id"),
+                                "room_id": metadata.get("room_id"),
                                 **({key: metadata.get(key) for key in (
                                     "resident_id", "room_id", "guild_id", "channel_id",
                                     "voice_session_id", "voice_delegation_id")}
@@ -1322,6 +1364,7 @@ class CoreRuntime:
                                 **({"voice_authority": voice_authority} if voice_authority is not None else {}),
                                 "trigger_message_id": metadata.get("trigger_message_id"),
                                 "ambient_message_ids": metadata.get("ambient_message_ids"),
+                                "voice_invitation": metadata.get("voice_invitation"),
                                 "source_envelope": (
                                     "HOUSE_TOOL"
                                     if kind == "house_tool"

@@ -1,3 +1,4 @@
 node_modules/
 voice-profile.local.json
 voice-instructions.local.txt
+runtime-canary.local.json
