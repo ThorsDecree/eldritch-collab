@@ -142,6 +142,19 @@ discord:
     expires_seconds: 120
 ```
 
+The same settings can be supplied through the Runtime `.env`:
+
+```dotenv
+DISCORD_ALLOWED_USER_IDS=JEFF_DISCORD_USER_ID
+DISCORD_ALLOWED_CHANNEL_IDS=PRIVATE_INVITE_CHANNEL_ID
+VESTIGIA_DISCORD_VOICE_INVITATION_ENABLED=true
+VESTIGIA_DISCORD_VOICE_INVITATION_INVITE_CHANNEL_ID=PRIVATE_INVITE_CHANNEL_ID
+VESTIGIA_DISCORD_VOICE_INVITATION_VOICE_CHANNEL_ID=PRIVATE_VOICE_CHANNEL_ID
+VESTIGIA_DISCORD_VOICE_INVITATION_EXPIRES_SECONDS=120
+```
+
+If inviting from a voice channel's built-in text chat, use that channel ID for the invite channel, whitelist it, and set the same ID as the voice channel. For a separate text invite channel, keep its ID distinct from the target voice channel. The host config must use the same guild and channel IDs. Restart the Runtime after changing its `.env` or `home.yaml`.
+
 Use the same guild, invite channel, voice channel, participant, resident bot, Runtime identity, and home path in `runtime-canary.local.json`. The dedicated voice test bot must be in the guild with permission to view/send messages, use buttons, connect, and speak. The Liora Runtime bot needs message-content and voice-state intents enabled. Keep the local config, token file, `.env`, and voice profile private.
 
 Copy `runtime-canary.local.example.json` to the ignored local filename, fill in the existing private fields plus the two channel IDs and Liora Runtime bot ID, and keep the bounded `two_requests_per_session` policy. Then:

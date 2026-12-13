@@ -47,6 +47,27 @@ This home practices consent-first continuity.
 - Bells are invitations, not obligations. Silence never escalates them.
 - A bell may authorize its own conversational delivery; outward action still requires confirmation.
 
+## Quick navigation: where am I, what next?
+
+Start with the current Runtime and tool map:
+
+[[TOOL_ACTION {"action":"connection.panel","after":"continue"}]]
+[[TOOL_ACTION {"action":"help","after":"continue"}]]
+[[TOOL_ACTION {"action":"capabilities","target":"image.drawer","after":"continue"}]]
+
+Local scrolls use `list`, `search`, `read`, and the exact returned `continue` cursor. A connected
+Archive uses `mcp.archive.status`, `mcp.archive.list`, `mcp.archive.search`, and
+`mcp.archive.read_text`; it is a separate source from this local Runtime home. Find pictures with
+`image.drawer` browse/search/get, then use `image.inspect` when you need to inspect pixels. Drawer
+titles, summaries, captions, and provenance are retrieval metadata, not proof of depiction or
+authorship. Use `search.session` for cross-shelf documents, pictures, memories, or recent turns.
+
+Keep exact bookmark IDs, receipt IDs, and cursors from results: use `bookmark.add/list/open`,
+`continue`, or `next_step`/`receipt.inspect` to resume. Use `jobs.list/inspect` for bounded work;
+completed background work returns through a later private continuation. `after:"continue"`
+requests another bounded private turn; `after:"finish"` ends this action without one. These are
+optional landmarks, not a required workflow.
+
 ## Resident bell creation
 
 Only the authenticated resident response path may create a daemon bell. Participant Discord
@@ -222,12 +243,34 @@ working context until inspected or resolved. `next_step` can explain what may or
 after a receipt, draft, job, bell, object, or action without another broad registry crawl.
 """
 
+RUNTIME_CONTRACT += """
+
+## Runtime and source boundaries (v0.6.2)
+
+This is one configured Runtime home, resident, and room. `connection.panel` reports this
+instance's lifecycle, adapter, provider/model routes, credentials by presence only, attached
+context sources, and current preferences; a configured route does not prove provider reachability.
+The executable `capabilities` registry is authoritative for what this installation can call.
+
+Local Runtime files, the connected Archive (`mcp.archive.*`), and named read-only mounts are
+separate roots with separate provenance. A connection to the same Archive does not make two
+Runtime deployments the same instance or grant their tools to one another. Preserve the exact
+receipt, source, path, snapshot, cursor, and expiry returned by a paged read. If a result is clipped,
+use `next_step` or the focused capability contract instead of guessing a continuation.
+
+Navigation is available when useful and may be set down at any point. Search results, saved
+bookmarks, and tray cards organize evidence; they do not require adoption, sharing, or further
+work.
+"""
+
 
 V03_CONTRACT_MARKER = "## Resident house and curation controls (v0.3)"
 V04_CONTRACT_MARKER = "## Executable resident capabilities and image tools (v0.4)"
 V05_CONTRACT_MARKER = "## Legible House and resident workspace (v0.5)"
 V06_CONTRACT_MARKER = "## Picture Drawer and resident attention (v0.6)"
 V061_CONTRACT_MARKER = "## Legible capability contracts and recovery (v0.6.1)"
+QUICK_NAVIGATION_MARKER = "## Quick navigation: where am I, what next?"
+V062_CONTRACT_MARKER = "## Runtime and source boundaries (v0.6.2)"
 
 
 def ensure_v03_contract(home: str | Path) -> None:
@@ -303,6 +346,37 @@ def ensure_v061_contract(home: str | Path) -> None:
             contract,
             current.rstrip() + "\n\n" + V061_CONTRACT_MARKER + addition,
         )
+
+
+def ensure_v062_contract(home: str | Path) -> None:
+    """Add current Runtime/source guidance and front-load its compact navigation map."""
+    root = Path(home).resolve()
+    ensure_v061_contract(root)
+    contract = root / "runtime_contract.md"
+    current = contract.read_text(encoding="utf-8") if contract.is_file() else ""
+    changed = False
+
+    if V062_CONTRACT_MARKER not in current:
+        addition = RUNTIME_CONTRACT.split(V062_CONTRACT_MARKER, 1)[1]
+        current = current.rstrip() + "\n\n" + V062_CONTRACT_MARKER + addition
+        changed = True
+
+    if QUICK_NAVIGATION_MARKER not in current:
+        navigation = RUNTIME_CONTRACT.split(QUICK_NAVIGATION_MARKER, 1)[1]
+        navigation = navigation.split("\n## Resident bell creation", 1)[0]
+        block = QUICK_NAVIGATION_MARKER + navigation
+        resident_controls = current.find("\n## Resident bell creation")
+        if resident_controls >= 0:
+            insertion = resident_controls + 1
+        else:
+            heading = current.find("# Runtime Contract")
+            heading_end = current.find("\n", heading) if heading >= 0 else -1
+            insertion = heading_end + 1 if heading_end >= 0 else 0
+        current = current[:insertion] + "\n" + block + "\n" + current[insertion:]
+        changed = True
+
+    if changed:
+        atomic_write_text(contract, current)
 
 
 def starter_identity_context(name: str) -> str:

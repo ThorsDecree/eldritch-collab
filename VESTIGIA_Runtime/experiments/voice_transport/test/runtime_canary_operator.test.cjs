@@ -52,7 +52,8 @@ function fixture(t) {
   const config = {
     schemaVersion: 1,
     discord: { guildId: "100000000000000001", channelId: "100000000000000002",
-      participantId: "100000000000000003", botTokenFile },
+      inviteChannelId: "100000000000000004", participantId: "100000000000000003",
+      residentBotId: "100000000000000005", botTokenFile },
     openai: { projectId: "proj_fixture_12345678" },
     voice: { profileFile, bindingId: "fixture-binding" },
     runtime: {

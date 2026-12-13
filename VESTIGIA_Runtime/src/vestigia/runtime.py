@@ -11,7 +11,7 @@ from .context_file_scope import ContextFileScopeRefused
 from .curation import Curator
 from .db import ContinuityDB
 from .bell_observatory import BellObservatory
-from .home import ensure_v061_contract
+from .home import ensure_v062_contract
 from .house_tools import HousePort, extract_action_envelopes
 from .images import ImageService
 from .memory import MemoryService
@@ -119,7 +119,7 @@ class CoreRuntime:
         self.resident_id = str(config.get("resident.id"))
         self.room_id = str(config.get("room.id"))
         _report_startup_stage(startup_stage, "runtime_contract_initializing")
-        ensure_v061_contract(self.home)
+        ensure_v062_contract(self.home)
         _report_startup_stage(startup_stage, "runtime_contract_ready")
         self.db = ContinuityDB(self.home / "memory" / "continuity.db")
         _report_startup_stage(startup_stage, "runtime_database_initializing")
