@@ -106,6 +106,25 @@ test("preflight accepts the authorized 40-second, four-cent session ceiling", (t
   assert.equal(prepared.runtimeApprovalPolicy, "one_request_per_session");
 });
 
+test("preflight accepts a two-request session grant only with matching Runtime limits", (t) => {
+  const item = fixture(t);
+  item.config.session = { seconds: 40, budgetCents: 4,
+    runtimeApprovalPolicy: "two_requests_per_session" };
+  item.config.runtime.limits = { ...item.config.runtime.limits,
+    duration_seconds: 40, max_delegations: 2, max_model_calls: 2,
+    model_calls_per_delegation: 1, allowance_microusd: 40000,
+    voice_finalization_reserve_seconds: 4 };
+  fs.writeFileSync(item.configPath, JSON.stringify(item.config), "utf8");
+  const prepared = prepareCanary(item.configPath);
+  assert.equal(prepared.seconds, 40);
+  assert.equal(prepared.budgetCents, 4);
+  assert.equal(prepared.runtimeApprovalPolicy, "two_requests_per_session");
+
+  item.config.runtime.limits.max_model_calls = 1;
+  fs.writeFileSync(item.configPath, JSON.stringify(item.config), "utf8");
+  assert.throws(() => prepareCanary(item.configPath), /session_grant_requires_two_runtime_requests/);
+});
+
 test("preflight rejects an explicit null approval policy instead of treating it as the default", (t) => {
   const item = fixture(t);
   item.config.session.runtimeApprovalPolicy = null;
@@ -141,6 +160,46 @@ test("one-request session grant approves one matching target without printing or
   assert.deepEqual(reviewer.stats().reviewOutcomes.map((entry) => entry.decision),
     ["approved_session_grant", "session_grant_exhausted"]);
   assert.equal(reviewer.stats().approvedRequests, 1);
+});
+
+test("two-request session grant approves exactly two matching turns without exposing previews", async (t) => {
+  const runtime = fixture(t).config.runtime;
+  const output = [];
+  let prompted = 0;
+  const reviewer = createCanaryReviewer({
+    policy: "two_requests_per_session",
+    runtime,
+    rl: { async question() { prompted++; return ""; } },
+    write: (chunk) => output.push(chunk),
+  });
+  const signal = new AbortController().signal;
+  const request = (index) => ({ sha256: String(index).repeat(64),
+    delegation_id: `delegation-${index}`, turn_id: `turn-${index}`,
+    scope: { resident_id: runtime.residentId, room_id: runtime.roomId },
+    messages: [{ role: "user", content: `private turn ${index}` }] });
+  assert.equal(await reviewer.reviewRequest(request(1), { signal }), true);
+  assert.equal(await reviewer.reviewRequest(request(2), { signal }), true);
+  assert.equal(await reviewer.reviewRequest(request(3), { signal }), false);
+  assert.equal(prompted, 0);
+  assert.equal(output.join(""), "");
+  assert.deepEqual(reviewer.stats().reviewOutcomes.map((entry) => entry.decision),
+    ["approved_session_grant", "approved_session_grant", "session_grant_exhausted"]);
+  assert.equal(reviewer.stats().approvedRequests, 2);
+});
+
+test("a target mismatch revokes the remaining two-request session grant", async (t) => {
+  const runtime = fixture(t).config.runtime;
+  const reviewer = createCanaryReviewer({ policy: "two_requests_per_session", runtime,
+    rl: { async question() { throw new Error("must not prompt"); } }, write() {} });
+  const preview = { sha256: "d".repeat(64), delegation_id: "delegation-1", turn_id: "turn-1",
+    scope: { resident_id: "other-resident", room_id: runtime.roomId } };
+  const signal = new AbortController().signal;
+  assert.equal(await reviewer.reviewRequest(preview, { signal }), false);
+  assert.equal(reviewer.stats().reviewOutcomes[0].decision, "session_grant_target_mismatch");
+  assert.equal(await reviewer.reviewRequest({ ...preview, scope: {
+    resident_id: runtime.residentId, room_id: runtime.roomId,
+  } }, { signal }), false);
+  assert.equal(reviewer.stats().reviewOutcomes[1].decision, "session_grant_exhausted");
 });
 
 test("session-scoped approval is consumed and denied when the Runtime target differs", async (t) => {
@@ -216,6 +275,25 @@ test("session-grant mode requires its distinct consent phrase before starting Li
   assert.equal(liveCalls, 0);
   assert.match(output.join(""), /APPROVE ONE RUNTIME REQUEST/);
   assert.match(output.join(""), /fixture-runtime \/ fixture-resident \/ fixture-room/);
+});
+
+test("two-request session grant requires its explicit bounded consent phrase", async (t) => {
+  const item = fixture(t);
+  item.config.session.runtimeApprovalPolicy = "two_requests_per_session";
+  fs.writeFileSync(item.configPath, JSON.stringify(item.config), "utf8");
+  const prepared = prepareCanary(item.configPath);
+  const output = [];
+  let liveCalls = 0;
+  const result = await runPreparedCanary(prepared, {
+    createInterface: () => ({ question: async () => "I CONSENT TO LIVE VOICE TEST", close() {} }),
+    write: (chunk) => output.push(chunk),
+    async runLive() { liveCalls++; throw new Error("must not start"); },
+  });
+  assert.deepEqual(result, { started: false, reason: "consent_not_given" });
+  assert.equal(liveCalls, 0);
+  assert.match(output.join(""), /APPROVE UP TO TWO RUNTIME REQUESTS/);
+  assert.match(output.join(""), /no per-request preview or digest prompt will be shown/);
+  assert.match(output.join(""), /at most 2 Runtime requests/);
 });
 
 test("canary summary preserves bounded transport and provider error codes", async (t) => {
