@@ -381,7 +381,7 @@ class RuntimeChannel {
     if (this.closed) return;
     this.failureCode = /^[A-Za-z0-9_.:-]{1,100}$/.test(code) ? code : "runtime_channel_failure";
     this.close();
-    try { this.onFatal(); } catch {}
+    try { this.onFatal(this.failureCode); } catch {}
   }
 
   _finishShutdown() {
