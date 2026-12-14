@@ -90,7 +90,7 @@ The Live probe enables `@discordjs/voice` diagnostics and reduces recognized DAV
 
 ## Runtime canary operator
 
-`runtime_canary_operator.cjs` is the opt-in interactive host for one short Runtime canary. Copy `runtime-canary.local.example.json` to the ignored `runtime-canary.local.json`, then fill in the private Discord IDs, bot-token file, project ID, approved local voice-profile path and binding, Python executable, Runtime install root/home/`.env`, Runtime identity, and one to 32 pinned Archive file grants. Keep that local file and the voice profile out of Git.
+`runtime_canary_operator.cjs` is the opt-in interactive host for one bounded Runtime canary. Copy `runtime-canary.local.example.json` to the ignored `runtime-canary.local.json`, then fill in the private Discord IDs, bot-token file, project ID, approved local voice-profile path and binding, Python executable, Runtime install root/home/`.env`, Runtime identity, and one to 32 pinned Archive file grants. Keep that local file and the voice profile out of Git.
 
 Run a no-network preflight first. It reads the local API key and bot token into memory, validates the profile binding, Runtime path boundary, limits, and Archive grants, and prints no secret values:
 
@@ -104,7 +104,9 @@ For an explicitly authorized, single-turn test, set `session.runtimeApprovalPoli
 
 For a short conversation test, set the policy to `two_requests_per_session`. The start prompt requires `I CONSENT TO LIVE VOICE TEST AND APPROVE UP TO TWO RUNTIME REQUESTS` and states the selected Runtime/resident/room scope. The grant allows at most two spoken turns, using each turn's Live transcript and the selected Runtime context; no per-request preview or digest prompt is shown. Preflight requires exactly two delegations and model calls, with one model call per delegation. A target mismatch fails closed and revokes the remaining grant. This is a one-session grant, not standing approval. Use it only after the participant explicitly approves this exact bounded flow. Ctrl+C, consent withdrawal, participant departure, an audience change, or the session limit stops the session and drains the worker.
 
-The canary operator's hard ceiling is 80 seconds and 8¢. Choose a shorter duration and matching estimated allowance when possible; the allowance includes a five-second finalization reserve and is an estimate, not a provider-side billing cap. Each live session, including any longer two-turn run, requires fresh explicit consent.
+For a normal field test, set `session.runtimeApprovalPolicy` to `bounded_session`. The fresh consent phrase states the exact Runtime target and authorizes up to the configured delegation count; the sample config sets that count to 90, with one model call per turn. The grant is session-scoped, a target mismatch revokes it, and participants can stop the session at any time.
+
+The canary hard ceiling is 1,200 seconds (20 minutes), 90 Runtime requests, and 110¢ estimated total allowance. At the configured rates, the 20-minute voice session plus its five-second finalization reserve is about 100.42¢; 90 estimated Runtime calls add 9¢. The allowance is a reservation estimate, not a provider-side billing cap. Fresh explicit consent is required for every session.
 
 If a request cap rejects a later turn, the host records a bounded `runtime_budget_limit` stop instead of labeling it a transport failure. Playback remains gated while a newer participant turn is pending; result-ack trace fields expose only turn/gate state and timestamps, never transcript text.
 

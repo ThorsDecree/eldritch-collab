@@ -3,7 +3,7 @@
 const ID = /^[0-9]{17,20}$/;
 const MODES = new Set(["send", "receive"]);
 
-function parseArgs(args) {
+function parseArgs(args, { maxSeconds = 80 } = {}) {
   const result = {};
   const names = new Set(["mode", "guild", "channel", "participant", "seconds"]);
   for (let i = 0; i < args.length; i++) {
@@ -33,8 +33,8 @@ function parseArgs(args) {
   const secondsText = result.seconds === undefined ? "20" : result.seconds;
   if (!/^[0-9]+$/.test(secondsText)) throw new Error("--seconds must be an integer");
   result.seconds = Number(secondsText);
-  if (result.seconds < 1 || result.seconds > 80) {
-    throw new Error("--seconds must be between 1 and 80");
+  if (result.seconds < 1 || result.seconds > maxSeconds) {
+    throw new Error(`--seconds must be between 1 and ${maxSeconds}`);
   }
   return result;
 }

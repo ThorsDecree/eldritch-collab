@@ -11,15 +11,15 @@ test("Live requires separate external consent and a duration within the allowanc
   const extended = parseLiveArgs([...base, "--seconds", "40", "--budget-cents", "4"]);
   assert.equal(extended.seconds, 40);
   assert.equal(extended.estimatedMaximumCents, 3.75);
-  const conversation = parseLiveArgs([...base, "--seconds", "80", "--budget-cents", "8"]);
-  assert.equal(conversation.seconds, 80);
-  assert.equal(conversation.estimatedMaximumCents, 7.083333333333333);
+  const conversation = parseLiveArgs([...base, "--seconds", "1200", "--budget-cents", "110"]);
+  assert.equal(conversation.seconds, 1200);
+  assert.equal(conversation.estimatedMaximumCents, 100.41666666666667);
   assert.throws(() => parseLiveArgs(base.filter((v) => v !== "--external-consent")));
-  assert.throws(() => parseLiveArgs([...base, "--seconds", "81", "--budget-cents", "8"]));
-  assert.throws(() => parseLiveArgs([...base, "--seconds", "80", "--budget-cents", "7"]));
+  assert.throws(() => parseLiveArgs([...base, "--seconds", "1201", "--budget-cents", "110"]));
+  assert.throws(() => parseLiveArgs([...base, "--seconds", "1200", "--budget-cents", "100"]));
   assert.throws(() => parseLiveArgs([...base, "--seconds", "40", "--budget-cents", "3"]));
   assert.throws(() => parseLiveArgs([...base, "--seconds", "20", "--budget-cents", "2"]));
-  assert.throws(() => parseLiveArgs([...base, "--budget-cents", "9"]));
+  assert.throws(() => parseLiveArgs([...base, "--budget-cents", "111"]));
   assert.throws(() => parseLiveArgs([...base, "--mode", "send"]));
 });
 
