@@ -150,7 +150,17 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       if (Number.isSafeInteger(details[key]) && details[key] >= -1) item[key] = details[key];
     }
     playbackTrace.push(item);
+    reportTelemetry("probe_event", { probeEvent: event, ...item });
   }
+  function reportTelemetry(event, details = {}) {
+    try { dependencies.onTelemetry?.(event, details); } catch {}
+  }
+  function setSetupStage(stage) {
+    setupStage = stage;
+    reportTelemetry("probe_setup_stage", { stage });
+  }
+  reportTelemetry("probe_started", { runtimeBound });
+  setSetupStage(setupStage);
   function sendRuntimeReplyPrompt() {
     if (!guard.active || !socket || socket.readyState !== Socket.OPEN) return false;
     const eventId = `voice_reply_prompt_${randomUUID()}`;
@@ -300,6 +310,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       commentaryAppends: summary?.commentaryAppends || null,
       generatedOutputTranscriptFragments: summary?.generatedOutputTranscriptFragments ?? 0,
       generatedOutputTranscriptDelivery: "unknown",
+      delegations: summary?.delegations || [],
       outputAudioDeltas: outputChunks,
       outputSignalDeltas: outputSignalChunks,
       decodedOutputPcmBytes: outputPcmBytes,
@@ -327,7 +338,9 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       ? error.code
       : Number.isInteger(error?.code) && error.code >= 0 && error.code <= 999999999
         ? String(error.code) : null;
-    localErrors.push({ stage, name, code });
+    const item = { stage, name, code };
+    localErrors.push(item);
+    reportTelemetry("local_error", item);
   }
   const stopBySignal = () => guard.stop("operator_cancelled");
   const withdrawConsent = () => {
@@ -361,17 +374,17 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       if (client.isReady()) resolve(); else client.once(Events.ClientReady, resolve);
     });
     if (ownsClient) {
-      setupStage = "discord_login";
+      setSetupStage("discord_login");
       const login = client.login(discordToken);
       login.then(() => { if (!guard.active) client.destroy(); }, () => {});
       await whileActive(login, guard);
     }
-    setupStage = "gateway_ready";
+    setSetupStage("gateway_ready");
     await whileActive(ready, guard);
     if (!client.user || client.user.id === options.participant) throw new Error("invalid_discord_bot_identity");
-    setupStage = "guild_fetch";
+    setSetupStage("guild_fetch");
     guild = await whileActive(client.guilds.fetch(options.guild), guard);
-    setupStage = "channel_fetch";
+    setSetupStage("channel_fetch");
     const channel = await whileActive(guild.channels.fetch(options.channel), guard);
     if (!channel || channel.type !== channelTypes.GuildVoice) throw new Error("invalid_voice_channel");
     if ([...guild.voiceStates.cache.values()].some((s) => s.id === client.user.id && s.channelId)) {
@@ -379,7 +392,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     }
     if (!participantsAreAllowed(guild.voiceStates.cache.values(), options.channel,
       options.participant, client.user.id)) throw new Error("participant_not_alone");
-    setupStage = "voice_join";
+    setSetupStage("voice_join");
     connection = transport.joinVoiceChannel({ guildId: options.guild, channelId: options.channel,
       adapterCreator: guild.voiceAdapterCreator, selfDeaf: false, selfMute: false, debug: true });
     connection.on("error", (error) => {
@@ -395,13 +408,13 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
         next.status === transport.VoiceConnectionStatus.Destroyed)) guard.stop("voice_connection_lost");
     });
     connection.on("debug", countVoiceTransportDebug);
-    setupStage = "voice_ready";
+    setSetupStage("voice_ready");
     await whileActive(transport.entersState(connection, transport.VoiceConnectionStatus.Ready, 15000), guard);
     if (!enforceParticipants(guild.voiceStates.cache.values(), options.channel,
       options.participant, client.user.id, guard, true)) throw new Stopped(guard.reason);
     voiceReady = true;
 
-    setupStage = "provider_connect";
+    setSetupStage("provider_connect");
     const providerHeaders = { Authorization: `Bearer ${apiKey}` };
     if (dependencies.openaiProjectId) providerHeaders["OpenAI-Project"] = dependencies.openaiProjectId;
     socket = new Socket("wss://api.openai.com/v1/live/sessions", {
@@ -458,7 +471,8 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       else if (event.type === "session.commentary.appended") {
         providerEventCounts.commentaryAppendAcks++;
         if (coordinator) {
-          try { coordinator.handle(event); } catch { guard.stop("delegation_error"); return; }
+          try { coordinator.handle(event); }
+          catch (error) { recordLocalError("runtime_delegation", error); guard.stop("delegation_error"); return; }
         }
         if (typeof event.client_event_id === "string" && runtimeResultAppendIds.has(event.client_event_id)) {
           const requestId = runtimeResultAppendIds.get(event.client_event_id);
@@ -616,7 +630,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
                   const submitted = coordinator.submitObservedTurn();
                   tracePlayback(submitted ? "application_turn_submitted" : "application_turn_no_fresh_text",
                     { playbackGateOpen: runtimePlaybackGateOpen });
-                } catch { guard.stop("delegation_error"); }
+                } catch (error) { recordLocalError("runtime_delegation", error); guard.stop("delegation_error"); }
               },
             }).attach(connection.receiver.speaking);
           }
@@ -707,7 +721,8 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
           playOutputAudio(input);
         } catch { guard.stop("output_decode_error"); }
       } else if (started && coordinator) {
-        try { coordinator.handle(event); } catch { guard.stop("delegation_error"); }
+        try { coordinator.handle(event); }
+        catch (error) { recordLocalError("runtime_delegation", error); guard.stop("delegation_error"); }
       }
       // Without an explicitly injected coordinator, transcript events are ignored.
     });
@@ -733,6 +748,31 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     client.removeListener("shardDisconnect", onShardDisconnect);
     client.removeListener("voiceStateUpdate", onVoiceStateUpdate);
   }
+  reportTelemetry("probe_finished", {
+    reason: guard.reason,
+    voiceReady,
+    started,
+    finalized,
+    latestUsageSeconds,
+    inputPackets,
+    outputChunks,
+    inputFramesSent,
+    inputAudioBytes,
+    maxInputPacketBytes,
+    peakQueueBytes,
+    outputSignalChunks,
+    playbackMilliseconds,
+    playbackGateOpen: runtimePlaybackGateOpen,
+    playbackGateAwaitingTranscript: runtimePlaybackGateAwaitingTranscript,
+    suppressedOutputChunks,
+    providerErrorCode: errorCode,
+    providerEventCounts,
+    voiceTransport: voiceTransportDebugCounts,
+    localErrors,
+    deliveryEvidence,
+    delegations: deliveryEvidence?.delegations || [],
+    runtimeWorkerShutdown: workerShutdownEvidence,
+  });
   return { reason: guard.reason, voiceReady, started, finalized, latestUsageSeconds, inputPackets, outputChunks, errorCode,
     inputFramesSent, inputAudioBytes, maxInputPacketBytes, peakQueueBytes, outputSignalChunks, playbackMilliseconds,
     playerStates: [...playerStates], localErrors, deliveryEvidence, runtimeWorkerShutdown: workerShutdownEvidence,

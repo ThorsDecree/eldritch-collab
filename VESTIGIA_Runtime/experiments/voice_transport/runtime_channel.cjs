@@ -55,14 +55,15 @@ const SCOPE_KEYS = ["channel_id", "guild_id", "participant_id", "provider", "res
 class RuntimeChannel {
   constructor({ child, identity, isAuthorized, readMembers, onFatal, heartbeatMs = 250,
     leaseMs = 1800, startupMs = 15000, requestMs = 10000, shutdownMs = 1800,
-    expectedBootstrapDigest, reviewRequest = () => false, reviewMs = Math.min(8000, requestMs) }) {
+    expectedBootstrapDigest, reviewRequest = () => false, reviewMs = Math.min(8000, requestMs),
+    onTelemetry = () => {} }) {
     const keys = ["sessionId", "guildId", "channelId", "participantId", "botId"];
     if (!identity || Object.keys(identity).length !== keys.length ||
         !keys.every((key) => typeof identity[key] === "string" && ID.test(identity[key])) ||
         identity.participantId === identity.botId || !child?.stdin || !child?.stdout ||
         typeof child.on !== "function" || typeof child.kill !== "function" ||
         ![isAuthorized, readMembers, onFatal].every((fn) => typeof fn === "function") ||
-        typeof reviewRequest !== "function" ||
+        typeof reviewRequest !== "function" || typeof onTelemetry !== "function" ||
         typeof expectedBootstrapDigest !== "string" || !/^[0-9a-f]{64}$/.test(expectedBootstrapDigest) ||
         !Number.isInteger(heartbeatMs) || heartbeatMs < 50 || heartbeatMs > 1000 ||
         !Number.isInteger(leaseMs) || leaseMs < heartbeatMs * 2 || leaseMs > 2000 ||
@@ -81,6 +82,7 @@ class RuntimeChannel {
     this.requestMs = requestMs;
     this.shutdownMs = shutdownMs;
     this.reviewRequest = reviewRequest;
+    this.onTelemetry = onTelemetry;
     this.reviewMs = reviewMs;
     this.expectedBootstrapDigest = expectedBootstrapDigest;
     this.readOnly = true;
@@ -239,6 +241,9 @@ class RuntimeChannel {
     if (message.type === "hello" && keys === "bootstrap_digest,type" &&
         message.bootstrap_digest === this.expectedBootstrapDigest && !this.hello) {
       this.hello = true;
+      this._telemetry("runtime_worker_hello", {
+        elapsedMs: Math.max(0, Math.round(performance.now() - this.startedAt)),
+      });
       this._heartbeat();
       return !this.closed;
     }
@@ -251,6 +256,7 @@ class RuntimeChannel {
       this.workerStages.push(message.stage);
       this.workerStageTimings.push({ stage: message.stage,
         elapsedMs: Math.max(0, Math.round(performance.now() - this.startedAt)) });
+      this._telemetry("runtime_worker_stage", this.workerStageTimings[this.workerStageTimings.length - 1]);
       return true;
     }
     if (message.type === "lease_ack" && keys === "sequence,type") {
@@ -265,6 +271,7 @@ class RuntimeChannel {
     if (message.type === "ready" && keys === "type" && !this.ready && this._leaseCurrent()) {
       this.ready = true;
       this.readyElapsedMs = Math.max(0, Math.round(performance.now() - this.startedAt));
+      this._telemetry("runtime_worker_ready", { elapsedMs: this.readyElapsedMs });
       clearTimeout(this.startupTimer);
       this.resolveReady();
       return true;
@@ -380,6 +387,7 @@ class RuntimeChannel {
   _fail(code = "runtime_channel_failure") {
     if (this.closed) return;
     this.failureCode = /^[A-Za-z0-9_.:-]{1,100}$/.test(code) ? code : "runtime_channel_failure";
+    this._telemetry("runtime_worker_failure", { failureCode: this.failureCode });
     this.close();
     try { this.onFatal(this.failureCode); } catch {}
   }
@@ -401,7 +409,12 @@ class RuntimeChannel {
       workerStageTimings: this.workerStageTimings.map((entry) => ({ ...entry })),
       failureCode: this.failureCode,
     };
+    this._telemetry("runtime_worker_shutdown", this.shutdownResult);
     this.resolveShutdown(this.shutdownResult);
+  }
+
+  _telemetry(event, details) {
+    try { this.onTelemetry(event, details); } catch {}
   }
 
   close() {
