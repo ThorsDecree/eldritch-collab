@@ -332,6 +332,7 @@ async function runPreparedCanary(prepared, {
   consentSignal = null,
   onParticipantActivity = null,
   onSessionStarted = null,
+  onTelemetry = () => {},
 } = {}) {
   const rl = sessionConsent ? null : createInterface({ input: stdin, output: stdout, terminal: true });
   try {
@@ -351,6 +352,13 @@ async function runPreparedCanary(prepared, {
       fail("invitation_session_consent_scope_mismatch");
     }
     if (sessionConsent) {
+      try { onTelemetry("canary_started", {
+        retentionEnabled: sessionConsent.retainTranscriptAndRoomHistory === true,
+        requestLimit: sessionGrantLimit,
+        modelCallLimit: runtime.limits.max_model_calls,
+        sessionSeconds: prepared.seconds,
+        approvalPolicy: prepared.runtimeApprovalPolicy,
+      }); } catch {}
       write(`Discord consent accepted for invitation ${sessionConsent.invitationId}; ` +
         `authorizing at most ${sessionGrantLimit} Runtime requests for ${prepared.seconds} seconds.\n`);
     }
@@ -409,6 +417,7 @@ async function runPreparedCanary(prepared, {
       launchWorker(args) { workerLaunches++; return launchWorker(args); },
       reviewRequest: reviewer.reviewRequest,
       channelOptions: buildRuntimeChannelOptions(config.runtime.reviewTimeoutMs),
+      onTelemetry,
     });
     const options = createLiveOptions(prepared);
     const result = await runLive(options, prepared.discordToken, prepared.apiKey, {
@@ -419,6 +428,7 @@ async function runPreparedCanary(prepared, {
       client: discordClient,
       onParticipantActivity,
       onSessionStarted,
+      onTelemetry,
       log: (message) => write(`${message}\n`),
     });
     return {

@@ -8,6 +8,7 @@ const {
   GatewayIntentBits, PermissionsBitField,
 } = require("discord.js");
 const { prepareCanary, runPreparedCanary } = require("./runtime_canary_operator.cjs");
+const { createVoiceSessionTelemetry } = require("./voice_session_telemetry.cjs");
 
 const POLL_MS = 250;
 function fail(code) {
@@ -179,11 +180,19 @@ async function main(args = process.argv.slice(2)) {
     }
 
     const controller = new AbortController();
-    const session = { invitationId: row.id, controller, idleTimer: null, promise: null };
+    const telemetry = createVoiceSessionTelemetry({ homePath: prepared.homePath });
+    telemetry.record("consent_approved", {
+      residentRetention: row.retain_transcript_and_room_history === 1,
+      humanRetention: retainTranscriptAndRoomHistory,
+    });
+    const session = { invitationId: row.id, controller, idleTimer: null, promise: null, telemetry };
     activeSession = session;
     const resetIdle = () => {
       clearTimeout(session.idleTimer);
-      session.idleTimer = setTimeout(() => controller.abort("idle_timeout"), prepared.idleSeconds * 1000);
+      session.idleTimer = setTimeout(() => {
+        telemetry.record("idle_timeout");
+        controller.abort("idle_timeout");
+      }, prepared.idleSeconds * 1000);
       session.idleTimer.unref?.();
     };
     try {
@@ -192,6 +201,8 @@ async function main(args = process.argv.slice(2)) {
         components: stopRows(row.id),
       });
     } catch {
+      telemetry.record("host_start_failed", { stage: "consent_card_update" });
+      telemetry.close();
       clearTimeout(session.idleTimer);
       activeSession = null;
       prompts.delete(row.id);
@@ -199,6 +210,8 @@ async function main(args = process.argv.slice(2)) {
       return;
     }
     if (!updateStatus(db, { invitationId: row.id, from: "human_approved", to: "session_started", expiryRequired: false })) {
+      telemetry.record("host_start_failed", { stage: "session_state_update" });
+      telemetry.close();
       controller.abort("consent_withdrawn");
       clearTimeout(session.idleTimer);
       activeSession = null;
@@ -206,6 +219,7 @@ async function main(args = process.argv.slice(2)) {
       await prompt.edit({ content: "The invitation could not enter the session state. No session started.", components: [] }).catch(() => {});
       return;
     }
+    telemetry.record("host_session_started");
 
     session.promise = (async () => {
       let result = null;
@@ -237,12 +251,24 @@ async function main(args = process.argv.slice(2)) {
             if (!bound) controller.abort("session_authority_failed");
             return bound;
           },
+          onTelemetry: (event, details) => telemetry.record(event, details),
           write: (line) => process.stdout.write(`[voice-canary] ${String(line).replace(/[\r\n]+/g, " ").slice(0, 1200)}\n`),
         });
         failure = !result.finalized;
-      } catch {
+      } catch (error) {
+        telemetry.record("canary_failed", {
+          name: typeof error?.name === "string" ? error.name : "Error",
+          code: typeof error?.code === "string" || Number.isInteger(error?.code)
+            ? String(error.code) : "unclassified",
+        });
         failure = true;
       } finally {
+        telemetry.record("session_finished", {
+          reason: result?.reason || (failure ? "canary_failed" : "completed"),
+          finalized: result?.finalized === true,
+          retentionEnabled: retainTranscriptAndRoomHistory,
+        });
+        telemetry.close();
         clearTimeout(session.idleTimer);
         updateStatus(db, {
           invitationId: row.id,
@@ -285,6 +311,7 @@ async function main(args = process.argv.slice(2)) {
         return;
       }
       await interaction.update({ content: "Consent withdrawn. Disconnecting and stopping the session.", components: [] });
+      activeSession.telemetry?.record("consent_withdrawn");
       activeSession.controller.abort("consent_withdrawn");
       return;
     }

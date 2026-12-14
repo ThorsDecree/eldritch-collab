@@ -14,9 +14,9 @@ const CHANNEL_OPTIONS = new Set(["heartbeatMs", "leaseMs", "startupMs", "request
  * This composition adds no Discord connection or provider credentials.
  */
 function createRuntimeDelegationFactory({ launchWorker, reviewRequest = () => false, onRuntimeResult = () => {},
-  settleMs = 400, channelOptions = {} } = {}) {
+  settleMs = 400, channelOptions = {}, onTelemetry = () => {} } = {}) {
   if (typeof launchWorker !== "function" || !Number.isInteger(settleMs) || settleMs < 0 || settleMs > 2000 ||
-      typeof reviewRequest !== "function" || typeof onRuntimeResult !== "function" ||
+      typeof reviewRequest !== "function" || typeof onRuntimeResult !== "function" || typeof onTelemetry !== "function" ||
       !channelOptions || typeof channelOptions !== "object" || Array.isArray(channelOptions) ||
       Object.keys(channelOptions).some((key) => !CHANNEL_OPTIONS.has(key))) {
     throw new Error("invalid_runtime_delegation_factory");
@@ -71,6 +71,7 @@ function createRuntimeDelegationFactory({ launchWorker, reviewRequest = () => fa
         ...channelOptions,
         reviewRequest,
         reviewMs: Math.min(child.voiceReviewTimeoutMs ?? 8000, channelOptions.requestMs ?? 10000),
+        onTelemetry,
         onFatal: (failureCode) => {
           failedDuringConstruction = true;
           const closeReason = failureCode === "worker_stop:budget_limit"
