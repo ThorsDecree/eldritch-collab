@@ -85,6 +85,8 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   const playerStates = new Set();
   const traceStartedAt = performance.now();
   const playbackTrace = [];
+  const maxPlaybackTraceEvents = 48;
+  let playbackTraceDropped = 0;
   const runtimeResultAppendIds = new Map();
   const runtimeReplyPromptIds = new Set();
   const runtimeAudioPreroll = [];
@@ -136,7 +138,6 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     }
   }
   function tracePlayback(event, details = {}) {
-    if (playbackTrace.length >= 48) return;
     const item = { event, elapsedMs: Math.max(0, Math.round(performance.now() - traceStartedAt)) };
     for (const key of ["from", "to", "playerState"]) {
       if (typeof details[key] === "string" && /^[A-Za-z_]{1,24}$/.test(details[key])) item[key] = details[key];
@@ -148,6 +149,11 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     }
     for (const key of ["resultAckEndMs", "latestOutputTranscriptStartMs"]) {
       if (Number.isSafeInteger(details[key]) && details[key] >= -1) item[key] = details[key];
+    }
+    // Keep the end of the session visible when the bounded event list fills.
+    if (playbackTrace.length >= maxPlaybackTraceEvents) {
+      playbackTrace.shift();
+      playbackTraceDropped++;
     }
     playbackTrace.push(item);
     reportTelemetry("probe_event", { probeEvent: event, ...item });
@@ -772,6 +778,8 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     deliveryEvidence,
     delegations: deliveryEvidence?.delegations || [],
     runtimeWorkerShutdown: workerShutdownEvidence,
+    playbackTrace: playbackTrace.map((event) => ({ ...event })),
+    playbackTraceDropped,
   });
   return { reason: guard.reason, voiceReady, started, finalized, latestUsageSeconds, inputPackets, outputChunks, errorCode,
     inputFramesSent, inputAudioBytes, maxInputPacketBytes, peakQueueBytes, outputSignalChunks, playbackMilliseconds,
@@ -779,7 +787,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     diagnostics: { providerEventCounts: { ...providerEventCounts },
       voiceTransport: { ...voiceTransportDebugCounts }, runtimePlaybackGateOpen,
       runtimePlaybackGateAwaitingTranscript, suppressedOutputChunks,
-      playbackTrace: playbackTrace.map((event) => ({ ...event })) } };
+      playbackTrace: playbackTrace.map((event) => ({ ...event })), playbackTraceDropped } };
 }
 
 async function main() {

@@ -86,6 +86,7 @@ function createRuntimeDelegationFactory({ launchWorker, reviewRequest = () => fa
         send,
         isAuthorized,
         onRuntimeResult: sessionOnRuntimeResult,
+        onTelemetry,
         settleMs,
       });
       if (failedDuringConstruction || isAuthorized() !== true) {

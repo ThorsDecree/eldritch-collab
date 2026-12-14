@@ -6,8 +6,9 @@ const { randomUUID } = require("node:crypto");
 
 const SCHEMA = "vestigia.voice-session-telemetry.v1";
 const FILE_PREFIX = "voice-session-telemetry-";
-const MAX_EVENTS = 256;
+const MAX_EVENTS = 512;
 const MAX_FILE_BYTES = 256 * 1024;
+const FINAL_EVENT_RESERVE_BYTES = 32 * 1024;
 const MAX_FILES = 32;
 const MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -33,6 +34,9 @@ const DETAIL_KEYS = new Set([
   "outputSignalDeltas", "decodedOutputPcmBytes", "queuedOutputChunks",
   "queuedOutputPcmBytes", "localPlaybackMilliseconds", "localPlaybackDurationObserved",
   "localPlayerStates", "heardByParticipant", "providerErrorCode", "workerLaunches",
+  "status", "outcome", "accepted", "requestNumber", "requestOrdinal", "attemptNumber",
+  "freshTranscriptFragments", "relevantTranscriptFragments", "resultUsable", "resultBytes",
+  "playbackTrace", "playbackTraceDropped", "droppedEvents",
 ]);
 
 function safeValue(value, depth = 0, key = null) {
@@ -87,6 +91,7 @@ function createVoiceSessionTelemetry({ homePath, now = () => new Date() } = {}) 
   let filePath = null;
   let eventCount = 0;
   let bytesWritten = 0;
+  let droppedEvents = 0;
   let unavailable = false;
   let warned = false;
   let closed = false;
@@ -110,8 +115,13 @@ function createVoiceSessionTelemetry({ homePath, now = () => new Date() } = {}) 
   }
 
   function record(event, details = {}) {
-    if (!filePath || unavailable || closed || eventCount >= MAX_EVENTS ||
-        typeof event !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(event)) return false;
+    if (!filePath || unavailable || closed || typeof event !== "string" ||
+        !/^[a-z][a-z0-9_]{0,63}$/.test(event)) return false;
+    const finalSummary = event === "probe_finished";
+    if (eventCount >= MAX_EVENTS - (finalSummary ? 0 : 1)) {
+      droppedEvents++;
+      return false;
+    }
     const timestamp = now();
     const item = {
       schema: SCHEMA,
@@ -119,11 +129,15 @@ function createVoiceSessionTelemetry({ homePath, now = () => new Date() } = {}) 
       timestamp: timestamp instanceof Date ? timestamp.toISOString() : new Date().toISOString(),
       elapsedMs: Math.max(0, Date.now() - startedAt),
       event,
-      details: safeValue(details) || {},
+      details: safeValue(finalSummary ? { ...details, droppedEvents } : details) || {},
     };
     const line = `${JSON.stringify(item)}\n`;
     const lineBytes = Buffer.byteLength(line, "utf8");
-    if (bytesWritten + lineBytes > MAX_FILE_BYTES) return false;
+    const byteLimit = finalSummary ? MAX_FILE_BYTES : MAX_FILE_BYTES - FINAL_EVENT_RESERVE_BYTES;
+    if (bytesWritten + lineBytes > byteLimit) {
+      droppedEvents++;
+      return false;
+    }
     try {
       fs.appendFileSync(filePath, line, { encoding: "utf8", mode: 0o600 });
       bytesWritten += lineBytes;

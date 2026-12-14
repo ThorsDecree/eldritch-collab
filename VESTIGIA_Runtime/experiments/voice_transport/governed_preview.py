@@ -25,7 +25,16 @@ def governed_preview(runtime: CoreRuntime, snapshot: dict[str, Any], *, governor
                      context_review: Callable[[VoiceRequestPreview], VoiceRequestGrant | None],
                      history_disclosure_allowed: Callable[[VoiceScope, tuple[VoiceEvidence, ...]], bool] | None = None,
                      history_lock: Any | None = None,
-                     model_route: str = "default", max_reads: int = 2) -> GovernedVoiceResult:
+                     model_route: str = "default", max_reads: int = 2,
+                     on_stage: Callable[[str], None] | None = None) -> GovernedVoiceResult:
+    def stage(name: str) -> None:
+        if on_stage is not None:
+            try:
+                on_stage(name)
+            except Exception:
+                pass
+
+    stage("input_validation")
     if not isinstance(governor, VoiceSessionGovernor) or not isinstance(snapshot, dict):
         raise ValueError("voice governor and snapshot are required")
     if (runtime.db.path.resolve() != governor.db.path.resolve() or
@@ -35,6 +44,7 @@ def governed_preview(runtime: CoreRuntime, snapshot: dict[str, Any], *, governor
     if (governor.consent.transcript_retention and governor.consent.room_history and
             (not callable(history_disclosure_allowed) or history_lock is None)):
         raise PermissionError("separate transcript and room-history policy hooks are required")
+    stage("evidence_snapshot")
     evidence = snapshot_to_evidence(governor.scope, snapshot)
     message = message_from_snapshot(governor.scope, snapshot, delegation_id=delegation_id)
 
@@ -61,6 +71,7 @@ def governed_preview(runtime: CoreRuntime, snapshot: dict[str, Any], *, governor
         audit_retention_consent=True, max_reads=max_reads,
         max_model_calls=governor.limits.model_calls_per_delegation,
     )
+    stage("governor_claim")
     claim = governor.claim(delegation_id)
     if claim.status == "duplicate":
         return GovernedVoiceResult("duplicate", previous_status=claim.previous_status)
@@ -80,9 +91,12 @@ def governed_preview(runtime: CoreRuntime, snapshot: dict[str, Any], *, governor
             )
 
     try:
+        stage("draft_preparation")
         preparation = runtime.prepare_voice_draft(message, authority=authority, model_route=model_route)
         preview = preparation.inspect()
+        stage("request_review")
         grant = context_review(preview)
+        stage("model_completion" if grant is not None else "request_review_denied")
         draft = runtime.complete_prepared_voice_draft(
             preparation, authority=authority, grant=grant
         )
@@ -92,6 +106,7 @@ def governed_preview(runtime: CoreRuntime, snapshot: dict[str, Any], *, governor
             # provider request remain separate evidence; neither establishes
             # that the draft was spoken.
             evidence_attempted = True
+            stage("history_persistence")
             persist_evidence()
     except BaseException:
         if preparation is not None:
@@ -113,8 +128,10 @@ def governed_preview(runtime: CoreRuntime, snapshot: dict[str, Any], *, governor
             pass
         raise
     if not governor.is_session_active():
+        stage("governor_finish")
         governor.finish(delegation_id, "suppressed")
         return GovernedVoiceResult("suppressed")
+    stage("governor_finish")
     governor.finish(delegation_id, "completed")
     if not governor.is_session_active():
         return GovernedVoiceResult("suppressed")
