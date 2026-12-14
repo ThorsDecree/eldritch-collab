@@ -982,46 +982,50 @@ def run_discord(
             elif runtime.state in {RuntimeState.DORMANT.value, RuntimeState.ARCHIVED.value}:
                 voice_invitation_gate_reason = "runtime_inactive"
             else:
-                voice_states = getattr(message.guild, "voice_states", {}) or {}
-                participant_voice_state = next(
-                    (
-                        state
-                        for member_id, state in voice_states.items()
-                        if str(member_id) == user_id
-                    ),
-                    None,
+                # discord.py exposes voice-state membership on the voice channel,
+                # not on Guild. Use that public mapping as the shared presence source.
+                target_voice_channel = message.guild.get_channel(
+                    int(voice_invitation_voice_channel)
                 )
-                if participant_voice_state is None:
-                    participant_voice_state = getattr(message.author, "voice", None)
-                current_voice_channel = str(
-                    getattr(getattr(participant_voice_state, "channel", None), "id", "") or ""
-                )
-                voice_members = {
-                    str(member_id)
-                    for member_id, state in voice_states.items()
-                    if str(getattr(getattr(state, "channel", None), "id", "") or "")
-                    == voice_invitation_voice_channel
-                }
-                if participant_voice_state is None:
-                    voice_invitation_gate_reason = "participant_voice_state_missing"
-                elif current_voice_channel != voice_invitation_voice_channel:
-                    voice_invitation_gate_reason = "participant_not_in_target_voice_channel"
-                elif user_id not in voice_members:
-                    voice_invitation_gate_reason = "participant_missing_from_guild_voice_states"
-                elif voice_members != {user_id}:
-                    voice_invitation_gate_reason = "voice_room_not_exclusive"
+                voice_states = getattr(target_voice_channel, "voice_states", None)
+                if voice_states is None:
+                    voice_invitation_gate_reason = "target_voice_channel_unavailable"
                 else:
-                    voice_invitation = await asyncio.to_thread(
-                        runtime.house.voice_invitations.create,
-                        guild_id=str(message.guild.id),
-                        invite_channel_id=channel_id,
-                        voice_channel_id=voice_invitation_voice_channel,
-                        participant_id=user_id,
-                        resident_bot_id=str(client.user.id if client.user else ""),
-                        message_id=str(message.id),
-                        expires_seconds=voice_invitation_expiry,
+                    participant_voice_state = next(
+                        (
+                            state
+                            for member_id, state in voice_states.items()
+                            if str(member_id) == user_id
+                        ),
+                        None,
                     )
-                    voice_invitation_gate_reason = "invitation_created"
+                    current_voice_channel = str(
+                        getattr(
+                            getattr(participant_voice_state, "channel", None),
+                            "id",
+                            "",
+                        )
+                        or ""
+                    )
+                    voice_members = {str(member_id) for member_id in voice_states}
+                    if participant_voice_state is None:
+                        voice_invitation_gate_reason = "participant_voice_state_missing"
+                    elif current_voice_channel != voice_invitation_voice_channel:
+                        voice_invitation_gate_reason = "participant_not_in_target_voice_channel"
+                    elif voice_members != {user_id}:
+                        voice_invitation_gate_reason = "voice_room_not_exclusive"
+                    else:
+                        voice_invitation = await asyncio.to_thread(
+                            runtime.house.voice_invitations.create,
+                            guild_id=str(message.guild.id),
+                            invite_channel_id=channel_id,
+                            voice_channel_id=voice_invitation_voice_channel,
+                            participant_id=user_id,
+                            resident_bot_id=str(client.user.id if client.user else ""),
+                            message_id=str(message.id),
+                            expires_seconds=voice_invitation_expiry,
+                        )
+                        voice_invitation_gate_reason = "invitation_created"
         if trigger["kind"] == "ignored":
             return
         listening_event_id: str | None = None
