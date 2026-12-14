@@ -24,9 +24,8 @@ function fixture(t) {
   fs.mkdirSync(homePath, { recursive: true });
   const envFile = path.join(installRoot, ".env");
   fs.writeFileSync(envFile,
-    "OPENAI_API_KEY=\"sk-proj-fixture_01234567890123456789\" # fixture only\n", "utf8");
-  const botTokenFile = path.join(root, "discord-token.txt");
-  fs.writeFileSync(botTokenFile, "discord-fixture-token-012345678901234567890123456789", "utf8");
+    "OPENAI_API_KEY=\"sk-proj-fixture_01234567890123456789\" # fixture only\n" +
+    "DISCORD_BOT_TOKEN=discord-fixture-token-012345678901234567890123456789\n", "utf8");
 
   const profile = {
     schemaVersion: 1,
@@ -53,7 +52,7 @@ function fixture(t) {
     schemaVersion: 1,
     discord: { guildId: "100000000000000001", channelId: "100000000000000002",
       inviteChannelId: "100000000000000004", participantId: "100000000000000003",
-      residentBotId: "100000000000000005", botTokenFile },
+      residentBotId: "100000000000000005" },
     openai: { projectId: "proj_fixture_12345678" },
     voice: { profileFile, bindingId: "fixture-binding" },
     runtime: {

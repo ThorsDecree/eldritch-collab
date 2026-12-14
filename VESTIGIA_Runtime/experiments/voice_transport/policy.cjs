@@ -3,7 +3,7 @@
 const ID = /^[0-9]{17,20}$/;
 const MODES = new Set(["send", "receive"]);
 
-function parseArgs(args, { maxSeconds = 80 } = {}) {
+function parseArgs(args, { maxSeconds = 80, requireTestBot = true } = {}) {
   const result = {};
   const names = new Set(["mode", "guild", "channel", "participant", "seconds"]);
   for (let i = 0; i < args.length; i++) {
@@ -23,8 +23,8 @@ function parseArgs(args, { maxSeconds = 80 } = {}) {
     }
     result[key] = args[++i];
   }
-  if (!result.consent || !result["test-bot"]) {
-    throw new Error("--consent and --test-bot are both required");
+  if (!result.consent || (requireTestBot && !result["test-bot"])) {
+    throw new Error(requireTestBot ? "--consent and --test-bot are both required" : "--consent is required");
   }
   if (!MODES.has(result.mode)) throw new Error("--mode must be send or receive");
   for (const key of ["guild", "channel", "participant"]) {

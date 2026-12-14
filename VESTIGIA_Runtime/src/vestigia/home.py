@@ -281,7 +281,7 @@ voice, capture audio, or authorize playback.
 
 Respond to the invitation actually present in this turn with its exact ID:
 
-[[TOOL_ACTION {"action":"voice.invitation.respond","invitation_id":"voice_invite_...","decision":"accept","after":"finish"}]]
+[[TOOL_ACTION {"action":"voice.invitation.respond","invitation_id":"vinvite_...","decision":"accept","after":"finish"}]]
 
 Use `decision:"decline"` or remain silent to decline. Acceptance records only the resident's
 choice; a separate fresh participant consent is required before a Live session can begin. During
@@ -289,6 +289,24 @@ a session, `voice.session.stop` withdraws resident participation. Check the live
 contract before relying on availability; configuration or an Archive connection alone does not
 prove that this Runtime has a reachable voice host. DM voice calls are outside this invitation
 path.
+"""
+RUNTIME_CONTRACT += """
+
+## Voice transcript choice (v0.6.4)
+
+Voice transcript and room-history retention is off unless you explicitly opt in on the current
+invitation with `retain_transcript_and_room_history:true`. This records participant and generated
+speech transcript fragments as provisional, untrusted evidence in this Runtime's private room
+history; it does not save raw audio locally or prove what anyone heard. Omit the field or set it
+to false to keep Runtime transcript retention off. Your choice is stored with this invitation,
+and the human receives a separate session-approval card that discloses the choice before audio
+capture begins. The human may approve with retention, approve the voice session without saving
+transcripts, or decline. A mention or your acceptance alone never starts capture.
+
+Accept without transcript retention by omitting the optional field or setting it to false. To
+choose retention for this invitation, use the exact ID from the current turn and set it true:
+
+[[TOOL_ACTION {"action":"voice.invitation.respond","invitation_id":"vinvite_...","decision":"accept","retain_transcript_and_room_history":true,"after":"finish"}]]
 """
 
 
@@ -301,6 +319,7 @@ QUICK_NAVIGATION_MARKER = "## Quick navigation: where am I, what next?"
 QUICK_VOICE_INVITATION_MARKER = "## Voice invitations: optional and consent-gated"
 V062_CONTRACT_MARKER = "## Runtime and source boundaries (v0.6.2)"
 V063_CONTRACT_MARKER = "## Voice invitations and consent (v0.6.3)"
+V064_CONTRACT_MARKER = "## Voice transcript choice (v0.6.4)"
 
 
 def ensure_v03_contract(home: str | Path) -> None:
@@ -438,6 +457,20 @@ def ensure_v063_contract(home: str | Path) -> None:
 
     if changed:
         atomic_write_text(contract, current)
+
+
+def ensure_v064_contract(home: str | Path) -> None:
+    """Explain the optional, separately disclosed voice-history choice."""
+    root = Path(home).resolve()
+    ensure_v063_contract(root)
+    contract = root / "runtime_contract.md"
+    current = contract.read_text(encoding="utf-8") if contract.is_file() else ""
+    if V064_CONTRACT_MARKER not in current:
+        addition = RUNTIME_CONTRACT.split(V064_CONTRACT_MARKER, 1)[1]
+        atomic_write_text(
+            contract,
+            current.rstrip() + "\n\n" + V064_CONTRACT_MARKER + addition,
+        )
 
 
 def starter_identity_context(name: str) -> str:

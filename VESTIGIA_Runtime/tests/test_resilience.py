@@ -27,6 +27,7 @@ from vestigia.home import (
     QUICK_VOICE_INVITATION_MARKER,
     V062_CONTRACT_MARKER,
     V063_CONTRACT_MARKER,
+    V064_CONTRACT_MARKER,
     initialize_home,
 )
 from vestigia.house_tools import HousePort
@@ -47,6 +48,7 @@ CONTRACT_MARKERS = [
     V061_CONTRACT_MARKER,
     V062_CONTRACT_MARKER,
     V063_CONTRACT_MARKER,
+    V064_CONTRACT_MARKER,
 ]
 
 
@@ -75,7 +77,7 @@ def _truncate_contract(home: Path, marker: str | None) -> None:
         index = CONTRACT_MARKERS.index(marker)
         if index + 1 < len(CONTRACT_MARKERS):
             text = text.split(CONTRACT_MARKERS[index + 1], 1)[0].rstrip() + "\n"
-    if marker not in (V062_CONTRACT_MARKER, V063_CONTRACT_MARKER):
+    if marker not in (V062_CONTRACT_MARKER, V063_CONTRACT_MARKER, V064_CONTRACT_MARKER):
         for quick_marker in (QUICK_NAVIGATION_MARKER, QUICK_VOICE_INVITATION_MARKER):
             start = text.find(quick_marker)
             end = text.find("\n## Resident bell creation", start) if start >= 0 else -1

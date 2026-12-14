@@ -11,7 +11,8 @@ const { createRuntimeDelegationFactory } = require("./runtime_delegation.cjs");
 const { createRuntimeWorkerLauncher } = require("./runtime_worker_launcher.cjs");
 
 const CONFIG_KEYS = ["schemaVersion", "discord", "openai", "voice", "runtime", "session"];
-const DISCORD_KEYS = ["guildId", "channelId", "inviteChannelId", "participantId", "residentBotId", "botTokenFile"];
+const DISCORD_KEYS = ["guildId", "channelId", "inviteChannelId", "participantId", "residentBotId"];
+const LEGACY_DISCORD_KEYS = ["botTokenFile"];
 const OPENAI_KEYS = ["projectId"];
 const VOICE_KEYS = ["profileFile", "bindingId"];
 const RUNTIME_KEYS = ["pythonExecutable", "installRoot", "homePath", "envFile", "runtimeId",
@@ -98,28 +99,22 @@ function inside(root, selected) {
   return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
-function readSecretFile(filePath, code, pattern) {
-  const value = readUtf8(filePath, 16 * 1024, code).trim();
-  if (!pattern.test(value)) fail(code);
-  return value;
-}
-
-function readOpenAiKey(envPath) {
+function readRuntimeEnvSecret(envPath, key, code, pattern) {
   const text = readUtf8(envPath, 2 * 1024 * 1024, "runtime_env_unreadable");
   const values = [];
   for (const line of text.split(/\r?\n/)) {
-    const match = line.match(/^\s*(?:export\s+)?OPENAI_API_KEY\s*=\s*(.*?)\s*$/);
-    if (!match) continue;
-    let value = match[1];
+    const match = line.match(/^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
+    if (!match || match[1] !== key) continue;
+    let value = match[2];
     if (value.startsWith("\"") || value.startsWith("'")) {
       const quote = value[0];
       const end = value.indexOf(quote, 1);
-      if (end < 0 || !/^(?:\s+#.*)?$/.test(value.slice(end + 1))) fail("runtime_api_key_unavailable");
+      if (end < 0 || !/^(?:\s+#.*)?$/.test(value.slice(end + 1))) fail(code);
       value = value.slice(1, end);
     } else value = value.replace(/\s+#.*$/, "").trim();
     values.push(value);
   }
-  if (values.length !== 1 || !/^[A-Za-z0-9._-]{20,512}$/.test(values[0])) fail("runtime_api_key_unavailable");
+  if (values.length !== 1 || !pattern.test(values[0])) fail(code);
   return values[0];
 }
 
@@ -191,7 +186,7 @@ function prepareCanary(configPath) {
   catch (error) { if (error?.code) throw error; fail("invalid_operator_config_json"); }
   exactKeys(config, CONFIG_KEYS, "invalid_operator_config_shape");
   if (config.schemaVersion !== 1) fail("unsupported_operator_config_version");
-  exactKeys(config.discord, DISCORD_KEYS, "invalid_discord_config");
+  exactKeysWithOptional(config.discord, DISCORD_KEYS, LEGACY_DISCORD_KEYS, "invalid_discord_config");
   exactKeys(config.openai, OPENAI_KEYS, "invalid_openai_config");
   exactKeys(config.voice, VOICE_KEYS, "invalid_voice_config");
   exactKeys(config.runtime, RUNTIME_KEYS, "invalid_runtime_config");
@@ -226,9 +221,8 @@ function prepareCanary(configPath) {
   const envFile = resolveConfiguredPath(configDir, runtime.envFile, "runtime_env_unavailable", "file");
   if (!inside(installRoot, homePath) || !inside(installRoot, envFile)) fail("runtime_paths_outside_install_root");
   const profilePath = resolveConfiguredPath(configDir, config.voice.profileFile, "voice_profile_unreadable", "file");
-  const botTokenFile = resolveConfiguredPath(configDir, config.discord.botTokenFile, "discord_token_unavailable", "file");
-  const apiKey = readOpenAiKey(envFile);
-  const discordToken = readSecretFile(botTokenFile, "discord_token_unavailable", /^[A-Za-z0-9._=-]{30,512}$/);
+  const apiKey = readRuntimeEnvSecret(envFile, "OPENAI_API_KEY", "runtime_api_key_unavailable", /^[A-Za-z0-9._-]{20,512}$/);
+  const discordToken = readRuntimeEnvSecret(envFile, "DISCORD_BOT_TOKEN", "discord_token_unavailable", /^[A-Za-z0-9._=-]{30,512}$/);
   const liveSessionSettings = buildRuntimeVoiceSettings(profilePath,
     requireText(config.voice.bindingId, "invalid_voice_binding_id", 128), runtime.residentId);
   validateArchiveFiles(runtime.archiveFiles);
@@ -241,7 +235,7 @@ function prepareCanary(configPath) {
 
   return {
     config, configDir, projectId, seconds, budgetCents, idleSeconds, runtimeApprovalPolicy, sessionGrantLimit, apiKey, discordToken,
-    liveSessionSettings, profilePath, botTokenFile, pythonExecutable, installRoot, homePath, envFile,
+    liveSessionSettings, profilePath, pythonExecutable, installRoot, homePath, envFile,
   };
 }
 
@@ -323,7 +317,7 @@ function createLiveOptions(prepared) {
     "--participant", config.discord.participantId,
     "--seconds", String(seconds),
     "--budget-cents", String(budgetCents),
-    "--consent", "--test-bot", "--external-consent",
+    "--consent", "--external-consent",
     "--voice-profile", profilePath,
     "--voice-binding", config.voice.bindingId,
   ]);
@@ -351,7 +345,9 @@ async function runPreparedCanary(prepared, {
         sessionConsent.voiceChannelId !== prepared.config.discord.channelId ||
         sessionConsent.participantId !== prepared.config.discord.participantId ||
         sessionConsent.residentId !== runtime.residentId ||
-        sessionConsent.roomId !== runtime.roomId)) {
+        sessionConsent.roomId !== runtime.roomId ||
+        (Object.hasOwn(sessionConsent, "retainTranscriptAndRoomHistory") &&
+          typeof sessionConsent.retainTranscriptAndRoomHistory !== "boolean"))) {
       fail("invitation_session_consent_scope_mismatch");
     }
     if (sessionConsent) {
@@ -364,7 +360,7 @@ async function runPreparedCanary(prepared, {
       ? `I CONSENT TO LIVE VOICE TEST AND APPROVE ${requestCountPhrase} RUNTIME REQUEST${sessionGrantLimit === 1 ? "" : "S"}`
       : "I CONSENT TO LIVE VOICE TEST";
     if (!sessionConsent) write("\nLIVE CANARY CONSENT\n" +
-      `A dedicated test bot will join the configured private voice channel for up to ${prepared.seconds} seconds. ` +
+      `The configured resident bot will join the private voice channel for up to ${prepared.seconds} seconds. ` +
       "Your microphone audio goes to OpenAI Live; approved Runtime requests go to the provider configured in the selected Runtime. " +
       "The saved AI-generated voice will speak Runtime replies. Runtime transcript and room-history persistence are disabled; " +
       "session audit metadata is enabled. The provider may retain data under its own controls: store:false is not Zero Data Retention. " +
@@ -387,8 +383,8 @@ async function runPreparedCanary(prepared, {
       external_audio_processing: true,
       backend_inference: true,
       audit_retention: true,
-      transcript_retention: false,
-      room_history: false,
+      transcript_retention: sessionConsent?.retainTranscriptAndRoomHistory === true,
+      room_history: sessionConsent?.retainTranscriptAndRoomHistory === true,
     };
     const launchWorker = createRuntimeWorkerLauncher({
       pythonExecutable: prepared.pythonExecutable,

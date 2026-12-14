@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { parseLiveArgs, InputQueue, AudioPacer, sessionStart, buildLiveVoiceInstructions } = require("../live_policy.cjs");
-const base = ["--guild", "100000000000000001", "--channel", "100000000000000002", "--participant", "100000000000000003", "--consent", "--test-bot", "--external-consent"];
+const base = ["--guild", "100000000000000001", "--channel", "100000000000000002", "--participant", "100000000000000003", "--consent", "--external-consent"];
 
 test("Live requires separate external consent and a duration within the allowance", () => {
   const opts = parseLiveArgs([...base, "--seconds", "20", "--budget-cents", "3"]);

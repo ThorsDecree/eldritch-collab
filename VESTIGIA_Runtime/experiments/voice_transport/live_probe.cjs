@@ -368,7 +368,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     }
     setupStage = "gateway_ready";
     await whileActive(ready, guard);
-    if (!client.user || client.user.id === options.participant) throw new Error("invalid_test_bot");
+    if (!client.user || client.user.id === options.participant) throw new Error("invalid_discord_bot_identity");
     setupStage = "guild_fetch";
     guild = await whileActive(client.guilds.fetch(options.guild), guard);
     setupStage = "channel_fetch";
@@ -746,8 +746,8 @@ async function main() {
   let options;
   try { options = parseLiveArgs(process.argv.slice(2)); }
   catch (error) { console.error(`Invalid arguments: ${error.message}`); process.exitCode = 2; return; }
-  const discordToken = process.env.VOICE_TEST_TOKEN, apiKey = process.env.OPENAI_API_KEY;
-  if (!discordToken || !apiKey) { console.error("Set VOICE_TEST_TOKEN and OPENAI_API_KEY in the process environment."); process.exitCode = 2; return; }
+  const discordToken = process.env.DISCORD_BOT_TOKEN, apiKey = process.env.OPENAI_API_KEY;
+  if (!discordToken || !apiKey) { console.error("Set DISCORD_BOT_TOKEN and OPENAI_API_KEY in the process environment."); process.exitCode = 2; return; }
   let liveSessionSettings = null;
   try { liveSessionSettings = loadLiveVoiceSettings(options); }
   catch (error) {

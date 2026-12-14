@@ -32,7 +32,7 @@ function assertInvitationMatches(row, prepared, hostBotId) {
     row.voice_channel_id === config.discord.channelId &&
     row.participant_id === config.discord.participantId &&
     row.resident_bot_id === config.discord.residentBotId &&
-    row.resident_bot_id !== hostBotId && row.decision === "accept";
+    row.resident_bot_id === hostBotId && row.decision === "accept";
 }
 
 function isParticipantAlone(guild, voiceChannelId, participantId) {
@@ -60,17 +60,34 @@ function updateStatus(db, { invitationId, from, to, expiryRequired = true }) {
   return Number(result.changes) === 1;
 }
 
+function approveInvitation(db, invitationId, retainTranscriptAndRoomHistory) {
+  if (typeof retainTranscriptAndRoomHistory !== "boolean") return false;
+  const now = new Date().toISOString();
+  const result = db.prepare(
+    `UPDATE runtime_voice_invitations
+     SET status='human_approved', human_retain_transcript_and_room_history=?, updated_at=?
+     WHERE id=? AND status='awaiting_human' AND julianday(expires_at)>julianday(?)`,
+  ).run(Number(retainTranscriptAndRoomHistory), now, invitationId, now);
+  return Number(result.changes) === 1;
+}
+
 function makeCustomId(action, invitationId) {
   return `vestigia-voice:${action}:${invitationId}`;
 }
 
-function consentRows(invitationId) {
-  return [new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(makeCustomId("accept", invitationId))
-      .setLabel("Allow this voice session").setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId(makeCustomId("decline", invitationId))
-      .setLabel("Decline").setStyle(ButtonStyle.Secondary),
-  )];
+function consentRows(invitationId, residentOptedInToRetention) {
+  const buttons = residentOptedInToRetention
+    ? [
+        new ButtonBuilder().setCustomId(makeCustomId("accept-retain", invitationId))
+          .setLabel("Allow & save transcript").setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(makeCustomId("accept-no-retention", invitationId))
+          .setLabel("Allow without transcript saving").setStyle(ButtonStyle.Secondary),
+      ]
+    : [new ButtonBuilder().setCustomId(makeCustomId("accept", invitationId))
+        .setLabel("Allow voice session").setStyle(ButtonStyle.Success)];
+  buttons.push(new ButtonBuilder().setCustomId(makeCustomId("decline", invitationId))
+    .setLabel("Decline").setStyle(ButtonStyle.Secondary));
+  return [new ActionRowBuilder().addComponents(...buttons)];
 }
 
 function stopRows(invitationId) {
@@ -80,17 +97,21 @@ function stopRows(invitationId) {
   )];
 }
 
-function consentText(prepared, participantId) {
+function consentText(prepared, row) {
   const { config, seconds, budgetCents } = prepared;
   const requestLimit = prepared.sessionGrantLimit;
-  return `<@${participantId}> — Liora explicitly accepted your voice invitation. ` +
+  const retainTranscriptAndRoomHistory = row.retain_transcript_and_room_history === 1;
+  const retentionNotice = retainTranscriptAndRoomHistory
+    ? "Liora opted in to transcript/history retention. You may allow with that retention, allow the voice session without saving transcripts, or decline. If retained, participant and generated-speech transcripts become provisional/untrusted evidence in the Runtime's private room history; raw audio is not saved locally and transcripts do not prove what anyone heard. "
+    : "Liora did not opt in to transcript/history retention, so no voice transcript evidence will be saved. You may allow the voice session or decline. ";
+  return `<@${row.participant_id}> — Liora explicitly accepted your voice invitation. ` +
     `This is a separate, optional approval for one session of up to ${seconds} seconds. ` +
     `If you allow it, your microphone audio will be sent to OpenAI Live, and each spoken turn's ` +
     `Live transcript will be sent to the selected Runtime (${config.runtime.runtimeId} / ` +
     `${config.runtime.residentId} / ${config.runtime.roomId}) for up to ${requestLimit} Runtime request${requestLimit === 1 ? "" : "s"}. ` +
+    retentionNotice +
     `The invitation and Runtime choice are ordinary text turns and may remain in normal chat history. ` +
-    `Voice transcript and room-history persistence are disabled for this canary; provider-side ` +
-    `retention may still apply, and store:false does not mean Zero Data Retention. ` +
+    `OpenAI/provider-side retention may still apply; store:false does not mean Zero Data Retention. ` +
     `The exact Runtime request preview will not be shown during speech; approval covers only this bounded session. ` +
     `The estimated usage ceiling is ${budgetCents} cents, not a provider-side guarantee. ` +
     `The session stops at its time limit, after ${prepared.idleSeconds} seconds without participant speech, ` +
@@ -143,7 +164,7 @@ async function main(args = process.argv.slice(2)) {
   process.once("SIGTERM", stopProcess);
   if (process.platform === "win32") process.once("SIGBREAK", stopProcess);
 
-  async function beginSession(row, prompt, interaction) {
+  async function beginSession(row, prompt, interaction, retainTranscriptAndRoomHistory) {
     const guild = client.guilds.cache.get(row.guild_id);
     if (!isParticipantAlone(guild, row.voice_channel_id, row.participant_id)) {
       updateStatus(db, { invitationId: row.id, from: "awaiting_human", to: "session_failed", expiryRequired: false });
@@ -151,7 +172,7 @@ async function main(args = process.argv.slice(2)) {
       await interaction.update({ content: "No session started: the configured voice room no longer has exactly one participant.", components: [] });
       return;
     }
-    if (!updateStatus(db, { invitationId: row.id, from: "awaiting_human", to: "human_approved" })) {
+    if (!approveInvitation(db, row.id, retainTranscriptAndRoomHistory)) {
       prompts.delete(row.id);
       await interaction.update({ content: "This invitation expired or was already resolved. No session started.", components: [] });
       return;
@@ -167,7 +188,7 @@ async function main(args = process.argv.slice(2)) {
     };
     try {
       await interaction.update({
-        content: "Consent recorded. Connecting to the private voice room now; use the button below to withdraw consent at any time.",
+        content: `Consent recorded${retainTranscriptAndRoomHistory ? "; transcript/history retention is enabled" : "; transcript/history retention is off"}. Connecting to the private voice room now; use the button below to withdraw consent at any time.`,
         components: stopRows(row.id),
       });
     } catch {
@@ -201,6 +222,7 @@ async function main(args = process.argv.slice(2)) {
             participantId: row.participant_id,
             residentId: row.resident_id,
             roomId: row.room_id,
+            retainTranscriptAndRoomHistory,
           },
           onParticipantActivity: resetIdle,
           onSessionStarted: (sessionId) => {
@@ -232,7 +254,10 @@ async function main(args = process.argv.slice(2)) {
         prompts.delete(row.id);
         const detail = result ? ` Session ended: ${result.reason}.` : " Session ended before a summary was available.";
         try {
-          await prompt.edit({ content: `Voice session finished.${detail} Transcript and room-history persistence were disabled for this canary.`, components: [] });
+          const retentionDetail = retainTranscriptAndRoomHistory
+            ? " Transcript and provisional voice-evidence retention was enabled for the Runtime room history as separately approved."
+            : " Transcript and room-history persistence were not enabled.";
+          await prompt.edit({ content: `Voice session finished.${detail}${retentionDetail}`, components: [] });
         } catch {}
       }
     })();
@@ -240,7 +265,7 @@ async function main(args = process.argv.slice(2)) {
 
   async function onInteraction(interaction) {
     if (!interaction.isButton()) return;
-    const match = interaction.customId.match(/^vestigia-voice:(accept|decline|stop):(vinvite_[A-Za-z0-9_-]{8,128})$/);
+    const match = interaction.customId.match(/^vestigia-voice:(accept|accept-retain|accept-no-retention|decline|stop):(vinvite_[A-Za-z0-9_-]{8,128})$/);
     if (!match) return;
     const [, action, invitationId] = match;
     const row = db.prepare("SELECT * FROM runtime_voice_invitations WHERE id=?").get(invitationId);
@@ -276,7 +301,11 @@ async function main(args = process.argv.slice(2)) {
       await interaction.update({ content: "Declined. No voice connection or microphone capture was started.", components: [] });
       return;
     }
-    await beginSession(row, prompt, interaction);
+    if (action === "accept-retain" && row.retain_transcript_and_room_history !== 1) {
+      await interaction.reply({ content: "Transcript retention was not enabled by the resident for this invitation.", ephemeral: true });
+      return;
+    }
+    await beginSession(row, prompt, interaction, action === "accept-retain");
   }
 
   async function inviteHuman(row) {
@@ -306,8 +335,8 @@ async function main(args = process.argv.slice(2)) {
     if (!updateStatus(db, { invitationId: row.id, from: "resident_accepted", to: "awaiting_human" })) return;
     try {
       const prompt = await inviteChannel.send({
-        content: consentText(prepared, row.participant_id),
-        components: consentRows(row.id),
+        content: consentText(prepared, row),
+        components: consentRows(row.id, row.retain_transcript_and_room_history === 1),
         allowedMentions: { users: [row.participant_id], repliedUser: false },
       });
       prompts.set(row.id, prompt);
@@ -356,8 +385,8 @@ async function main(args = process.argv.slice(2)) {
     client.on(Events.InteractionCreate, (interaction) => { void onInteraction(interaction).catch(() => {}); });
     client.on(Events.Error, () => process.stderr.write("[voice-invitation-host] discord_gateway_error\n"));
     await client.login(prepared.discordToken);
-    if (!client.user || client.user.id === prepared.config.discord.residentBotId) {
-      fail("voice_host_requires_dedicated_test_bot");
+    if (!client.user || client.user.id !== prepared.config.discord.residentBotId) {
+      fail("voice_host_identity_mismatch");
     }
     await client.guilds.fetch(prepared.config.discord.guildId);
     process.stdout.write("[voice-invitation-host] ready\n");
@@ -379,4 +408,4 @@ async function main(args = process.argv.slice(2)) {
 }
 
 if (require.main === module) void main();
-module.exports = { main, parseArgs, assertInvitationMatches, isParticipantAlone, isWithin, updateStatus };
+module.exports = { main, parseArgs, assertInvitationMatches, isParticipantAlone, isWithin, updateStatus, approveInvitation };
