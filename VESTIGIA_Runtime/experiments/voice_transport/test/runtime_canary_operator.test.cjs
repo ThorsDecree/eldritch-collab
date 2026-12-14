@@ -107,23 +107,24 @@ test("preflight accepts the authorized 40-second, four-cent session ceiling", (t
   assert.equal(prepared.runtimeApprovalPolicy, "one_request_per_session");
 });
 
-test("preflight accepts an 80-second, eight-cent two-request session grant", (t) => {
+test("preflight accepts the 20-minute, 110-cent bounded session ceiling", (t) => {
   const item = fixture(t);
-  item.config.session = { seconds: 80, budgetCents: 8,
-    runtimeApprovalPolicy: "two_requests_per_session" };
+  item.config.session = { seconds: 1200, budgetCents: 110,
+    runtimeApprovalPolicy: "bounded_session" };
   item.config.runtime.limits = { ...item.config.runtime.limits,
-    duration_seconds: 80, max_delegations: 2, max_model_calls: 2,
-    model_calls_per_delegation: 1, allowance_microusd: 80000,
+    duration_seconds: 1200, max_delegations: 90, max_model_calls: 90,
+    model_calls_per_delegation: 1, allowance_microusd: 1100000,
     voice_finalization_reserve_seconds: 5 };
   fs.writeFileSync(item.configPath, JSON.stringify(item.config), "utf8");
   const prepared = prepareCanary(item.configPath);
-  assert.equal(prepared.seconds, 80);
-  assert.equal(prepared.budgetCents, 8);
-  assert.equal(prepared.runtimeApprovalPolicy, "two_requests_per_session");
+  assert.equal(prepared.seconds, 1200);
+  assert.equal(prepared.budgetCents, 110);
+  assert.equal(prepared.runtimeApprovalPolicy, "bounded_session");
+  assert.equal(prepared.sessionGrantLimit, 90);
 
-  item.config.runtime.limits.max_model_calls = 1;
+  item.config.runtime.limits.max_model_calls = 89;
   fs.writeFileSync(item.configPath, JSON.stringify(item.config), "utf8");
-  assert.throws(() => prepareCanary(item.configPath), /session_grant_requires_two_runtime_requests/);
+  assert.throws(() => prepareCanary(item.configPath), /session_grant_requires_bounded_runtime_requests/);
 });
 
 test("preflight rejects an explicit null approval policy instead of treating it as the default", (t) => {
@@ -278,9 +279,12 @@ test("session-grant mode requires its distinct consent phrase before starting Li
   assert.match(output.join(""), /fixture-runtime \/ fixture-resident \/ fixture-room/);
 });
 
-test("two-request session grant requires its explicit bounded consent phrase", async (t) => {
+test("bounded session grant requires its explicit consent phrase", async (t) => {
   const item = fixture(t);
-  item.config.session.runtimeApprovalPolicy = "two_requests_per_session";
+  item.config.session = { seconds: 1200, budgetCents: 110, idleSeconds: 120,
+    runtimeApprovalPolicy: "bounded_session" };
+  item.config.runtime.limits = { ...item.config.runtime.limits, duration_seconds: 1200,
+    max_delegations: 90, max_model_calls: 90, allowance_microusd: 1100000 };
   fs.writeFileSync(item.configPath, JSON.stringify(item.config), "utf8");
   const prepared = prepareCanary(item.configPath);
   const output = [];
@@ -292,9 +296,9 @@ test("two-request session grant requires its explicit bounded consent phrase", a
   });
   assert.deepEqual(result, { started: false, reason: "consent_not_given" });
   assert.equal(liveCalls, 0);
-  assert.match(output.join(""), /APPROVE UP TO TWO RUNTIME REQUESTS/);
+  assert.match(output.join(""), /APPROVE UP TO 90 RUNTIME REQUESTS/);
   assert.match(output.join(""), /no per-request preview or digest prompt will be shown/);
-  assert.match(output.join(""), /at most 2 Runtime requests/);
+  assert.match(output.join(""), /at most 90 Runtime requests/);
 });
 
 test("canary summary preserves bounded transport and provider error codes", async (t) => {

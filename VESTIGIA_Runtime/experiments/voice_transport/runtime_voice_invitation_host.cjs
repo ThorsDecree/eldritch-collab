@@ -81,13 +81,13 @@ function stopRows(invitationId) {
 }
 
 function consentText(prepared, participantId) {
-  const { config, seconds, budgetCents, runtimeApprovalPolicy } = prepared;
-  const requestLimit = runtimeApprovalPolicy === "one_request_per_session" ? 1 : 2;
+  const { config, seconds, budgetCents } = prepared;
+  const requestLimit = prepared.sessionGrantLimit;
   return `<@${participantId}> — Liora explicitly accepted your voice invitation. ` +
     `This is a separate, optional approval for one session of up to ${seconds} seconds. ` +
     `If you allow it, your microphone audio will be sent to OpenAI Live, and each spoken turn's ` +
     `Live transcript will be sent to the selected Runtime (${config.runtime.runtimeId} / ` +
-    `${config.runtime.residentId} / ${config.runtime.roomId}) for up to ${requestLimit} Runtime requests. ` +
+    `${config.runtime.residentId} / ${config.runtime.roomId}) for up to ${requestLimit} Runtime request${requestLimit === 1 ? "" : "s"}. ` +
     `The invitation and Runtime choice are ordinary text turns and may remain in normal chat history. ` +
     `Voice transcript and room-history persistence are disabled for this canary; provider-side ` +
     `retention may still apply, and store:false does not mean Zero Data Retention. ` +
@@ -103,7 +103,7 @@ async function main(args = process.argv.slice(2)) {
   try {
     parsed = parseArgs(args);
     prepared = prepareCanary(parsed.configPath);
-    if (!["one_request_per_session", "two_requests_per_session"].includes(prepared.runtimeApprovalPolicy)) {
+    if (!["one_request_per_session", "two_requests_per_session", "bounded_session"].includes(prepared.runtimeApprovalPolicy)) {
       fail("invitation_host_requires_bounded_session_grant");
     }
   } catch (error) {

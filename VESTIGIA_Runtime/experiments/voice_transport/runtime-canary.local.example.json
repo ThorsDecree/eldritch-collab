@@ -25,11 +25,11 @@
     "roomId": "REPLACE_WITH_RUNTIME_ROOM_ID",
     "archiveFiles": [],
     "limits": {
-      "duration_seconds": 20,
-      "max_delegations": 2,
-      "max_model_calls": 2,
+      "duration_seconds": 1200,
+      "max_delegations": 90,
+      "max_model_calls": 90,
       "model_calls_per_delegation": 1,
-      "allowance_microusd": 30000,
+      "allowance_microusd": 1100000,
       "voice_rate_microusd_per_minute": 50000,
       "voice_finalization_reserve_seconds": 5,
       "per_model_call_microusd": 1000
@@ -38,9 +38,9 @@
     "reviewTimeoutMs": 8000
   },
   "session": {
-    "seconds": 20,
-    "budgetCents": 3,
-    "idleSeconds": 20,
-    "runtimeApprovalPolicy": "two_requests_per_session"
+    "seconds": 1200,
+    "budgetCents": 110,
+    "idleSeconds": 120,
+    "runtimeApprovalPolicy": "bounded_session"
   }
 }

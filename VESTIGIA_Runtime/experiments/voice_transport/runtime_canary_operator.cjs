@@ -19,12 +19,15 @@ const RUNTIME_KEYS = ["pythonExecutable", "installRoot", "homePath", "envFile", 
 const SESSION_KEYS = ["seconds", "budgetCents"];
 const OPTIONAL_SESSION_KEYS = ["runtimeApprovalPolicy", "idleSeconds"];
 const APPROVAL_POLICIES = new Set(["exact_digest", "one_request_per_session",
-  "two_requests_per_session"]);
+  "two_requests_per_session", "bounded_session"]);
 const REVIEW_TIMEOUT_MARGIN_MS = 5000;
 const MAX_RUNTIME_REQUEST_MS = 30000;
 const IDLE_DEFAULT_SECONDS = 30;
 const IDLE_MIN_SECONDS = 5;
 const IDLE_MAX_SECONDS = 120;
+const MAX_CANARY_SECONDS = 1200;
+const MAX_CANARY_BUDGET_CENTS = 110;
+const MAX_SESSION_REQUESTS = 90;
 const LIMIT_KEYS = ["duration_seconds", "max_delegations", "max_model_calls",
   "model_calls_per_delegation", "allowance_microusd", "voice_rate_microusd_per_minute",
   "voice_finalization_reserve_seconds", "per_model_call_microusd"];
@@ -34,9 +37,13 @@ const RUNTIME_ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 const MAX_CONFIG_BYTES = 64 * 1024;
 const RUNTIME_INSTRUCTIONS = "You are the spoken interface to the selected VESTIGIA Runtime for this private, one-participant session. Do not greet or speak when the session starts; remain silent until a participant speaks and the connected Runtime returns a result. For each user request, use the client delegation and wait for that Runtime result before speaking. In the first Runtime-backed reply, briefly identify the speech as AI-generated. Speak the Runtime result faithfully and naturally; do not add facts, claim personal experiences, or imply that human delivery has been verified. If the Runtime reports that the resident withdrew consent or stopped the session, do not speak again.";
 
-function sessionGrantRequestLimit(policy) {
+function sessionGrantRequestLimit(policy, limits = null) {
   if (policy === "one_request_per_session") return 1;
   if (policy === "two_requests_per_session") return 2;
+  if (policy === "bounded_session" && Number.isSafeInteger(limits?.max_delegations) &&
+      limits.max_delegations >= 1 && limits.max_delegations <= MAX_SESSION_REQUESTS) {
+    return limits.max_delegations;
+  }
   return 0;
 }
 
@@ -136,8 +143,8 @@ function validateArchiveFiles(files) {
 function validateSessionLimits(limits, seconds, budgetCents, runtimeApprovalPolicy) {
   exactKeys(limits, LIMIT_KEYS, "invalid_voice_limits");
   if (Object.values(limits).some((value) => !Number.isSafeInteger(value) || value < 1) ||
-      limits.duration_seconds !== seconds || seconds > 80 ||
-      limits.max_delegations > 2 || limits.max_model_calls > 4 ||
+      limits.duration_seconds !== seconds || seconds > MAX_CANARY_SECONDS ||
+      limits.max_delegations > MAX_SESSION_REQUESTS || limits.max_model_calls > MAX_SESSION_REQUESTS ||
       limits.model_calls_per_delegation > 2 ||
       limits.model_calls_per_delegation > limits.max_model_calls ||
       limits.allowance_microusd > budgetCents * 10_000 ||
@@ -145,16 +152,17 @@ function validateSessionLimits(limits, seconds, budgetCents, runtimeApprovalPoli
       limits.voice_finalization_reserve_seconds > 10 || limits.per_model_call_microusd > 2_000) {
     fail("voice_limits_exceed_canary_bounds");
   }
-  const sessionGrantLimit = sessionGrantRequestLimit(runtimeApprovalPolicy);
+  const sessionGrantLimit = sessionGrantRequestLimit(runtimeApprovalPolicy, limits);
   if (sessionGrantLimit > 0 &&
       (limits.max_delegations !== sessionGrantLimit || limits.max_model_calls !== sessionGrantLimit ||
        limits.model_calls_per_delegation !== 1)) {
     fail(sessionGrantLimit === 1 ? "session_grant_requires_single_runtime_request" :
-      "session_grant_requires_two_runtime_requests");
+      sessionGrantLimit === 2 ? "session_grant_requires_two_runtime_requests" :
+        "session_grant_requires_bounded_runtime_requests");
   }
   const reservedVoice = Math.ceil(limits.voice_rate_microusd_per_minute *
     (seconds + limits.voice_finalization_reserve_seconds) / 60);
-  if (reservedVoice + limits.model_calls_per_delegation * limits.per_model_call_microusd >
+  if (reservedVoice + limits.max_model_calls * limits.per_model_call_microusd >
       limits.allowance_microusd) fail("voice_allowance_too_small");
 }
 
@@ -202,8 +210,8 @@ function prepareCanary(configPath) {
     ? config.session.idleSeconds
     : Math.max(IDLE_MIN_SECONDS, Math.min(IDLE_DEFAULT_SECONDS, seconds));
   if (!APPROVAL_POLICIES.has(runtimeApprovalPolicy)) fail("invalid_runtime_approval_policy");
-  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 80 ||
-      !Number.isSafeInteger(budgetCents) || budgetCents < 1 || budgetCents > 8 ||
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > MAX_CANARY_SECONDS ||
+      !Number.isSafeInteger(budgetCents) || budgetCents < 1 || budgetCents > MAX_CANARY_BUDGET_CENTS ||
       !Number.isSafeInteger(idleSeconds) || idleSeconds < IDLE_MIN_SECONDS || idleSeconds > IDLE_MAX_SECONDS ||
       (seconds + 5) * 5 / 60 > budgetCents) fail("invalid_canary_session_bounds");
 
@@ -225,13 +233,14 @@ function prepareCanary(configPath) {
     requireText(config.voice.bindingId, "invalid_voice_binding_id", 128), runtime.residentId);
   validateArchiveFiles(runtime.archiveFiles);
   validateSessionLimits(runtime.limits, seconds, budgetCents, runtimeApprovalPolicy);
+  const sessionGrantLimit = sessionGrantRequestLimit(runtimeApprovalPolicy, runtime.limits);
   if (typeof runtime.leaseSeconds !== "number" || !Number.isFinite(runtime.leaseSeconds) ||
       runtime.leaseSeconds < 0.2 || runtime.leaseSeconds > 5 ||
       !Number.isInteger(runtime.reviewTimeoutMs) || runtime.reviewTimeoutMs < 100 ||
       runtime.reviewTimeoutMs > 15000) fail("invalid_runtime_worker_bounds");
 
   return {
-    config, configDir, projectId, seconds, budgetCents, idleSeconds, runtimeApprovalPolicy, apiKey, discordToken,
+    config, configDir, projectId, seconds, budgetCents, idleSeconds, runtimeApprovalPolicy, sessionGrantLimit, apiKey, discordToken,
     liveSessionSettings, profilePath, botTokenFile, pythonExecutable, installRoot, homePath, envFile,
   };
 }
@@ -252,7 +261,7 @@ function createCanaryReviewer({ policy, runtime, rl, write }) {
   let reviewedRequests = 0;
   let approvedRequests = 0;
   let sessionGrantRequestsUsed = 0;
-  const sessionGrantLimit = sessionGrantRequestLimit(policy);
+  const sessionGrantLimit = sessionGrantRequestLimit(policy, runtime.limits);
   const reviewOutcomes = [];
 
   const reviewRequest = async (preview, { signal } = {}) => {
@@ -333,7 +342,7 @@ async function runPreparedCanary(prepared, {
   const rl = sessionConsent ? null : createInterface({ input: stdin, output: stdout, terminal: true });
   try {
     const runtime = prepared.config.runtime;
-    const sessionGrantLimit = sessionGrantRequestLimit(prepared.runtimeApprovalPolicy);
+    const sessionGrantLimit = prepared.sessionGrantLimit;
     const sessionGrant = sessionGrantLimit > 0;
     if (sessionConsent && (!sessionGrant || sessionConsent.accepted !== true ||
         typeof sessionConsent.invitationId !== "string" ||
@@ -349,10 +358,10 @@ async function runPreparedCanary(prepared, {
       write(`Discord consent accepted for invitation ${sessionConsent.invitationId}; ` +
         `authorizing at most ${sessionGrantLimit} Runtime requests for ${prepared.seconds} seconds.\n`);
     }
+    const requestCountPhrase = sessionGrantLimit === 1 ? "ONE" :
+      `UP TO ${sessionGrantLimit === 2 ? "TWO" : sessionGrantLimit}`;
     const consentPhrase = sessionGrant
-      ? sessionGrantLimit === 1
-        ? "I CONSENT TO LIVE VOICE TEST AND APPROVE ONE RUNTIME REQUEST"
-        : "I CONSENT TO LIVE VOICE TEST AND APPROVE UP TO TWO RUNTIME REQUESTS"
+      ? `I CONSENT TO LIVE VOICE TEST AND APPROVE ${requestCountPhrase} RUNTIME REQUEST${sessionGrantLimit === 1 ? "" : "S"}`
       : "I CONSENT TO LIVE VOICE TEST";
     if (!sessionConsent) write("\nLIVE CANARY CONSENT\n" +
       `A dedicated test bot will join the configured private voice channel for up to ${prepared.seconds} seconds. ` +
@@ -361,7 +370,7 @@ async function runPreparedCanary(prepared, {
       "session audit metadata is enabled. The provider may retain data under its own controls: store:false is not Zero Data Retention. " +
       `The selected Runtime target is ${runtime.runtimeId} / ${runtime.residentId} / ${runtime.roomId}. ` +
       (sessionGrant
-        ? `This consent authorizes at most ${sessionGrantLimit} Runtime requests for spoken turns, using each turn's Live transcript and the selected Runtime context; no per-request preview or digest prompt will be shown. Runtime limits are restricted to ${sessionGrantLimit} delegations and ${sessionGrantLimit} model calls, with one model call per request. `
+        ? `This consent authorizes at most ${sessionGrantLimit} Runtime request${sessionGrantLimit === 1 ? "" : "s"} for spoken turns, using each turn's Live transcript and the selected Runtime context; no per-request preview or digest prompt will be shown. Runtime limits are restricted to ${sessionGrantLimit} delegations and ${sessionGrantLimit} model calls, with one model call per request. `
         : "Each Runtime request will be shown in memory and needs its own exact-digest approval. ") +
       `The estimated ceiling is ${prepared.budgetCents} cents, not a provider-side guarantee. You can withdraw consent with Ctrl+C.\n` +
       `Type ${consentPhrase} to proceed; anything else cancels.\n`);
