@@ -30,19 +30,20 @@ The participant must be alone in the channel and present for the test. Stop with
 
 ## Optional Live canary
 
-A Live session sends the participant's audio to the provider and plays AI-generated speech back. Use a short duration, a dedicated bot, and the explicit consent flags:
+A Live session sends the participant's audio to the provider and plays AI-generated speech back. Use a short duration and explicit consent flags. The token identifies the bot that will actually join:
 
 ```powershell
+$env:DISCORD_BOT_TOKEN = Read-Host -MaskInput 'Discord bot token'
 $env:OPENAI_API_KEY = Read-Host -MaskInput 'Project-scoped API key'
-node live_probe.cjs --guild GUILD_ID --channel CHANNEL_ID --participant USER_ID --seconds 20 --budget-cents 3 --consent --test-bot --external-consent
+node live_probe.cjs --guild GUILD_ID --channel CHANNEL_ID --participant USER_ID --seconds 20 --budget-cents 3 --consent --external-consent
 ```
 
 For the custom-voice path, keep the profile and any session-instructions file local and private. Set `OPENAI_PROJECT_ID` to the project that created the voice and use a key authorized for the required Live access. The probe sends the project header and refuses custom mode without the project ID.
 
 ```powershell
 $env:OPENAI_PROJECT_ID = Read-Host 'OpenAI project ID'
-node live_probe.cjs --guild GUILD_ID --channel CHANNEL_ID --participant USER_ID --seconds 20 --budget-cents 3 --consent --test-bot --external-consent --voice-profile .\voice-profile.local.json --voice-binding BINDING_ID
-Remove-Item Env:\VOICE_TEST_TOKEN, Env:\OPENAI_API_KEY, Env:\OPENAI_PROJECT_ID
+node live_probe.cjs --guild GUILD_ID --channel CHANNEL_ID --participant USER_ID --seconds 20 --budget-cents 3 --consent --external-consent --voice-profile .\voice-profile.local.json --voice-binding BINDING_ID
+Remove-Item Env:\DISCORD_BOT_TOKEN, Env:\OPENAI_API_KEY, Env:\OPENAI_PROJECT_ID
 ```
 
 Keep the profile, voice description, script hint, provider identifiers, and credentials out of Git and chat. The custom probe selects a saved voice; it does not create one or connect it to Runtime. The successful standalone session confirmed that the configured project could start this Live path. It did not validate the Runtime integration.
@@ -90,9 +91,9 @@ The Live probe enables `@discordjs/voice` diagnostics and reduces recognized DAV
 
 ## Runtime canary operator
 
-`runtime_canary_operator.cjs` is the opt-in interactive host for one bounded Runtime canary. Copy `runtime-canary.local.example.json` to the ignored `runtime-canary.local.json`, then fill in the private Discord IDs, bot-token file, project ID, approved local voice-profile path and binding, Python executable, Runtime install root/home/`.env`, Runtime identity, and one to 32 pinned Archive file grants. Keep that local file and the voice profile out of Git.
+`runtime_canary_operator.cjs` is the opt-in interactive host for one bounded Runtime canary. Copy `runtime-canary.local.example.json` to the ignored `runtime-canary.local.json`, then fill in the private Discord IDs, project ID, approved local voice-profile path and binding, Python executable, Runtime install root/home/`.env`, Runtime identity, and one to 32 pinned Archive file grants. The host reads `DISCORD_BOT_TOKEN` and `OPENAI_API_KEY` from that Runtime's `.env`; it no longer uses a separate voice-test bot token. Keep the local file and voice profile out of Git. Older local configs may still contain `discord.botTokenFile`; that legacy value is ignored.
 
-Run a no-network preflight first. It reads the local API key and bot token into memory, validates the profile binding, Runtime path boundary, limits, and Archive grants, and prints no secret values:
+Run a no-network preflight first. It reads the Runtime's API key and bot token into memory, validates that the selected voice profile belongs to the configured resident, and checks the Runtime path boundary, limits, and Archive grants. It prints no secret values:
 
 ```powershell
 node runtime_canary_operator.cjs --config .\runtime-canary.local.json --preflight
@@ -114,20 +115,20 @@ If a request cap rejects a later turn, the host records a bounded `runtime_budge
 node runtime_canary_operator.cjs --config .\runtime-canary.local.json --start
 ```
 
-The operator requests `store: false` and sets Runtime transcript and room-history persistence off while retaining session audit metadata. Provider data controls still apply; this is not a Zero Data Retention guarantee. The bounded cost allowance is an estimate, not a provider-side billing cap. The summary reports provider finalization, worker drain, Runtime request review, and human delivery separately; `heardByParticipant: unknown` is expected unless a human reports what they heard.
+The operator requests `store: false` and keeps Runtime transcript and room-history persistence off unless Liora explicitly opts in on that invitation and the human approves the separately disclosed session card. With both approvals, provisional participant and generated-speech transcript evidence is written to the Runtime's private room history; raw audio is never stored locally. Provider data controls still apply; this is not a Zero Data Retention guarantee. The bounded cost allowance is an estimate, not a provider-side billing cap. The summary reports provider finalization, worker drain, Runtime request review, and human delivery separately; `heardByParticipant: unknown` is expected unless a human reports what they heard.
 
 ## Runtime-supervised guild voice invitation host
 
-The Runtime owns the host process when guild voice invitations are enabled. It starts the Node host, waits for its Discord login/readiness signal, blocks new invitations if the child exits, and asks it to stop and drain when the Runtime shuts down. Keep one Runtime process per home. Do not manually start `npm run invite-host` while that Runtime is running.
+The Runtime owns the host process when guild voice invitations are enabled. It starts the Node transport host, waits for its Discord login/readiness signal, blocks new invitations if the child exits, and asks it to stop and drain when the Runtime shuts down. Keep one Runtime process per home. Do not manually start `npm run invite-host` while that Runtime is running. The Python adapter and Node voice transport use the same resident bot credentials; there is no second Voice Test bot account. The Node gateway client is a Runtime-managed transport sidecar and verifies that its logged-in bot ID matches the invitation's `resident_bot_id` before it can handle an invitation.
 
 The invitation flow keeps its two-party consent gate:
 
 1. An allowlisted user directly mentions Liora in the configured guild invite channel while alone in the configured voice channel. A normal mention outside that exact scope remains an ordinary Runtime turn.
 2. Liora may accept or decline with `voice.invitation.respond`. Silence is a valid choice. Acceptance records only her choice; it does not connect to voice or capture audio.
-3. The supervised host notices an accepted invitation in the selected Runtime's `memory/continuity.db` and posts a fresh consent card. Only the configured participant can approve or decline it.
+3. The supervised host notices an accepted invitation in the selected Runtime's `memory/continuity.db` and posts a fresh consent card as Liora's own bot. Only the configured participant can approve or decline it. The card states whether Liora opted in to transcript/history retention.
 4. After approval, the host rechecks that the participant is alone, starts the bounded canary, and keeps a visible stop button active. Jeff can stop it from the card; Liora can withdraw with `voice.session.stop`. Another account joining, Jeff leaving, or the duration or idle limit ends the session.
 
-The invitation table stores IDs and state, not message text or transcripts. The invitation and Runtime choice are ordinary text turns and may remain in normal chat history. The canary disables voice transcript and room-history persistence while retaining bounded audit metadata. Microphone audio and Live transcripts still go to the configured providers, and provider-side retention controls remain applicable. DM voice calls remain out of scope for this guild flow.
+The invitation table stores IDs, state, and each participant's retention choice, not message text or transcripts. The invitation and Runtime choice are ordinary text turns and may remain in normal chat history. Retention is off by default. If Liora opts in with `retain_transcript_and_room_history:true`, the human's card offers three choices: approve with retention, approve voice without saving transcripts, or decline. Only when both choose retention are authorized participant and generated-speech transcript fragments saved as provisional, untrusted evidence in the Runtime's private room history. Raw audio is not saved locally. Microphone audio and Live transcripts still go to the configured providers, and provider-side retention controls remain applicable. DM voice calls remain out of scope for this guild flow.
 
 ### Configure the Runtime
 
@@ -146,9 +147,9 @@ VESTIGIA_DISCORD_VOICE_INVITATION_EXPIRES_SECONDS=120
 
 For a voice channel's built-in text chat, use that channel ID for the invite channel, whitelist it, and set the same ID as the voice channel. For a separate text invite channel, keep the IDs distinct.
 
-Place a private `runtime-canary.local.json` beside the host package, or set `VESTIGIA_DISCORD_VOICE_INVITATION_HOST_CONFIG` to its path. The config must match the guild, invite channel, voice channel, participant, resident bot, Runtime identity, and home path. The dedicated voice host bot needs permission to view/send messages, use buttons, connect, and speak. Liora's Runtime bot needs message-content and voice-state intents enabled. Keep the local config, token file, `.env`, and voice profile private.
+Place a private `runtime-canary.local.json` beside the host package, or set `VESTIGIA_DISCORD_VOICE_INVITATION_HOST_CONFIG` to its path. The config must match the guild, invite channel, voice channel, participant, resident bot, Runtime identity, and home path. The resident bot needs permission to view/send messages, use buttons, connect, and speak. It also needs message-content and voice-state intents enabled. Keep the local config, `.env`, and voice profile private.
 
-The Runtime updater installs the locked Node dependencies for the Liora Runtime. For a direct source installation, run `npm ci --ignore-scripts` once in `experiments/voice_transport`. The Runtime then starts the host automatically; it logs into the dedicated voice bot but does not join voice or open a Live session at startup.
+The Runtime updater installs the locked Node dependencies for Liora's Runtime. For a direct source installation, run `npm ci --ignore-scripts` once in `experiments/voice_transport`. The Runtime then starts the host automatically; it logs into the same bot identity as the Runtime adapter but does not join voice or open a Live session at startup.
 
 A manual `npm run invite-host -- --config .\runtime-canary.local.json` command remains available for diagnosis only. Stop the Runtime before using it, and never run a manual host alongside the Runtime-owned one. A no-network operator preflight can be run while the Runtime is stopped:
 

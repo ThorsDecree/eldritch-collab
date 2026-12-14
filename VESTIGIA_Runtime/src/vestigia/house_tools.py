@@ -1264,8 +1264,11 @@ class HousePort:
                 name="voice.invitation.respond",
                 description=(
                     "Accept or decline the current bounded voice invitation. Acceptance records "
-                    "resident willingness only; the human must separately approve a session "
-                    "before Discord joins or microphone audio is sent."
+                    "resident willingness only; it does not join Discord or authorize microphone capture. "
+                    "On acceptance, the resident may explicitly opt in to retaining participant and "
+                    "generated voice transcripts in this Runtime's room history with "
+                    "retain_transcript_and_room_history=true. Omit it or set false for no transcript "
+                    "retention. The human must separately approve each session before Discord joins."
                 ),
                 effects=("database:write_voice_invitation",),
                 cost_class="free",
@@ -1275,6 +1278,8 @@ class HousePort:
                 config_key="discord.voice_invitation.enabled",
                 next_step=(
                     "After acceptance, wait for the human's separate per-session consent. "
+                    "Transcript and room-history retention occurs only when the resident opted in "
+                    "and the human approves the disclosed session. "
                     "Declining or leaving the invitation unanswered starts no voice session."
                 ),
                 **voice_invitation_contract,
@@ -4200,6 +4205,9 @@ class HousePort:
             str(payload.get("decision") or ""),
             context=context,
             turn_id=str(context.get("turn_id") or "") or None,
+            retain_transcript_and_room_history=payload.get(
+                "retain_transcript_and_room_history", False
+            ),
         )
 
     def _voice_session_stop_authorizer(

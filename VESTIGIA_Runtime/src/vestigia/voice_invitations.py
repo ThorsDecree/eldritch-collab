@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS runtime_voice_invitations (
         'session_started', 'session_completed', 'session_failed', 'expired'
     )),
     decision TEXT,
+    retain_transcript_and_room_history INTEGER NOT NULL DEFAULT 0 CHECK (
+        retain_transcript_and_room_history IN (0, 1)
+    ),
+    human_retain_transcript_and_room_history INTEGER CHECK (
+        human_retain_transcript_and_room_history IN (0, 1)
+    ),
     response_turn_id TEXT,
     voice_session_id TEXT,
     expires_at TEXT NOT NULL,
@@ -79,6 +85,18 @@ class VoiceInvitationService:
             if "voice_session_id" not in columns:
                 connection.execute(
                     "ALTER TABLE runtime_voice_invitations ADD COLUMN voice_session_id TEXT"
+                )
+            if "retain_transcript_and_room_history" not in columns:
+                connection.execute(
+                    """ALTER TABLE runtime_voice_invitations
+                       ADD COLUMN retain_transcript_and_room_history INTEGER NOT NULL DEFAULT 0
+                       CHECK (retain_transcript_and_room_history IN (0, 1))"""
+                )
+            if "human_retain_transcript_and_room_history" not in columns:
+                connection.execute(
+                    """ALTER TABLE runtime_voice_invitations
+                       ADD COLUMN human_retain_transcript_and_room_history INTEGER
+                       CHECK (human_retain_transcript_and_room_history IN (0, 1))"""
                 )
 
     def authorize_response(self, invitation_id: str, *, context: dict[str, Any]) -> None:
@@ -170,8 +188,9 @@ class VoiceInvitationService:
                 """INSERT INTO runtime_voice_invitations
                    (id, resident_id, room_id, guild_id, invite_channel_id,
                     voice_channel_id, participant_id, resident_bot_id, message_id,
-                    status, decision, response_turn_id, expires_at, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_resident', NULL, NULL, ?, ?, ?)""",
+                    status, decision, retain_transcript_and_room_history,
+                    response_turn_id, expires_at, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_resident', NULL, 0, NULL, ?, ?, ?)""",
                 (invitation_id, self.resident_id, self.room_id,
                  scope["guild_id"], scope["invite_channel_id"], scope["voice_channel_id"],
                  scope["participant_id"], scope["resident_bot_id"], scope["message_id"],
@@ -189,9 +208,14 @@ class VoiceInvitationService:
         *,
         context: dict[str, Any],
         turn_id: str | None,
+        retain_transcript_and_room_history: bool = False,
     ) -> dict[str, Any]:
         if decision not in {"accept", "decline"}:
             raise ValueError("voice invitation decision must be accept or decline")
+        if type(retain_transcript_and_room_history) is not bool:
+            raise ValueError("voice transcript retention choice must be boolean")
+        if decision == "decline" and retain_transcript_and_room_history:
+            raise ValueError("a declined invitation cannot retain voice history")
         self.authorize_response(invitation_id, context=context)
         invitation_context = context["voice_invitation"]
 
@@ -201,12 +225,14 @@ class VoiceInvitationService:
         with self.db.connect() as connection:
             cursor = connection.execute(
                 """UPDATE runtime_voice_invitations
-                   SET status=?, decision=?, response_turn_id=?, updated_at=?
+                   SET status=?, decision=?, retain_transcript_and_room_history=?,
+                       response_turn_id=?, updated_at=?
                    WHERE id=? AND resident_id=? AND room_id=? AND guild_id=?
                      AND invite_channel_id=? AND voice_channel_id=? AND participant_id=?
                      AND resident_bot_id=? AND message_id=?
                      AND status='pending_resident' AND expires_at>?""",
-                (target_status, decision, str(turn_id or "") or None, now_text,
+                (target_status, decision, int(retain_transcript_and_room_history),
+                 str(turn_id or "") or None, now_text,
                  invitation_id, self.resident_id, self.room_id,
                  str(invitation_context.get("guild_id") or ""),
                  str(invitation_context.get("invite_channel_id") or ""),
@@ -228,9 +254,14 @@ class VoiceInvitationService:
             "invitation_id": invitation_id,
             "decision": decision,
             "status": target_status,
+            "retain_transcript_and_room_history": retain_transcript_and_room_history,
             "boundary": (
                 "Resident choice recorded. Acceptance only invites the human to approve a "
-                "separate bounded session; it does not join Discord or authorize microphone capture."
+                "separate bounded session; it does not join Discord or authorize microphone capture. "
+                + ("The resident also opted in to transcript and room-history retention, pending "
+                   "the human's separate session approval."
+                   if retain_transcript_and_room_history else
+                   "No voice transcript or room-history retention was requested.")
                 if decision == "accept"
                 else "Resident declined. No voice session was started."
             ),

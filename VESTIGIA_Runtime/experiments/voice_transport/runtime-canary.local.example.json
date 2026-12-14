@@ -5,8 +5,7 @@
     "channelId": "REPLACE_WITH_PRIVATE_VOICE_CHANNEL_ID",
     "inviteChannelId": "REPLACE_WITH_PRIVATE_GUILD_TEXT_OR_VOICE_CHAT_CHANNEL_ID",
     "participantId": "REPLACE_WITH_CONSENTING_PARTICIPANT_ID",
-    "residentBotId": "REPLACE_WITH_LIORA_RUNTIME_BOT_ID",
-    "botTokenFile": "C:\\Path\\To\\VESTIGIA_Voice_Test_Discord_Bot_Token.txt"
+    "residentBotId": "REPLACE_WITH_LIORA_RUNTIME_BOT_ID"
   },
   "openai": {
     "projectId": "proj_REPLACE_WITH_VOICE_PROJECT_ID"

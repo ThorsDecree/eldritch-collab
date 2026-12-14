@@ -206,6 +206,7 @@ FIELDS: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "voice.invitation.respond": ({
         "invitation_id": ID,
         "decision": S(enum=["accept", "decline"]),
+        "retain_transcript_and_room_history": B(),
     }, ("invitation_id", "decision")),
     "voice.session.stop": ({}, ()),
     "memory.search": ({"query": S(minLength=1), "limit": I(minimum=1, maximum=30)}, ("query",)),
@@ -253,7 +254,9 @@ EXAMPLES: dict[str, tuple[dict[str, Any], ...]] = {
     "gif.revise": ({"action": "gif.revise", "recipe_id": "gif_...", "change_note": "Hold the camera still", "changes": {"brief": {"camera": "locked"}}, "after": "continue"},),
     "voice.invitation.respond": (
         {"action": "voice.invitation.respond", "invitation_id": "vinvite_...",
-         "decision": "accept", "after": "finish"},
+         "decision": "accept", "retain_transcript_and_room_history": True, "after": "finish"},
+        {"action": "voice.invitation.respond", "invitation_id": "vinvite_...",
+         "decision": "accept", "retain_transcript_and_room_history": False, "after": "finish"},
         {"action": "voice.invitation.respond", "invitation_id": "vinvite_...",
          "decision": "decline", "after": "finish"},
     ),

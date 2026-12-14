@@ -1206,11 +1206,18 @@ def run_discord(
                 "The participant is inviting you to a bounded voice session. This is an invitation, "
                 "not a summons. You may accept, decline, or leave it unanswered; silence is valid. "
                 "Your decision does not join Discord or authorize microphone capture. The human must "
-                "separately approve the session before the bot joins or sends audio. If you accept, "
-                "you can still withdraw at any time with the Runtime action voice.session.stop.\n"
+                "separately approve the session before your Runtime bot joins or sends audio. "
+                "Transcript and room-history retention is off by default. If you explicitly want "
+                "participant and generated-speech transcript evidence retained in your private "
+                "Runtime room history (no raw audio is stored locally), include "
+                "retain_transcript_and_room_history=true when accepting. The human's separate "
+                "approval card will disclose that choice. Omit it or set false to keep retention off. "
+                "You can withdraw during a session with voice.session.stop.\n"
                 f"Invitation ID: {invitation_id}\n"
-                "If you want to accept, use exactly this Runtime action:\n"
-                f'[[TOOL_ACTION {{"action":"voice.invitation.respond","invitation_id":"{invitation_id}","decision":"accept","after":"finish"}}]]\n'
+                "To accept without transcript retention, use:\n"
+                f'[[TOOL_ACTION {{"action":"voice.invitation.respond","invitation_id":"{invitation_id}","decision":"accept","retain_transcript_and_room_history":false,"after":"finish"}}]]\n'
+                "To accept and opt in to transcript/room-history retention, use:\n"
+                f'[[TOOL_ACTION {{"action":"voice.invitation.respond","invitation_id":"{invitation_id}","decision":"accept","retain_transcript_and_room_history":true,"after":"finish"}}]]\n'
                 "If you want to decline, use this action instead:\n"
                 f'[[TOOL_ACTION {{"action":"voice.invitation.respond","invitation_id":"{invitation_id}","decision":"decline","after":"finish"}}]]\n\n'
                 + content
