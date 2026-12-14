@@ -137,10 +137,11 @@ async function main(args = process.argv.slice(2)) {
   let pollInFlight = false;
   const stopProcess = () => {
     stopping = true;
-    activeSession?.controller.abort("consent_withdrawn");
+    activeSession?.controller.abort("host_shutdown");
   };
   process.once("SIGINT", stopProcess);
   process.once("SIGTERM", stopProcess);
+  if (process.platform === "win32") process.once("SIGBREAK", stopProcess);
 
   async function beginSession(row, prompt, interaction) {
     const guild = client.guilds.cache.get(row.guild_id);
@@ -359,7 +360,7 @@ async function main(args = process.argv.slice(2)) {
       fail("voice_host_requires_dedicated_test_bot");
     }
     await client.guilds.fetch(prepared.config.discord.guildId);
-    process.stdout.write("Voice invitation host is listening. It starts no audio session without Liora's Runtime acceptance and Jeff's separate approval.\n");
+    process.stdout.write("[voice-invitation-host] ready\n");
     while (!stopping) {
       await poll();
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
@@ -373,6 +374,7 @@ async function main(args = process.argv.slice(2)) {
     try { db.close(); } catch {}
     process.removeListener("SIGINT", stopProcess);
     process.removeListener("SIGTERM", stopProcess);
+    if (process.platform === "win32") process.removeListener("SIGBREAK", stopProcess);
   }
 }
 

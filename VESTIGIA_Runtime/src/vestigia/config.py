@@ -412,6 +412,10 @@ ENV_MAP: dict[str, tuple[str, Callable[[str], Any]]] = {
         "discord.voice_invitation.expires_seconds",
         _as_int,
     ),
+    "VESTIGIA_DISCORD_VOICE_INVITATION_HOST_CONFIG": (
+        "discord.voice_invitation.host_config",
+        str,
+    ),
     "VESTIGIA_DISCORD_ALLOW_DMS": ("discord.allow_dms", _as_bool),
     "VESTIGIA_DISCORD_REQUIRE_MENTION_OR_REPLY": (
         "discord.require_mention_or_reply_in_guilds",
