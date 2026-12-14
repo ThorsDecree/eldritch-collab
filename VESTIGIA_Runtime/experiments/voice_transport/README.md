@@ -114,35 +114,22 @@ node runtime_canary_operator.cjs --config .\runtime-canary.local.json --start
 
 The operator requests `store: false` and sets Runtime transcript and room-history persistence off while retaining session audit metadata. Provider data controls still apply; this is not a Zero Data Retention guarantee. The bounded cost allowance is an estimate, not a provider-side billing cap. The summary reports provider finalization, worker drain, Runtime request review, and human delivery separately; `heardByParticipant: unknown` is expected unless a human reports what they heard.
 
-## Guild voice invitation host
+## Runtime-supervised guild voice invitation host
 
-The experimental invitation path adds a two-party gate before the existing canary:
+The Runtime owns the host process when guild voice invitations are enabled. It starts the Node host, waits for its Discord login/readiness signal, blocks new invitations if the child exits, and asks it to stop and drain when the Runtime shuts down. Keep one Runtime process per home. Do not manually start `npm run invite-host` while that Runtime is running.
+
+The invitation flow keeps its two-party consent gate:
 
 1. An allowlisted user directly mentions Liora in the configured guild invite channel while alone in the configured voice channel. A normal mention outside that exact scope remains an ordinary Runtime turn.
-2. Liora may accept or decline with the Runtime action `voice.invitation.respond`. Silence is a valid choice. Acceptance records only her choice; it does not connect to voice or capture audio.
-3. The host notices an accepted invitation in the selected Runtime's `memory/continuity.db` and posts a fresh consent card. Only the configured participant can approve or decline it.
-4. After approval, the host rechecks that the participant is alone, starts the bounded existing canary, and keeps a visible stop button active. Jeff can stop it from the card; Liora can withdraw with the Runtime action `voice.session.stop`. The Live connection also ends if another account joins, Jeff leaves, or the duration or idle limit is reached.
+2. Liora may accept or decline with `voice.invitation.respond`. Silence is a valid choice. Acceptance records only her choice; it does not connect to voice or capture audio.
+3. The supervised host notices an accepted invitation in the selected Runtime's `memory/continuity.db` and posts a fresh consent card. Only the configured participant can approve or decline it.
+4. After approval, the host rechecks that the participant is alone, starts the bounded canary, and keeps a visible stop button active. Jeff can stop it from the card; Liora can withdraw with `voice.session.stop`. Another account joining, Jeff leaving, or the duration or idle limit ends the session.
 
-The invitation table stores IDs and state, not message text or transcripts. The invitation and Runtime choice are ordinary text turns and may remain in normal chat history. The canary disables voice transcript and room-history persistence while retaining bounded audit metadata. Microphone audio and Live transcripts still go to the configured providers, and provider-side retention controls remain applicable. A DM mention does not trigger this path; DM voice calls are a separate future design.
+The invitation table stores IDs and state, not message text or transcripts. The invitation and Runtime choice are ordinary text turns and may remain in normal chat history. The canary disables voice transcript and room-history persistence while retaining bounded audit metadata. Microphone audio and Live transcripts still go to the configured providers, and provider-side retention controls remain applicable. DM voice calls remain out of scope for this guild flow.
 
-### Configure the Liora Runtime
+### Configure the Runtime
 
-In the selected Runtime home's `home.yaml`, enable the invitation only after the voice host is configured. The invite channel must also be in `discord.allowed_channel_ids`, and Jeff's Discord user ID must be in `discord.allowed_user_ids`:
-
-```yaml
-discord:
-  allowed_user_ids:
-    - "JEFF_DISCORD_USER_ID"
-  allowed_channel_ids:
-    - "PRIVATE_INVITE_CHANNEL_ID"
-  voice_invitation:
-    enabled: true
-    invite_channel_id: "PRIVATE_INVITE_CHANNEL_ID"
-    voice_channel_id: "PRIVATE_VOICE_CHANNEL_ID"
-    expires_seconds: 120
-```
-
-The same settings can be supplied through the Runtime `.env`:
+The invite channel must be in `discord.allowed_channel_ids`, and Jeff's Discord user ID must be in `discord.allowed_user_ids`. Keep voice invitations disabled until the local host config and Node dependencies are ready.
 
 ```dotenv
 DISCORD_ALLOWED_USER_IDS=JEFF_DISCORD_USER_ID
@@ -151,20 +138,23 @@ VESTIGIA_DISCORD_VOICE_INVITATION_ENABLED=true
 VESTIGIA_DISCORD_VOICE_INVITATION_INVITE_CHANNEL_ID=PRIVATE_INVITE_CHANNEL_ID
 VESTIGIA_DISCORD_VOICE_INVITATION_VOICE_CHANNEL_ID=PRIVATE_VOICE_CHANNEL_ID
 VESTIGIA_DISCORD_VOICE_INVITATION_EXPIRES_SECONDS=120
+# Optional override; default is experiments/voice_transport/runtime-canary.local.json
+# VESTIGIA_DISCORD_VOICE_INVITATION_HOST_CONFIG=
 ```
 
-If inviting from a voice channel's built-in text chat, use that channel ID for the invite channel, whitelist it, and set the same ID as the voice channel. For a separate text invite channel, keep its ID distinct from the target voice channel. The host config must use the same guild and channel IDs. Restart the Runtime after changing its `.env` or `home.yaml`.
+For a voice channel's built-in text chat, use that channel ID for the invite channel, whitelist it, and set the same ID as the voice channel. For a separate text invite channel, keep the IDs distinct.
 
-Use the same guild, invite channel, voice channel, participant, resident bot, Runtime identity, and home path in `runtime-canary.local.json`. The dedicated voice test bot must be in the guild with permission to view/send messages, use buttons, connect, and speak. The Liora Runtime bot needs message-content and voice-state intents enabled. Keep the local config, token file, `.env`, and voice profile private.
+Place a private `runtime-canary.local.json` beside the host package, or set `VESTIGIA_DISCORD_VOICE_INVITATION_HOST_CONFIG` to its path. The config must match the guild, invite channel, voice channel, participant, resident bot, Runtime identity, and home path. The dedicated voice host bot needs permission to view/send messages, use buttons, connect, and speak. Liora's Runtime bot needs message-content and voice-state intents enabled. Keep the local config, token file, `.env`, and voice profile private.
 
-Copy `runtime-canary.local.example.json` to the ignored local filename, fill in the existing private fields plus the two channel IDs and Liora Runtime bot ID, and keep the bounded `two_requests_per_session` policy. Then:
+The Runtime updater installs the locked Node dependencies for the Liora Runtime. For a direct source installation, run `npm ci --ignore-scripts` once in `experiments/voice_transport`. The Runtime then starts the host automatically; it logs into the dedicated voice bot but does not join voice or open a Live session at startup.
+
+A manual `npm run invite-host -- --config .\runtime-canary.local.json` command remains available for diagnosis only. Stop the Runtime before using it, and never run a manual host alongside the Runtime-owned one. A no-network operator preflight can be run while the Runtime is stopped:
 
 ```powershell
 node runtime_canary_operator.cjs --config .\runtime-canary.local.json --preflight
-npm run invite-host -- --config .\runtime-canary.local.json
 ```
 
-Preflight starts no provider session. The invitation host logs into the dedicated voice test bot and waits for Runtime rows; it does not connect to voice or open a Live session on startup. While it is running, mention Liora from the configured guild channel while alone in the target voice room. If she accepts through the explicit Runtime action, the host posts Jeff's one-session consent buttons. Approve only when the displayed duration, request count, Runtime target, retention note, and estimated ceiling match the intended canary. Jeff's stop button or Liora's `voice.session.stop` Runtime action ends capture; Ctrl+C stops the host. Start one host process for this Runtime at a time.
+The preflight starts no provider session. While the Runtime and its supervised host are running, mention Liora from the configured guild channel while alone in the target voice room. If she accepts through the explicit Runtime action, the host posts Jeff's one-session consent buttons. Approve only when the displayed duration, request count, Runtime target, retention note, and estimated ceiling match the intended canary. Jeff's stop button or Liora's `voice.session.stop` action ends capture.
 
 ## Merge and Runtime roadmap
 

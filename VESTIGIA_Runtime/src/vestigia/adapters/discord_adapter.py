@@ -22,6 +22,7 @@ from ..resident_controls import (
     record_listening_event,
 )
 from ..runtime import CoreRuntime
+from ..voice_invitation_host import VoiceInvitationHostSupervisor
 from ..utils import sha256_text
 from .rate_limiter import SlidingWindowLimiter
 
@@ -479,6 +480,19 @@ def run_discord(
         config.get("discord.require_mention_or_reply_in_guilds", True)
     )
     runtime = CoreRuntime(config, fake=fake)
+    voice_host_supervisor: VoiceInvitationHostSupervisor | None = None
+    if voice_invitation_enabled:
+        home_path = Path(home).expanduser().resolve()
+        if home_path.parent.name.casefold() == "homes":
+            runtime_root = home_path.parent.parent
+        elif env_file:
+            runtime_root = Path(env_file).expanduser().resolve().parent
+        else:
+            runtime_root = home_path.parent
+        voice_host_supervisor = VoiceInvitationHostSupervisor(
+            runtime_root,
+            config_path=config.get("discord.voice_invitation.host_config"),
+        )
     bell_service = BellService(runtime.db, runtime.resident_id, runtime.room_id)
     private_message_service = PrivateMessageService(runtime.db, runtime.resident_id)
     # Interrupted attempts can never be safely retried after process startup.
@@ -973,6 +987,8 @@ def run_discord(
         if bot_is_mentioned and author_allowlisted and not is_dm and message.guild is not None:
             if not voice_invitation_enabled:
                 voice_invitation_gate_reason = "voice_invitations_disabled"
+            elif voice_host_supervisor is None or not voice_host_supervisor.is_ready:
+                voice_invitation_gate_reason = "invitation_host_unavailable"
             elif channel_id != voice_invitation_channel:
                 voice_invitation_gate_reason = "wrong_invitation_text_channel"
             elif trigger["kind"] != "direct":
@@ -1341,4 +1357,10 @@ def run_discord(
         for item in result.outbound_reactions:
             await apply_outbound_reaction(message.channel, item)
 
-    client.run(token)
+    try:
+        if voice_host_supervisor is not None:
+            voice_host_supervisor.start()
+        client.run(token)
+    finally:
+        if voice_host_supervisor is not None:
+            voice_host_supervisor.stop()
