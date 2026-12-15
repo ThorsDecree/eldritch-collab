@@ -296,7 +296,7 @@ class LiveDelegationCoordinator {
       // Keep a conservative byte limit for the provider's 500-token limit.
       // Do not silently truncate away qualifications or conclusions.
       if (Buffer.byteLength(result.text, "utf8") > 480) {
-        this._send(request, "I have a longer answer than I can say in one turn. Ask me for a shorter summary.",
+        this._send(request, "That answer is too long to say in one turn. Ask me for a shorter summary.",
           "runtime_result");
         return this._finish(request, "result_too_long", "result_exceeds_voice_limit");
       }

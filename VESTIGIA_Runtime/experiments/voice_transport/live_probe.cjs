@@ -239,7 +239,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     try {
       socket.send(JSON.stringify({ type: "session.thinking.append", event_id: eventId,
         delegation_id: null,
-        content: "The latest commentary update is the response. Reply aloud using it; do not add facts." }));
+        content: "The latest commentary update is the response. Reply aloud now using it; do not add facts." }));
       runtimeReplyPromptInFlight = true;
       tracePlayback("runtime_reply_prompt_sent", { playbackGateOpen: false });
       const timer = setTimeout(() => {
