@@ -6,9 +6,12 @@ const { randomUUID } = require("node:crypto");
 
 const SCHEMA = "vestigia.voice-session-telemetry.v1";
 const FILE_PREFIX = "voice-session-telemetry-";
-const MAX_EVENTS = 512;
-const MAX_FILE_BYTES = 256 * 1024;
+const MAX_EVENTS = 2048;
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const FINAL_EVENT_RESERVE_BYTES = 32 * 1024;
+const COMPACT_TO_EVENTS = 1024;
+const COMPACT_TO_FILE_BYTES = 1024 * 1024;
+const HEADER_EVENTS = 16;
 const MAX_FILES = 32;
 const MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -20,7 +23,8 @@ const DETAIL_KEYS = new Set([
   "inputFramesSent", "inputAudioBytes", "maxInputPacketBytes", "peakQueueBytes", "outputSignalChunks",
   "playbackMilliseconds", "playbackGateOpen", "playbackGateAwaitingTranscript", "suppressedOutputChunks",
   "participantTurnPending", "transcriptReady", "awaitingTranscript", "resultAckEndMs",
-  "latestOutputTranscriptStartMs", "inputTranscriptFragments", "clientDelegations",
+  "latestOutputTranscriptStartMs", "latestOutputTranscriptEndMs", "transcriptGateLagMs",
+  "inputTranscriptFragments", "clientDelegations",
   "outputTranscriptFragments", "outputAudioDeltas", "thinkingAppendAcks", "commentaryAppendAcks",
   "sessionStarted", "daveSessionInitialized", "daveSessionReinitialized", "daveExternalSenderSet",
   "daveSessionReset", "daveEpochPrepared", "daveTransitionPrepared", "daveTransitionExecuted",
@@ -39,7 +43,9 @@ const DETAIL_KEYS = new Set([
   "includedTranscriptFragments", "omittedContextFragments", "fragmentLimit", "bufferStage",
   "incomingBytes", "pendingBytes", "pendingChunks", "maxBytes", "maxChunks", "writableLength",
   "writableHighWaterMark", "pcmBytes", "incomingEncodedChars", "maxEncodedChars",
-  "playbackTrace", "playbackTraceDropped", "droppedEvents",
+  "runtimeAudioQueue", "totalChunks", "totalBytes", "peakChunks", "peakBytes", "rolledChunks",
+  "rolledBytes", "discardedChunks", "discardedBytes", "flushedChunks", "flushedBytes", "backpressureEvents",
+  "playbackTrace", "playbackTraceDropped", "droppedEvents", "rolledEvents", "totalEvents",
 ]);
 
 function safeValue(value, depth = 0, key = null) {
@@ -93,8 +99,11 @@ function createVoiceSessionTelemetry({ homePath, now = () => new Date() } = {}) 
   const startedAt = Date.now();
   let filePath = null;
   let eventCount = 0;
+  let totalEvents = 0;
   let bytesWritten = 0;
   let droppedEvents = 0;
+  let rolledEvents = 0;
+  const retainedLines = [];
   let unavailable = false;
   let warned = false;
   let closed = false;
@@ -117,32 +126,73 @@ function createVoiceSessionTelemetry({ homePath, now = () => new Date() } = {}) 
     try { process.stderr.write("[voice-telemetry] persistence_unavailable\n"); } catch {}
   }
 
+  function compact() {
+    if (!filePath || unavailable) return false;
+    const previousCount = retainedLines.length;
+    const header = retainedLines.slice(0, Math.min(HEADER_EVENTS, retainedLines.length));
+    let recent = retainedLines.slice(header.length);
+    let retainedBytes = header.reduce((total, line) => total + Buffer.byteLength(line, "utf8"), 0) +
+      recent.reduce((total, line) => total + Buffer.byteLength(line, "utf8"), 0);
+    while (recent.length > COMPACT_TO_EVENTS || retainedBytes > COMPACT_TO_FILE_BYTES) {
+      const removed = recent.shift();
+      if (!removed) break;
+      retainedBytes -= Buffer.byteLength(removed, "utf8");
+    }
+    const nextLines = [...header, ...recent];
+    const removedCount = previousCount - nextLines.length;
+    if (removedCount <= 0) return false;
+    rolledEvents += removedCount;
+    droppedEvents += removedCount;
+    const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(temporaryPath, nextLines.join(""), { encoding: "utf8", mode: 0o600, flag: "wx" });
+      fs.renameSync(temporaryPath, filePath);
+      retainedLines.splice(0, retainedLines.length, ...nextLines);
+      eventCount = retainedLines.length;
+      bytesWritten = retainedBytes;
+      return true;
+    } catch {
+      try { fs.unlinkSync(temporaryPath); } catch {}
+      unavailable = true;
+      if (!warned) {
+        warned = true;
+        try { process.stderr.write("[voice-telemetry] persistence_unavailable\n"); } catch {}
+      }
+      return false;
+    }
+  }
+
   function record(event, details = {}) {
     if (!filePath || unavailable || closed || typeof event !== "string" ||
         !/^[a-z][a-z0-9_]{0,63}$/.test(event)) return false;
     const finalSummary = event === "probe_finished";
-    if (eventCount >= MAX_EVENTS - (finalSummary ? 0 : 1)) {
-      droppedEvents++;
-      return false;
-    }
+    const sequence = ++totalEvents;
     const timestamp = now();
-    const item = {
+    const timestampText = timestamp instanceof Date ? timestamp.toISOString() : new Date().toISOString();
+    const buildLine = () => `${JSON.stringify({
       schema: SCHEMA,
       traceId,
-      timestamp: timestamp instanceof Date ? timestamp.toISOString() : new Date().toISOString(),
+      sequence,
+      timestamp: timestampText,
       elapsedMs: Math.max(0, Date.now() - startedAt),
       event,
-      details: safeValue(finalSummary ? { ...details, droppedEvents } : details) || {},
-    };
-    const line = `${JSON.stringify(item)}\n`;
-    const lineBytes = Buffer.byteLength(line, "utf8");
+      details: safeValue(finalSummary ? { ...details, droppedEvents, rolledEvents, totalEvents } : details) || {},
+    })}\n`;
+    let line = buildLine();
+    let lineBytes = Buffer.byteLength(line, "utf8");
     const byteLimit = finalSummary ? MAX_FILE_BYTES : MAX_FILE_BYTES - FINAL_EVENT_RESERVE_BYTES;
-    if (bytesWritten + lineBytes > byteLimit) {
+    if (eventCount + 1 > MAX_EVENTS || bytesWritten + lineBytes > byteLimit) {
+      compact();
+      line = buildLine();
+      lineBytes = Buffer.byteLength(line, "utf8");
+    }
+    if (eventCount + 1 > MAX_EVENTS || bytesWritten + lineBytes > byteLimit) {
       droppedEvents++;
       return false;
     }
     try {
       fs.appendFileSync(filePath, line, { encoding: "utf8", mode: 0o600 });
+      retainedLines.push(line);
       bytesWritten += lineBytes;
       eventCount++;
       return true;

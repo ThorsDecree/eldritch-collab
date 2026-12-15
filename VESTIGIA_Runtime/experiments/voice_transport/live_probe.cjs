@@ -15,8 +15,11 @@ const { buildLiveVoiceSessionSettings } = require("./voice_profile.cjs");
 const { ParticipantTurnWatcher } = require("./participant_turns.cjs");
 
 class Stopped extends Error {}
-const MAX_RUNTIME_PREROLL_CHUNKS = 64;
-const MAX_RUNTIME_PREROLL_BYTES = 256 * 1024;
+// Hold output in a bounded rolling queue while transcript authorization catches up.
+// 64 MiB holds about 23 minutes of 24 kHz mono PCM at playback rate. The queue
+// still rolls instead of ending a live session if the provider gets ahead.
+const MAX_RUNTIME_AUDIO_QUEUE_CHUNKS = 16_384;
+const MAX_RUNTIME_AUDIO_QUEUE_BYTES = 64 * 1024 * 1024;
 function whileActive(promise, guard) {
   return Promise.race([promise, guard.stopped.then((why) => { throw new Stopped(why); })]);
 }
@@ -75,7 +78,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   const runtimeBound = typeof dependencies.createDelegation === "function";
   let runtimePlaybackGateOpen = !runtimeBound, suppressedOutputChunks = 0;
   let runtimePlaybackGateAwaitingTranscript = false, runtimeResultAckEndMs = null;
-  let latestOutputTranscriptStartMs = -1;
+  let latestOutputTranscriptStartMs = -1, latestOutputTranscriptEndMs = -1;
   let setupStage = "discord_login";
   let latestUsageSeconds = null, inputPackets = 0, outputChunks = 0, errorCode = null;
   const localErrors = [];
@@ -89,9 +92,16 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   let playbackTraceDropped = 0;
   const runtimeResultAppendIds = new Map();
   const runtimeReplyPromptIds = new Set();
-  const runtimeAudioPreroll = [];
+  const runtimeAudioQueue = [];
   const outputResourceStates = new WeakMap();
-  let runtimeAudioPrerollBytes = 0;
+  let runtimeAudioQueueHead = 0, runtimeAudioQueueBytes = 0;
+  let outputBackpressured = false;
+  const runtimeAudioQueueStats = {
+    totalChunks: 0, totalBytes: 0, peakChunks: 0, peakBytes: 0,
+    rolledChunks: 0, rolledBytes: 0, discardedChunks: 0, discardedBytes: 0,
+    flushedChunks: 0, flushedBytes: 0, backpressureEvents: 0,
+  };
+  let lastAudioQueueRollTelemetry = 0;
   let pendingRuntimeReplyRequestId = null, runtimeReplyPromptInFlight = false;
   const providerEventCounts = {
     inputTranscriptFragments: 0,
@@ -150,11 +160,14 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       "playbackGateOpen", "participantTurnPending", "transcriptReady", "awaitingTranscript"]) {
       if (typeof details[key] === "boolean") item[key] = details[key];
     }
-    for (const key of ["resultAckEndMs", "latestOutputTranscriptStartMs"]) {
+    for (const key of ["resultAckEndMs", "latestOutputTranscriptStartMs", "latestOutputTranscriptEndMs",
+      "transcriptGateLagMs"]) {
       if (Number.isSafeInteger(details[key]) && details[key] >= -1) item[key] = details[key];
     }
     for (const key of ["incomingBytes", "pendingBytes", "pendingChunks", "maxBytes", "maxChunks",
-      "writableLength", "writableHighWaterMark", "pcmBytes", "incomingEncodedChars", "maxEncodedChars"]) {
+      "writableLength", "writableHighWaterMark", "pcmBytes", "incomingEncodedChars", "maxEncodedChars",
+      "rolledChunks", "rolledBytes", "totalChunks", "totalBytes", "peakChunks", "peakBytes",
+      "discardedChunks", "discardedBytes", "flushedChunks", "flushedBytes", "backpressureEvents"]) {
       if (Number.isSafeInteger(details[key]) && details[key] >= 0) item[key] = details[key];
     }
     // Keep the end of the session visible when the bounded event list fills.
@@ -191,13 +204,35 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       return false;
     }
   }
-  function discardRuntimeAudioPreroll() {
-    suppressedOutputChunks += runtimeAudioPreroll.length;
-    runtimeAudioPreroll.length = 0;
-    runtimeAudioPrerollBytes = 0;
+  function pendingRuntimeAudioChunks() {
+    return runtimeAudioQueue.length - runtimeAudioQueueHead;
+  }
+  function snapshotRuntimeAudioQueue() {
+    return {
+      ...runtimeAudioQueueStats,
+      pendingChunks: pendingRuntimeAudioChunks(),
+      pendingBytes: runtimeAudioQueueBytes,
+      maxChunks: MAX_RUNTIME_AUDIO_QUEUE_CHUNKS,
+      maxBytes: MAX_RUNTIME_AUDIO_QUEUE_BYTES,
+    };
+  }
+  function resetRuntimeAudioQueue() {
+    runtimeAudioQueue.length = 0;
+    runtimeAudioQueueHead = 0;
+    runtimeAudioQueueBytes = 0;
+  }
+  function discardRuntimeAudioQueue() {
+    const pendingChunks = pendingRuntimeAudioChunks();
+    if (pendingChunks > 0) {
+      suppressedOutputChunks += pendingChunks;
+      runtimeAudioQueueStats.discardedChunks += pendingChunks;
+      runtimeAudioQueueStats.discardedBytes += runtimeAudioQueueBytes;
+    }
+    resetRuntimeAudioQueue();
   }
   function createOutputResource() {
     const source = new PassThrough({ highWaterMark: 384000 });
+    outputBackpressured = false;
     const sourceState = { hadAudio: false, retiredByPlayer: false };
     output = source;
     tracePlayback("audio_source_created");
@@ -259,7 +294,13 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   function playOutputAudio(input) {
     if (!guard.active) return false;
     if (hasSignal(input)) outputSignalChunks++;
-    const pcm = outputConverter.convert(input);
+    let pcm;
+    try { pcm = outputConverter.convert(input); }
+    catch (error) {
+      recordLocalError("audio_output_conversion", error);
+      guard.stop("playback_error");
+      return false;
+    }
     outputChunks++;
     outputPcmBytes += pcm.length;
     if (!pcm.length) return true;
@@ -267,24 +308,84 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     const sourceState = outputResourceStates.get(resource);
     if (!sourceState) { guard.stop("playback_error"); return false; }
     sourceState.hadAudio = true;
-    const accepted = output.write(pcm);
+    let accepted;
+    try { accepted = output.write(pcm); }
+    catch (error) {
+      recordLocalError("audio_output_stream", error);
+      guard.stop("playback_error");
+      return false;
+    }
     queuedOutputChunks++;
     queuedOutputPcmBytes += pcm.length;
     if (!accepted) {
-      tracePlayback("output_buffer_limit", { bufferStage: "output_stream_backpressure", pcmBytes: pcm.length,
+      const backpressuredOutput = output;
+      outputBackpressured = true;
+      runtimeAudioQueueStats.backpressureEvents++;
+      tracePlayback("output_stream_backpressure", { bufferStage: "output_stream_backpressure", pcmBytes: pcm.length,
         writableLength: output.writableLength, writableHighWaterMark: output.writableHighWaterMark });
-      guard.stop("output_buffer_exceeded");
-      return false;
+      backpressuredOutput.once("drain", () => {
+        if (!guard.active) return;
+        if (output === backpressuredOutput) outputBackpressured = false;
+        tracePlayback("output_stream_drain", { writableLength: backpressuredOutput.writableLength,
+          writableHighWaterMark: backpressuredOutput.writableHighWaterMark });
+        drainRuntimeAudioQueue();
+      });
     }
     return true;
   }
-  function flushRuntimeAudioPreroll() {
-    while (runtimeAudioPreroll.length && runtimePlaybackGateOpen && guard.active) {
-      const input = runtimeAudioPreroll.shift();
-      runtimeAudioPrerollBytes -= input.length;
-      if (!playOutputAudio(input)) return false;
+  function drainRuntimeAudioQueue() {
+    while (pendingRuntimeAudioChunks() > 0 && runtimePlaybackGateOpen && guard.active && !outputBackpressured) {
+      const input = runtimeAudioQueue[runtimeAudioQueueHead];
+      runtimeAudioQueue[runtimeAudioQueueHead++] = null;
+      runtimeAudioQueueBytes -= input.length;
+      if (!playOutputAudio(input)) {
+        runtimeAudioQueueStats.discardedChunks++;
+        runtimeAudioQueueStats.discardedBytes += input.length;
+        return false;
+      }
+      runtimeAudioQueueStats.flushedChunks++;
+      runtimeAudioQueueStats.flushedBytes += input.length;
+    }
+    if (runtimeAudioQueueHead > 1024 && runtimeAudioQueueHead * 2 >= runtimeAudioQueue.length) {
+      runtimeAudioQueue.splice(0, runtimeAudioQueueHead);
+      runtimeAudioQueueHead = 0;
+    } else if (runtimeAudioQueueHead === runtimeAudioQueue.length) {
+      resetRuntimeAudioQueue();
     }
     return guard.active;
+  }
+  function enqueueRuntimeAudio(input) {
+    runtimeAudioQueueStats.totalChunks++;
+    runtimeAudioQueueStats.totalBytes += input.length;
+    let rolledThisCall = 0;
+    while (pendingRuntimeAudioChunks() + 1 > MAX_RUNTIME_AUDIO_QUEUE_CHUNKS ||
+        runtimeAudioQueueBytes + input.length > MAX_RUNTIME_AUDIO_QUEUE_BYTES) {
+      const oldest = runtimeAudioQueue[runtimeAudioQueueHead];
+      runtimeAudioQueue[runtimeAudioQueueHead++] = null;
+      runtimeAudioQueueBytes -= oldest.length;
+      runtimeAudioQueueStats.rolledChunks++;
+      runtimeAudioQueueStats.rolledBytes += oldest.length;
+      rolledThisCall++;
+    }
+    runtimeAudioQueue.push(input);
+    runtimeAudioQueueBytes += input.length;
+    runtimeAudioQueueStats.peakChunks = Math.max(runtimeAudioQueueStats.peakChunks, pendingRuntimeAudioChunks());
+    runtimeAudioQueueStats.peakBytes = Math.max(runtimeAudioQueueStats.peakBytes, runtimeAudioQueueBytes);
+    if (rolledThisCall && (lastAudioQueueRollTelemetry === 0 ||
+        runtimeAudioQueueStats.rolledChunks - lastAudioQueueRollTelemetry >= 128)) {
+      lastAudioQueueRollTelemetry = runtimeAudioQueueStats.rolledChunks;
+      const stage = runtimePlaybackGateOpen ? "output_stream_backpressure" : "transcript_preroll";
+      tracePlayback("runtime_audio_queue_rolled", { bufferStage: stage,
+        rolledChunks: runtimeAudioQueueStats.rolledChunks, rolledBytes: runtimeAudioQueueStats.rolledBytes,
+        pendingChunks: pendingRuntimeAudioChunks(), pendingBytes: runtimeAudioQueueBytes,
+        maxChunks: MAX_RUNTIME_AUDIO_QUEUE_CHUNKS, maxBytes: MAX_RUNTIME_AUDIO_QUEUE_BYTES });
+    }
+    if (runtimeAudioQueueHead > 1024 && runtimeAudioQueueHead * 2 >= runtimeAudioQueue.length) {
+      runtimeAudioQueue.splice(0, runtimeAudioQueueHead);
+      runtimeAudioQueueHead = 0;
+    }
+    if (runtimePlaybackGateOpen) return drainRuntimeAudioQueue();
+    return true;
   }
   function safeStatus(value, allowed) { return allowed.includes(value) ? value : "other"; }
   function safeErrorCode(error) {
@@ -309,7 +410,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   const guard = makeGuard(options.seconds, () => {
     try { workerShutdown = coordinator?.close("session_stopped") ?? workerShutdown; } catch {}
     participantTurnWatcher?.close();
-    discardRuntimeAudioPreroll();
+    discardRuntimeAudioQueue();
     clearInterval(inputTimer);
     queue.clear();
     try { stream?.destroy(); } catch {}
@@ -471,7 +572,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
           runtimePlaybackGateOpen = !participantTurnPending && transcriptReady;
           if (runtimePlaybackGateOpen) {
             pendingRuntimeReplyRequestId = null;
-            flushRuntimeAudioPreroll();
+            drainRuntimeAudioQueue();
           }
           tracePlayback("runtime_reply_prompt_ack", {
             playbackGateOpen: runtimePlaybackGateOpen,
@@ -480,6 +581,9 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
             awaitingTranscript: runtimePlaybackGateAwaitingTranscript,
             resultAckEndMs: runtimeResultAckEndMs,
             latestOutputTranscriptStartMs,
+            latestOutputTranscriptEndMs,
+            transcriptGateLagMs: runtimeResultAckEndMs !== null && latestOutputTranscriptStartMs >= 0
+              ? Math.max(0, runtimeResultAckEndMs - latestOutputTranscriptStartMs) : -1,
           });
         }
       }
@@ -503,6 +607,9 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
             awaitingTranscript: !participantTurnPending && resultAckEndMs !== null && !transcriptReady,
             resultAckEndMs,
             latestOutputTranscriptStartMs,
+            latestOutputTranscriptEndMs,
+            transcriptGateLagMs: resultAckEndMs !== null && latestOutputTranscriptStartMs >= 0
+              ? Math.max(0, resultAckEndMs - latestOutputTranscriptStartMs) : -1,
           });
           if (appOwnedTurn && participantTurnPending) {
             pendingRuntimeReplyRequestId = requestId;
@@ -528,7 +635,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
             runtimePlaybackGateOpen = !participantTurnPending && transcriptReady;
             if (runtimePlaybackGateOpen) {
               pendingRuntimeReplyRequestId = null;
-              flushRuntimeAudioPreroll();
+              drainRuntimeAudioQueue();
             }
           }
         }
@@ -539,12 +646,19 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
         runtimePlaybackGateAwaitingTranscript = false;
         runtimePlaybackGateOpen = true;
         pendingRuntimeReplyRequestId = null;
-        tracePlayback("runtime_output_transcript_authorized", { playbackGateOpen: true });
-        flushRuntimeAudioPreroll();
+        tracePlayback("runtime_output_transcript_authorized", {
+          playbackGateOpen: true, resultAckEndMs: runtimeResultAckEndMs,
+          latestOutputTranscriptStartMs: event.start_ms,
+          latestOutputTranscriptEndMs: Number.isSafeInteger(event.end_ms) ? event.end_ms : -1,
+        });
+        drainRuntimeAudioQueue();
       }
       if (event.type === "session.output_transcript.delta" && typeof event.delta === "string" && event.delta.trim() &&
           Number.isSafeInteger(event.start_ms)) {
         latestOutputTranscriptStartMs = Math.max(latestOutputTranscriptStartMs, event.start_ms);
+        if (Number.isSafeInteger(event.end_ms) && event.end_ms >= 0) {
+          latestOutputTranscriptEndMs = Math.max(latestOutputTranscriptEndMs, event.end_ms);
+        }
       }
       if (event.type === "session.closed") {
         finalized = true;
@@ -619,9 +733,10 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
                 runtimePlaybackGateAwaitingTranscript = false;
                 runtimeResultAckEndMs = null;
                 latestOutputTranscriptStartMs = -1;
+                latestOutputTranscriptEndMs = -1;
                 runtimeReplyPromptIds.clear();
                 runtimeReplyPromptInFlight = false;
-                discardRuntimeAudioPreroll();
+                discardRuntimeAudioQueue();
                 try {
                   socket.send(JSON.stringify({ type: "session.thinking.append",
                     event_id: `voice_turn_quiet_${randomUUID()}`, delegation_id: null, content: "" }));
@@ -682,6 +797,11 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
               if (sourceState?.hadAudio) {
                 sourceState.retiredByPlayer = true;
                 tracePlayback("audio_resource_retired_by_player", { playbackGateOpen: runtimePlaybackGateOpen });
+                if (old.resource === resource && outputBackpressured) {
+                  outputBackpressured = false;
+                  tracePlayback("output_stream_backpressure_cleared_on_player_retirement");
+                  drainRuntimeAudioQueue();
+                }
               }
             }
             tracePlayback("player_state", { from, to, playbackGateOpen: runtimePlaybackGateOpen });
@@ -726,17 +846,9 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
           const input = Buffer.from(event.delta, "base64");
           if (!runtimePlaybackGateOpen) {
             if (runtimePlaybackGateAwaitingTranscript && runtimeResultAckEndMs !== null) {
-              if (runtimeAudioPreroll.length >= MAX_RUNTIME_PREROLL_CHUNKS ||
-                  runtimeAudioPrerollBytes + input.length > MAX_RUNTIME_PREROLL_BYTES) {
-                tracePlayback("output_buffer_limit", { bufferStage: "transcript_preroll",
-                  incomingBytes: input.length, pendingBytes: runtimeAudioPrerollBytes,
-                  pendingChunks: runtimeAudioPreroll.length, maxBytes: MAX_RUNTIME_PREROLL_BYTES,
-                  maxChunks: MAX_RUNTIME_PREROLL_CHUNKS });
-                return guard.stop("output_buffer_exceeded");
-              }
-              runtimeAudioPreroll.push(input);
-              runtimeAudioPrerollBytes += input.length;
-              if (runtimeAudioPreroll.length === 1) {
+              const wasEmpty = pendingRuntimeAudioChunks() === 0;
+              enqueueRuntimeAudio(input);
+              if (wasEmpty && pendingRuntimeAudioChunks() > 0) {
                 tracePlayback("runtime_audio_buffered_until_transcript", { playbackGateOpen: false });
               }
               return;
@@ -745,7 +857,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
             if (suppressedOutputChunks === 1) tracePlayback("runtime_audio_suppressed", { playbackGateOpen: false });
             return;
           }
-          playOutputAudio(input);
+          enqueueRuntimeAudio(input);
         } catch { guard.stop("output_decode_error"); }
       } else if (started && coordinator) {
         try { coordinator.handle(event); }
@@ -791,7 +903,11 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     playbackMilliseconds,
     playbackGateOpen: runtimePlaybackGateOpen,
     playbackGateAwaitingTranscript: runtimePlaybackGateAwaitingTranscript,
+    resultAckEndMs: runtimeResultAckEndMs,
+    latestOutputTranscriptStartMs,
+    latestOutputTranscriptEndMs,
     suppressedOutputChunks,
+    runtimeAudioQueue: snapshotRuntimeAudioQueue(),
     providerErrorCode: errorCode,
     providerEventCounts,
     voiceTransport: voiceTransportDebugCounts,
@@ -808,6 +924,8 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     diagnostics: { providerEventCounts: { ...providerEventCounts },
       voiceTransport: { ...voiceTransportDebugCounts }, runtimePlaybackGateOpen,
       runtimePlaybackGateAwaitingTranscript, suppressedOutputChunks,
+      resultAckEndMs: runtimeResultAckEndMs, latestOutputTranscriptStartMs, latestOutputTranscriptEndMs,
+      runtimeAudioQueue: snapshotRuntimeAudioQueue(),
       playbackTrace: playbackTrace.map((event) => ({ ...event })), playbackTraceDropped } };
 }
 
