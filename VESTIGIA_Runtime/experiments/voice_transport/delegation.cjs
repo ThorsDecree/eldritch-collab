@@ -7,11 +7,12 @@ const { randomUUID } = require("node:crypto");
 // for Runtime tools and is not connected to the live probe by default.
 class LiveDelegationCoordinator {
   constructor({ sessionId, guildId, channelId, participantId, backend, send, isAuthorized, retainTranscript = false,
-    settleMs = 400, maxEvents = 1024, maxTextBytes = 32000, onRuntimeResult = () => {} }) {
+    settleMs = 400, maxEvents = 1024, maxTextBytes = 32000, onRuntimeResult = () => {}, onTelemetry = () => {} }) {
     if (![sessionId, guildId, channelId, participantId].every(validId)) throw new Error("invalid_session_identity");
     if (!backend || backend.readOnly !== true || typeof backend.run !== "function") throw new Error("read_only_backend_required");
     if (typeof backend.persistsTranscripts !== "boolean") throw new Error("backend_retention_must_be_declared");
-    if (typeof send !== "function" || typeof isAuthorized !== "function" || typeof onRuntimeResult !== "function") {
+    if (typeof send !== "function" || typeof isAuthorized !== "function" ||
+        typeof onRuntimeResult !== "function" || typeof onTelemetry !== "function") {
       throw new Error("session_callbacks_required");
     }
     if (!Number.isInteger(settleMs) || settleMs < 0 || settleMs > 2000) throw new Error("invalid_settle_delay");
@@ -27,6 +28,7 @@ class LiveDelegationCoordinator {
     this.send = send;
     this.isAuthorized = isAuthorized;
     this.onRuntimeResult = onRuntimeResult;
+    this.onTelemetry = onTelemetry;
     this.retainTranscript = retainTranscript === true;
     this.settleMs = settleMs;
     this.maxEvents = maxEvents;
@@ -38,12 +40,18 @@ class LiveDelegationCoordinator {
     this.fragments = [];
     this.textBytes = 0;
     this.sequence = 0;
+    this.requestOrdinal = 0;
+    this.attemptNumber = 0;
     this.lastInputSequence = 0;
     this.lastOffset = -1;
     this.pending = null;
     this.closed = false;
     this.lastDeliverySummary = null;
     this.shutdownPromise = null;
+  }
+
+  _trace(event, details) {
+    try { this.onTelemetry(event, details); } catch {}
   }
 
   handle(event) {
@@ -94,12 +102,19 @@ class LiveDelegationCoordinator {
   }
 
   _schedule(event) {
+    const attemptNumber = ++this.attemptNumber;
     const id = event.delegation?.id;
     const offset = event.offset_ms;
-    if (!validId(id) || !Number.isSafeInteger(offset) || offset < 0) return this.close("invalid_delegation_event");
+    if (!validId(id) || !Number.isSafeInteger(offset) || offset < 0) {
+      this._trace("runtime_turn_gate", { source: "provider", attemptNumber, accepted: false,
+        reason: "invalid_delegation_event" });
+      return this.close("invalid_delegation_event");
+    }
     const previous = this.delegations.get(id);
     if (previous) {
       if (previous.providerOffset !== offset) this.close("conflicting_delegation_id");
+      this._trace("runtime_turn_gate", { source: "provider", attemptNumber, accepted: false,
+        reason: previous.providerOffset === offset ? "duplicate_delegation" : "conflicting_delegation" });
       return;
     }
 
@@ -116,28 +131,49 @@ class LiveDelegationCoordinator {
       this.delegations.set(id, appRequest);
       appRequest.offset = Math.max(appRequest.offset, offset);
       this.lastOffset = Math.max(this.lastOffset, offset);
+      this._trace("runtime_turn_gate", { source: "provider", attemptNumber,
+        requestOrdinal: appRequest.requestOrdinal, accepted: true, reason: "coalesced_with_application_turn" });
       return;
     }
-    if (this.delegations.size >= this.maxEvents) return this.close("delegation_capacity");
-    if (offset < this.lastOffset) return this.close("out_of_order_delegation");
+    if (this.delegations.size >= this.maxEvents) {
+      this._trace("runtime_turn_gate", { source: "provider", attemptNumber, accepted: false,
+        reason: "delegation_capacity" });
+      return this.close("delegation_capacity");
+    }
+    if (offset < this.lastOffset) {
+      this._trace("runtime_turn_gate", { source: "provider", attemptNumber, accepted: false,
+        reason: "out_of_order_delegation" });
+      return this.close("out_of_order_delegation");
+    }
     // Every request establishes a boundary, including one that is busy or
     // lacks a transcript. A delayed fragment from it must not be reused as a
     // future task. Keep the previous boundary on this request while it waits.
-    const request = { id, liveDelegationId: id, providerOffset: offset, source: "provider", offset,
+    const request = { id, requestOrdinal: ++this.requestOrdinal, liveDelegationId: id,
+      providerOffset: offset, source: "provider", offset,
       lowerBound: this.lastOffset, state: "received", backendOutcome: "not_started",
-      controller: new AbortController(), timer: null, commentaryEvents: [] };
+      startedAt: Date.now(), controller: new AbortController(), timer: null, commentaryEvents: [] };
     this.lastOffset = offset;
     this.delegations.set(id, request);
     this.requests.set(id, request);
-    if (!this._authorized()) { request.state = "unauthorized"; return; }
-    if (!this._sendThinking(request) || this.closed) return;
+    if (!this._authorized()) {
+      this._finish(request, "unauthorized", "unauthorized");
+      return;
+    }
+    if (!this._sendThinking(request) || this.closed) {
+      if (!request.finishedAt) this._finish(request, "cancelled", this.closed ? "session_closed" : "thinking_append_failed");
+      return;
+    }
     if (this.pending) {
-      request.state = "busy";
+      this._trace("runtime_turn_gate", { source: request.source, requestOrdinal: request.requestOrdinal,
+        accepted: false, reason: "another_request_pending" });
       this._send(request, "I'm still working on the previous request. Please ask again when it finishes.");
+      this._finish(request, "busy", "another_request_pending");
       return;
     }
     this.pending = request;
     request.state = "settling";
+    this._trace("runtime_turn_gate", { source: request.source, requestOrdinal: request.requestOrdinal,
+      accepted: true, reason: "accepted" });
     request.timer = setTimeout(() => { void this._dispatch(request); }, this.settleMs);
   }
 
@@ -146,44 +182,77 @@ class LiveDelegationCoordinator {
   }
 
   submitObservedTurn() {
-    if (this.closed || !this._authorized() || this.pending) return false;
+    const attemptNumber = ++this.attemptNumber;
+    if (this.closed) {
+      this._trace("runtime_turn_gate", { source: "application", attemptNumber, accepted: false, reason: "session_closed" });
+      return false;
+    }
+    if (!this._authorized()) {
+      this._trace("runtime_turn_gate", { source: "application", attemptNumber, accepted: false, reason: "unauthorized" });
+      return false;
+    }
+    if (this.pending) {
+      this._trace("runtime_turn_gate", { source: "application", attemptNumber, accepted: false,
+        reason: "another_request_pending" });
+      return false;
+    }
     const fresh = this.fragments.filter((fragment) => fragment.kind === "participant_transcript" &&
       fragment.sequence > this.lastInputSequence && fragment.startMs >= this.lastOffset && fragment.text.trim());
-    if (!fresh.length) return false;
-    if (this.requests.size >= this.maxEvents) return this.close("request_capacity");
+    if (!fresh.length) {
+      this._trace("runtime_turn_gate", { source: "application", attemptNumber, accepted: false,
+        reason: "no_fresh_transcript" });
+      return false;
+    }
+    if (this.requests.size >= this.maxEvents) {
+      this._trace("runtime_turn_gate", { source: "application", attemptNumber, accepted: false,
+        reason: "request_capacity" });
+      return this.close("request_capacity");
+    }
     const offset = Math.max(...fresh.map((fragment) => fragment.endMs));
-    if (!Number.isSafeInteger(offset) || offset < this.lastOffset) return false;
+    if (!Number.isSafeInteger(offset) || offset < this.lastOffset) {
+      this._trace("runtime_turn_gate", { source: "application", attemptNumber, accepted: false,
+        reason: "invalid_or_out_of_order_offset" });
+      return false;
+    }
     const id = `app_${randomUUID()}`;
-    const request = { id, liveDelegationId: null, providerOffset: null, source: "application", offset,
+    const request = { id, requestOrdinal: ++this.requestOrdinal, liveDelegationId: null,
+      providerOffset: null, source: "application", offset,
       lowerBound: this.lastOffset, state: "received", backendOutcome: "not_started", followupSpeech: false,
-      controller: new AbortController(), timer: null, commentaryEvents: [] };
+      startedAt: Date.now(), controller: new AbortController(), timer: null, commentaryEvents: [] };
     this.lastOffset = offset;
     this.requests.set(id, request);
     this.pending = request;
     request.state = "settling";
-    if (!this._sendThinking(request) || this.closed) return false;
+    this._trace("runtime_turn_gate", { source: request.source, attemptNumber,
+      requestOrdinal: request.requestOrdinal, accepted: true, reason: "accepted" });
+    if (!this._sendThinking(request) || this.closed) {
+      if (!request.finishedAt) this._finish(request, "cancelled", this.closed ? "session_closed" : "thinking_append_failed");
+      return false;
+    }
     request.timer = setTimeout(() => { void this._dispatch(request); }, this.settleMs);
     return true;
   }
 
   async _dispatch(request) {
-    if (!this._canContinue(request)) return this._finish(request, "cancelled");
+    if (!this._canContinue(request)) return this._finish(request, "cancelled", "not_active_or_authorized");
     if (this.backend.persistsTranscripts && !this.retainTranscript) {
       this._send(request, "Transcript retention has not been enabled for this session, so I can't send that request to the backend.");
-      return this._finish(request, "retention_not_consented");
+      return this._finish(request, "retention_not_consented", "retention_not_consented");
     }
     const relevant = this.fragments.filter((fragment) => fragment.startMs <= request.offset);
     const fresh = relevant.filter((fragment) => fragment.kind === "participant_transcript" &&
       fragment.sequence > this.lastInputSequence && fragment.startMs >= request.lowerBound && fragment.text.length);
     if (!fresh.some((fragment) => fragment.text.trim())) {
       this._send(request, "I missed the words for that request. Please say it again.");
-      return this._finish(request, "missing_transcript");
+      return this._finish(request, "missing_transcript", "no_fresh_transcript_at_dispatch");
     }
     // Mark consumed before calling the backend. A failure or duplicate must not
     // silently trigger a second inference call or repeat an uncertain operation.
     this.lastInputSequence = Math.max(...fresh.map((fragment) => fragment.sequence));
     request.state = "running";
     request.backendOutcome = "pending";
+    this._trace("runtime_turn_dispatch", { requestOrdinal: request.requestOrdinal, source: request.source,
+      state: request.state, freshTranscriptFragments: fresh.length, relevantTranscriptFragments: relevant.length });
     try {
       const result = await this.backend.run({
         sessionId: this.sessionId,
@@ -198,23 +267,33 @@ class LiveDelegationCoordinator {
         generatedAudioDelivery: "unknown",
       }, request.controller.signal);
       request.backendOutcome = "returned";
-      if (!this._canContinue(request)) return this._finish(request, "cancelled");
+      this._trace("runtime_turn_backend", { requestOrdinal: request.requestOrdinal, source: request.source,
+        backendOutcome: "returned", resultUsable: Boolean(result && typeof result.text === "string" && result.text.trim()),
+        resultBytes: result && typeof result.text === "string" ? Buffer.byteLength(result.text, "utf8") : 0 });
+      if (!this._canContinue(request)) return this._finish(request, "cancelled", "not_active_or_authorized_after_backend");
       if (!result || typeof result.text !== "string" || !result.text.trim()) {
         this._send(request, "I couldn't get a usable result from the backend.");
-        return this._finish(request, "invalid_result");
+        return this._finish(request, "invalid_result", "backend_result_empty_or_invalid");
       }
       // Keep a conservative byte limit for the provider's 500-token limit.
       // Do not silently truncate away qualifications or conclusions.
       if (Buffer.byteLength(result.text, "utf8") > 480) {
         this._send(request, "That result is too long for this voice test. Please ask a shorter question.");
-        return this._finish(request, "result_too_long");
+        return this._finish(request, "result_too_long", "result_exceeds_voice_limit");
       }
       this._send(request, result.text, "runtime_result");
-      this._finish(request, "completed");
-    } catch {
+      this._finish(request, "completed", "completed");
+    } catch (error) {
       request.backendOutcome = request.controller.signal.aborted ? "cancelled" : "failed";
-      if (this._canContinue(request)) this._send(request, "I couldn't complete that request.");
-      this._finish(request, "failed");
+      const reason = request.controller.signal.aborted ? "cancelled" :
+        (typeof error?.voiceReason === "string" && /^[a-z][a-z0-9_:-]{0,79}$/.test(error.voiceReason)
+          ? error.voiceReason : "backend_unavailable");
+      const suppressed = reason === "session_inactive" || reason.startsWith("audience_lease_check:") ||
+        reason.startsWith("session_authorization_check:");
+      this._trace("runtime_turn_backend", { requestOrdinal: request.requestOrdinal, source: request.source,
+        backendOutcome: request.backendOutcome, reason });
+      if (!suppressed && this._canContinue(request)) this._send(request, "I couldn't complete that request.");
+      this._finish(request, "failed", reason);
     }
   }
 
@@ -235,9 +314,18 @@ class LiveDelegationCoordinator {
     try {
       this.send({ type: "session.commentary.append", event_id: eventId,
         delegation_id: request.liveDelegationId, content });
+      this._trace("runtime_turn_delivery", { requestOrdinal: request.requestOrdinal, source: request.source,
+        stage: kind === "runtime_result" ? "runtime_result_append" : "status_append",
+        outcome: "sent_to_transport" });
       if (kind === "runtime_result") this.onRuntimeResult(eventId, request.id);
     }
-    catch { commentary.status = "send_failed"; this.commentaryEvents.delete(eventId); this.close("send_failed"); }
+    catch {
+      commentary.status = "send_failed";
+      this.commentaryEvents.delete(eventId);
+      this._trace("runtime_turn_delivery", { requestOrdinal: request.requestOrdinal, source: request.source,
+        stage: kind === "runtime_result" ? "runtime_result_append" : "status_append", outcome: "send_failed" });
+      this.close("send_failed");
+    }
   }
 
   _sendThinking(request) {
@@ -272,8 +360,10 @@ class LiveDelegationCoordinator {
       delegations: [...this.requests.values()].map((request) => {
         const summary = {
           delegationId: request.liveDelegationId ?? request.id,
+          requestOrdinal: request.requestOrdinal,
           state: request.state,
           backendOutcome: request.backendOutcome,
+          reason: request.finishReason ?? "unfinished_at_close",
           commentaryStatuses: request.commentaryEvents.map((event) => event.status),
         };
         if (request.source === "application") summary.source = "application";
@@ -286,10 +376,16 @@ class LiveDelegationCoordinator {
     };
   }
 
-  _finish(request, state) {
+  _finish(request, state, reason = state) {
     clearTimeout(request.timer);
+    if (request.finishedAt) return;
     request.state = state;
+    request.finishReason = reason;
+    request.finishedAt = Date.now();
     if (this.pending === request) this.pending = null;
+    this._trace("runtime_turn_finished", { requestOrdinal: request.requestOrdinal, source: request.source,
+      state: request.state, backendOutcome: request.backendOutcome, reason: request.finishReason,
+      elapsedMs: Math.max(0, request.finishedAt - (request.startedAt || request.finishedAt)) });
   }
 
   close(reason = "closed") {
@@ -303,11 +399,10 @@ class LiveDelegationCoordinator {
     try { backendClose = Promise.resolve(this.backend.close?.()).catch(() => null); }
     catch { backendClose = Promise.resolve(null); }
     if (this.pending) {
-      clearTimeout(this.pending.timer);
-      this.pending.controller.abort();
-      this.pending.state = "cancelled";
-      if (this.pending.backendOutcome === "pending") this.pending.backendOutcome = "cancelled";
-      this.pending = null;
+      const request = this.pending;
+      request.controller.abort();
+      if (request.backendOutcome === "pending") request.backendOutcome = "cancelled";
+      this._finish(request, "cancelled", reason);
     }
     for (const commentary of this.commentaryEvents.values()) {
       if (commentary.status === "sent_to_transport") commentary.status = "unknown_at_close";

@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 from threading import Event, Thread
+from time import monotonic
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -76,6 +77,7 @@ class GovernedBridgeTests(unittest.TestCase):
         self.identity = {"sessionId": "session-1", "guildId": "guild-1", "channelId": "channel-1",
                          "participantId": "human-1", "botId": "bot-1"}
         self.events = Queue()
+        self.request_stages = []
         runtime = SimpleNamespace(
             db=db,
             home=home,
@@ -107,14 +109,27 @@ class GovernedBridgeTests(unittest.TestCase):
         self.assertEqual(self.events.get(timeout=2), {"type": "lease_ack", "sequence": 1})
         self.assertEqual(self.events.get(timeout=2), {"type": "ready"})
 
+    def next_protocol_event(self, timeout=2):
+        deadline = monotonic() + timeout
+        while True:
+            event = self.events.get(timeout=max(0, deadline - monotonic()))
+            if event.get("type") == "request_stage":
+                self.request_stages.append(event)
+                continue
+            return event
+
     def test_valid_request_returns_draft_only_while_lease_active(self):
         self.start()
         draft = VoiceDraft("turn", "Synthetic draft.", "fake", "fake")
         result = SimpleNamespace(status="completed", draft=draft)
         with patch("session_bridge.governed_preview", return_value=result) as preview:
             self.bridge.receive({"type": "delegate", "requestId": 1, "snapshot": {"fixture": True}})
-            self.assertEqual(self.events.get(timeout=2), {"type": "result", "requestId": 1,
-                                                        "status": "completed", "text": "Synthetic draft."})
+            self.assertEqual(self.next_protocol_event(), {"type": "result", "requestId": 1,
+                                                          "status": "completed", "text": "Synthetic draft."})
+        self.assertEqual([event["stage"] for event in self.request_stages], [
+            "target_precheck", "audience_lease_check", "session_authorization_check",
+            "target_postcheck", "result_ready", "result_send",
+        ])
         preview.assert_called_once()
 
     def test_entrant_during_blocked_backend_stops_and_suppresses_result(self):
@@ -129,7 +144,7 @@ class GovernedBridgeTests(unittest.TestCase):
             self.bridge.receive({"type": "delegate", "requestId": 1, "snapshot": {}})
             self.assertTrue(entered.wait(2))
             self.heartbeat(2, ["human-1", "bot-1", "entrant"])
-            self.assertEqual(self.events.get(timeout=2), {"type": "stop", "reason": "audience_changed"})
+            self.assertEqual(self.next_protocol_event(), {"type": "stop", "reason": "audience_changed"})
             release.set()
             with self.assertRaises(Empty):
                 self.events.get(timeout=0.15)
@@ -180,7 +195,7 @@ class GovernedBridgeTests(unittest.TestCase):
             self.bridge.receive({"type": "delegate", "requestId": 1, "snapshot": {}})
             self.assertTrue(entered.wait(2))
             self.bridge.receive({"type": "delegate", "requestId": 2, "snapshot": {}})
-            self.assertEqual(self.events.get(timeout=2), {"type": "stop", "reason": "transport_error"})
+            self.assertEqual(self.next_protocol_event(), {"type": "stop", "reason": "transport_error"})
             release.set()
             with self.assertRaises(Empty):
                 self.events.get(timeout=0.15)

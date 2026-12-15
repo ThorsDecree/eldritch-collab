@@ -51,6 +51,11 @@ const WORKER_STARTUP_STAGES = [
 const PREVIEW_KEYS = ["cache_breakpoint", "delegation_id", "endpoint", "messages", "metadata_json",
   "model", "model_route", "provider", "scope", "sha256", "turn_id"];
 const SCOPE_KEYS = ["channel_id", "guild_id", "participant_id", "provider", "resident_id", "room_id", "session_id"];
+const REQUEST_STAGES = new Set([
+  "target_precheck", "input_validation", "evidence_snapshot", "governor_claim", "draft_preparation",
+  "request_review", "request_review_denied", "model_completion", "history_persistence", "governor_finish", "audience_lease_check",
+  "session_authorization_check", "target_postcheck", "result_ready", "result_send",
+]);
 
 class RuntimeChannel {
   constructor({ child, identity, isAuthorized, readMembers, onFatal, heartbeatMs = 250,
@@ -283,19 +288,45 @@ class RuntimeChannel {
       const reason = /^[A-Za-z0-9_.:-]{1,80}$/.test(message.reason) ? message.reason : "unspecified";
       this._fail(`worker_stop:${reason}`); return false;
     }
+    if (message.type === "request_stage" && keys === "requestId,stage,type") {
+      if (!this.pending || message.requestId !== this.pending.id || !REQUEST_STAGES.has(message.stage)) {
+        this._fail("invalid_request_stage"); return false;
+      }
+      this.pending.lastStage = message.stage;
+      this._telemetry("runtime_request_stage", {
+        requestNumber: this.pending.id,
+        stage: message.stage,
+        elapsedMs: Math.max(0, Math.round(performance.now() - this.pending.startedAt)),
+      });
+      return true;
+    }
     if (message.type === "result" && this.pending && message.requestId === this.pending.id &&
-        (keys === "requestId,status,type" || keys === "requestId,status,text,type") &&
+        ["requestId,status,type", "requestId,status,text,type", "reason,requestId,status,type",
+          "reason,requestId,status,text,type"].includes(keys) &&
         ["completed", "duplicate", "suppressed", "failed", "oversized"].includes(message.status)) {
+      const hasReason = Object.hasOwn(message, "reason");
       if (!this._leaseCurrent() || (message.status === "completed" &&
           (typeof message.text !== "string" || !message.text.trim() || Buffer.byteLength(message.text) > 4096)) ||
-          (message.status !== "completed" && Object.hasOwn(message, "text"))) {
+          (message.status !== "completed" && Object.hasOwn(message, "text")) ||
+          (hasReason && (message.status === "completed" || typeof message.reason !== "string" ||
+            !/^[a-z][a-z0-9_:-]{0,79}$/.test(message.reason)))) {
         this._fail(); return false;
       }
       const pending = this.pending;
       this.pending = null;
       clearTimeout(pending.timer);
+      this._telemetry("runtime_request_result", {
+        requestNumber: pending.id,
+        status: message.status,
+        ...(hasReason ? { reason: message.reason } : {}),
+        elapsedMs: Math.max(0, Math.round(performance.now() - pending.startedAt)),
+      });
       if (message.status === "completed") pending.resolve({ text: message.text });
-      else pending.reject(new Error("runtime_request_unavailable"));
+      else {
+        const error = new Error("runtime_request_unavailable");
+        error.voiceReason = message.reason || message.status;
+        pending.reject(error);
+      }
       return true;
     }
     this._fail("unexpected_worker_message");
@@ -372,10 +403,19 @@ class RuntimeChannel {
       }
       const id = ++this.requestId;
       if (id > 2 ** 31 - 1) { this._fail(); throw new Error("runtime_channel_exhausted"); }
+      const startedAt = performance.now();
       const result = new Promise((resolve, reject) => {
-        const timer = setTimeout(() => this._fail(), this.requestMs);
-      this.pending = { id, delegationId: snapshot.delegationId, resolve, reject, timer };
+        const timer = setTimeout(() => {
+          this._telemetry("runtime_request_timeout", {
+            requestNumber: id,
+            elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
+            stage: this.pending?.lastStage || "worker_wait",
+          });
+          this._fail("runtime_request_timeout");
+        }, this.requestMs);
+        this.pending = { id, delegationId: snapshot.delegationId, resolve, reject, timer, startedAt, lastStage: null };
       });
+      this._telemetry("runtime_request_started", { requestNumber: id });
       this._write({ type: "delegate", requestId: id, snapshot });
       return await result;
     } finally {
@@ -387,6 +427,13 @@ class RuntimeChannel {
   _fail(code = "runtime_channel_failure") {
     if (this.closed) return;
     this.failureCode = /^[A-Za-z0-9_.:-]{1,100}$/.test(code) ? code : "runtime_channel_failure";
+    if (this.pending) {
+      this._telemetry("runtime_request_interrupted", {
+        requestNumber: this.pending.id,
+        failureCode: this.failureCode,
+        stage: this.pending.lastStage || "worker_wait",
+      });
+    }
     this._telemetry("runtime_worker_failure", { failureCode: this.failureCode });
     this.close();
     try { this.onFatal(this.failureCode); } catch {}

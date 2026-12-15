@@ -251,13 +251,33 @@ class GovernedSessionBridge:
 
     def _run(self, request_id: int, snapshot: dict[str, Any]) -> None:
         released = False
+        current_stage = "target_precheck"
+
+        def report_stage(stage: str) -> None:
+            nonlocal current_stage
+            current_stage = stage
+            self._send({"type": "request_stage", "requestId": request_id, "stage": stage})
+
         def release() -> None:
             nonlocal released
             if not released:
                 with self._lock:
                     self._working = False
                 released = True
+
+        def failure_category(error: Exception) -> str:
+            if isinstance(error, PermissionError):
+                return "permission_denied"
+            if isinstance(error, TimeoutError):
+                return "timeout"
+            if isinstance(error, ValueError):
+                return "invalid_request"
+            if isinstance(error, OSError):
+                return "io_error"
+            return "runtime_error"
+
         try:
+            report_stage("target_precheck")
             if not self.runtime_target.matches(self.runtime, self.scope):
                 self.close("runtime_target_changed")
                 return
@@ -265,29 +285,57 @@ class GovernedSessionBridge:
                                       files=self.files, disclosure_allowed=self.disclosure_allowed,
                                       context_review=self.context_review,
                                       history_disclosure_allowed=self.history_disclosure_allowed,
-                                      history_lock=self._history_lock)
+                                      history_lock=self._history_lock, on_stage=report_stage)
             with self._lock:
                 active = not self._closed
-            if not active or not self.lease.allowed(self.scope, self.bot_id) or not self._governor.is_session_active():
+            if not active:
                 return
+            report_stage("audience_lease_check")
+            if not self.lease.allowed(self.scope, self.bot_id):
+                response = {"type": "result", "requestId": request_id, "status": "suppressed",
+                            "reason": "audience_lease_check:lease_inactive"}
+            else:
+                report_stage("session_authorization_check")
+                if not self._governor.is_session_active():
+                    response = {"type": "result", "requestId": request_id, "status": "suppressed",
+                                "reason": "session_authorization_check:session_inactive"}
+                else:
+                    response = None
+            if response is not None:
+                report_stage("result_ready")
+                report_stage("result_send")
+                release()
+                if not self._send(response):
+                    self.close()
+                return
+            report_stage("target_postcheck")
             if not self.runtime_target.matches(self.runtime, self.scope):
                 self.close("runtime_target_changed")
                 return
+            report_stage("result_ready")
             response = {"type": "result", "requestId": request_id, "status": result.status}
+            if result.status == "duplicate":
+                response["reason"] = "duplicate_claim"
+            elif result.status == "suppressed":
+                response["reason"] = "session_inactive"
             if result.status == "completed" and result.draft is not None:
                 if len(result.draft.text.encode("utf-8")) > 4096:
                     response["status"] = "oversized"
+                    response["reason"] = "result_oversized"
                 else:
                     response["text"] = result.draft.text
+            report_stage("result_send")
             release()
             if not self._send(response):
                 self.close()
-        except Exception:
+        except Exception as error:
             with self._lock:
                 active = not self._closed
             if active and self.lease.allowed(self.scope, self.bot_id):
                 release()
-                if not self._send({"type": "result", "requestId": request_id, "status": "failed"}):
+                reason = f"{current_stage}:{failure_category(error)}"
+                if not self._send({"type": "result", "requestId": request_id,
+                                   "status": "failed", "reason": reason}):
                     self.close()
         finally:
             release()
