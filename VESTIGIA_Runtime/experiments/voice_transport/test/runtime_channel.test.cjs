@@ -149,8 +149,8 @@ test("session hard-stop cancels pending Runtime work without marking the channel
   assert.equal(env.channel.failureCode, null);
   assert.equal(env.state.failures, 0);
   assert.equal(sent.some((event) => event.type === "session.commentary.append"), false);
-  assert.deepEqual(coordinator.deliverySummary().delegations, [{ delegationId: "request-1", state: "cancelled",
-    backendOutcome: "cancelled", commentaryStatuses: [] }]);
+  assert.deepEqual(coordinator.deliverySummary().delegations, [{ delegationId: "request-1", requestOrdinal: 1,
+    state: "cancelled", backendOutcome: "cancelled", reason: "duration_limit", commentaryStatuses: [] }]);
   assert.deepEqual(result.ack, { bridge_closed: true, delegations_drained: true });
   assert.equal(result.timedOut, false);
   assert.equal(result.childExited, true);
