@@ -466,13 +466,13 @@ test("an explicitly injected coordinator receives Live events and returns a fixt
   assert.equal(startEvent.session.delegation.acknowledgement_delay_ms, 800);
 });
 
-test("transcript-gated preroll overflow records the exact bounded buffer that stopped playback", async () => {
+test("transcript-gated preroll rolls older chunks and records bounded queue telemetry", async () => {
   const env = fakeEnvironment();
   env.record.autoCommentaryAck = true;
   env.record.autoTranscriptBeforeCommentaryAck = true;
   env.record.outputTranscriptStartMs = 140; // The commentary acknowledgement ends at 150 ms.
   env.record.autoAudioAfterCommentaryAck = true;
-  env.record.outputAudioDeltaCount = 65;
+  env.record.outputAudioDeltaCount = 16_385;
   env.deps.liveSessionSettings = fixtureLiveVoiceSettings();
   env.deps.createDelegation = (args) => new LiveDelegationCoordinator({ ...args, settleMs: 1,
     backend: { readOnly: true, persistsTranscripts: false, async run() { return { text: "Fixture result." }; } } });
@@ -485,14 +485,21 @@ test("transcript-gated preroll overflow records the exact bounded buffer that st
   });
 
   const result = await runLiveProbe({ ...options, seconds: 1 }, "discord-fake", "openai-fake", env.deps);
-  assert.equal(result.reason, "output_buffer_exceeded");
+  assert.equal(result.reason, "duration_limit");
   assert.equal(result.outputChunks, 0);
-  const limit = result.diagnostics.playbackTrace.find((event) => event.event === "output_buffer_limit");
-  assert.deepEqual({ stage: limit.bufferStage, pendingChunks: limit.pendingChunks,
-    pendingBytes: limit.pendingBytes, incomingBytes: limit.incomingBytes,
-    maxChunks: limit.maxChunks, maxBytes: limit.maxBytes }, {
-    stage: "transcript_preroll", pendingChunks: 64, pendingBytes: 6400,
-    incomingBytes: 100, maxChunks: 64, maxBytes: 256 * 1024,
+  const rolled = result.diagnostics.playbackTrace.find((event) => event.event === "runtime_audio_queue_rolled");
+  assert.deepEqual({ stage: rolled.bufferStage, rolledChunks: rolled.rolledChunks,
+    rolledBytes: rolled.rolledBytes, pendingChunks: rolled.pendingChunks,
+    pendingBytes: rolled.pendingBytes, maxChunks: rolled.maxChunks, maxBytes: rolled.maxBytes }, {
+    stage: "transcript_preroll", rolledChunks: 1, rolledBytes: 100,
+    pendingChunks: 16_384, pendingBytes: 16_384 * 100,
+    maxChunks: 16_384, maxBytes: 64 * 1024 * 1024,
+  });
+  assert.deepEqual({ totalChunks: result.diagnostics.runtimeAudioQueue.totalChunks,
+    rolledChunks: result.diagnostics.runtimeAudioQueue.rolledChunks,
+    discardedChunks: result.diagnostics.runtimeAudioQueue.discardedChunks,
+    pendingChunks: result.diagnostics.runtimeAudioQueue.pendingChunks }, {
+    totalChunks: 16_385, rolledChunks: 1, discardedChunks: 16_384, pendingChunks: 0,
   });
 });
 
