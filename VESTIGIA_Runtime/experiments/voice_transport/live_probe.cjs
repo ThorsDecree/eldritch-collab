@@ -667,7 +667,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
             playbackGateOpen: !participantTurnPending && transcriptReady,
             participantTurnPending,
             transcriptReady,
-            awaitingTranscript: !participantTurnPending && resultAckEndMs !== null && !transcriptReady,
+            awaitingTranscript: !participantTurnPending && !transcriptReady,
             resultAckEndMs,
             latestOutputTranscriptStartMs,
             latestOutputTranscriptEndMs,
