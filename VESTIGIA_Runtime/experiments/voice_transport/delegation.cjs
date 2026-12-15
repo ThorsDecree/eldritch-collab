@@ -1,6 +1,8 @@
 "use strict";
 const { randomUUID } = require("node:crypto");
 
+const MAX_SNAPSHOT_FRAGMENTS = 100;
+
 // GPT-Live transcript deltas do not define completed turns. This experimental
 // coordinator keeps only bounded in-memory evidence and delegates only to a
 // caller-supplied, read-only backend. It is not itself an authorization boundary
@@ -246,13 +248,29 @@ class LiveDelegationCoordinator {
       this._send(request, "I missed the words for that request. Please say it again.");
       return this._finish(request, "missing_transcript", "no_fresh_transcript_at_dispatch");
     }
+    if (fresh.length > MAX_SNAPSHOT_FRAGMENTS) {
+      this.lastInputSequence = Math.max(...fresh.map((fragment) => fragment.sequence));
+      this._trace("runtime_turn_snapshot_rejected", { requestOrdinal: request.requestOrdinal, source: request.source,
+        reason: "transcript_fragment_limit", freshTranscriptFragments: fresh.length,
+        relevantTranscriptFragments: relevant.length, fragmentLimit: MAX_SNAPSHOT_FRAGMENTS });
+      this._send(request, "That turn contained too many transcript fragments to process safely. Please say it more briefly.");
+      return this._finish(request, "failed", "transcript_fragment_limit");
+    }
+    const freshSequences = new Set(fresh.map((fragment) => fragment.sequence));
+    const contextCapacity = MAX_SNAPSHOT_FRAGMENTS - fresh.length;
+    const priorContext = relevant.filter((fragment) => !freshSequences.has(fragment.sequence));
+    const recentContext = contextCapacity ? priorContext.slice(-contextCapacity) : [];
+    const snapshotFragments = [...recentContext, ...fresh].sort((a, b) => a.sequence - b.sequence);
     // Mark consumed before calling the backend. A failure or duplicate must not
     // silently trigger a second inference call or repeat an uncertain operation.
     this.lastInputSequence = Math.max(...fresh.map((fragment) => fragment.sequence));
     request.state = "running";
     request.backendOutcome = "pending";
     this._trace("runtime_turn_dispatch", { requestOrdinal: request.requestOrdinal, source: request.source,
-      state: request.state, freshTranscriptFragments: fresh.length, relevantTranscriptFragments: relevant.length });
+      state: request.state, freshTranscriptFragments: fresh.length, relevantTranscriptFragments: relevant.length,
+      includedTranscriptFragments: snapshotFragments.length,
+      omittedContextFragments: relevant.length - snapshotFragments.length,
+      fragmentLimit: MAX_SNAPSHOT_FRAGMENTS });
     try {
       const result = await this.backend.run({
         sessionId: this.sessionId,
@@ -261,7 +279,7 @@ class LiveDelegationCoordinator {
         participantId: this.participantId,
         delegationId: request.id,
         offsetMs: request.offset,
-        fragments: relevant.map((fragment) => ({ ...fragment })),
+        fragments: snapshotFragments.map((fragment) => ({ ...fragment })),
         freshInputSequences: fresh.map((fragment) => fragment.sequence),
         transcriptCompleteness: "provisional",
         generatedAudioDelivery: "unknown",

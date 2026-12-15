@@ -139,6 +139,9 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   }
   function tracePlayback(event, details = {}) {
     const item = { event, elapsedMs: Math.max(0, Math.round(performance.now() - traceStartedAt)) };
+    if (typeof details.bufferStage === "string" && /^[a-z_]{1,32}$/.test(details.bufferStage)) {
+      item.bufferStage = details.bufferStage;
+    }
     for (const key of ["from", "to", "playerState"]) {
       if (typeof details[key] === "string" && /^[A-Za-z_]{1,24}$/.test(details[key])) item[key] = details[key];
     }
@@ -149,6 +152,10 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     }
     for (const key of ["resultAckEndMs", "latestOutputTranscriptStartMs"]) {
       if (Number.isSafeInteger(details[key]) && details[key] >= -1) item[key] = details[key];
+    }
+    for (const key of ["incomingBytes", "pendingBytes", "pendingChunks", "maxBytes", "maxChunks",
+      "writableLength", "writableHighWaterMark", "pcmBytes", "incomingEncodedChars", "maxEncodedChars"]) {
+      if (Number.isSafeInteger(details[key]) && details[key] >= 0) item[key] = details[key];
     }
     // Keep the end of the session visible when the bounded event list fills.
     if (playbackTrace.length >= maxPlaybackTraceEvents) {
@@ -264,6 +271,8 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     queuedOutputChunks++;
     queuedOutputPcmBytes += pcm.length;
     if (!accepted) {
+      tracePlayback("output_buffer_limit", { bufferStage: "output_stream_backpressure", pcmBytes: pcm.length,
+        writableLength: output.writableLength, writableHighWaterMark: output.writableHighWaterMark });
       guard.stop("output_buffer_exceeded");
       return false;
     }
@@ -705,12 +714,24 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
         if (!enforceParticipants(guild.voiceStates.cache.values(), options.channel,
           options.participant, client.user.id, guard, true)) return;
         try {
-          if (typeof event.delta !== "string" || event.delta.length > 256000) return guard.stop("output_buffer_exceeded");
+          if (typeof event.delta !== "string") {
+            tracePlayback("output_buffer_limit", { bufferStage: "invalid_encoded_delta" });
+            return guard.stop("output_buffer_exceeded");
+          }
+          if (event.delta.length > 256000) {
+            tracePlayback("output_buffer_limit", { bufferStage: "encoded_delta_size",
+              incomingEncodedChars: event.delta.length, maxEncodedChars: 256000 });
+            return guard.stop("output_buffer_exceeded");
+          }
           const input = Buffer.from(event.delta, "base64");
           if (!runtimePlaybackGateOpen) {
             if (runtimePlaybackGateAwaitingTranscript && runtimeResultAckEndMs !== null) {
               if (runtimeAudioPreroll.length >= MAX_RUNTIME_PREROLL_CHUNKS ||
                   runtimeAudioPrerollBytes + input.length > MAX_RUNTIME_PREROLL_BYTES) {
+                tracePlayback("output_buffer_limit", { bufferStage: "transcript_preroll",
+                  incomingBytes: input.length, pendingBytes: runtimeAudioPrerollBytes,
+                  pendingChunks: runtimeAudioPreroll.length, maxBytes: MAX_RUNTIME_PREROLL_BYTES,
+                  maxChunks: MAX_RUNTIME_PREROLL_CHUNKS });
                 return guard.stop("output_buffer_exceeded");
               }
               runtimeAudioPreroll.push(input);

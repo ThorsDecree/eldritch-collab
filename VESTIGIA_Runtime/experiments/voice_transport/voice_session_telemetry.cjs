@@ -36,6 +36,9 @@ const DETAIL_KEYS = new Set([
   "localPlayerStates", "heardByParticipant", "providerErrorCode", "workerLaunches",
   "status", "outcome", "accepted", "requestNumber", "requestOrdinal", "attemptNumber",
   "freshTranscriptFragments", "relevantTranscriptFragments", "resultUsable", "resultBytes",
+  "includedTranscriptFragments", "omittedContextFragments", "fragmentLimit", "bufferStage",
+  "incomingBytes", "pendingBytes", "pendingChunks", "maxBytes", "maxChunks", "writableLength",
+  "writableHighWaterMark", "pcmBytes", "incomingEncodedChars", "maxEncodedChars",
   "playbackTrace", "playbackTraceDropped", "droppedEvents",
 ]);
 
