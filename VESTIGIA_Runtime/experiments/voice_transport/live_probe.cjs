@@ -159,6 +159,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     for (const key of ["from", "to", "playerState"]) {
       if (typeof details[key] === "string" && /^[A-Za-z_]{1,24}$/.test(details[key])) item[key] = details[key];
     }
+    if (typeof details.reason === "string" && /^[a-z_]{1,48}$/.test(details.reason)) item.reason = details.reason;
     if (typeof details.code === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(details.code)) item.code = details.code;
     for (const key of ["sourceDestroyed", "sourceReadableEnded", "resourceDestroyed", "resourceReadableEnded",
       "playbackGateOpen", "participantTurnPending", "transcriptReady", "awaitingTranscript"]) {
@@ -217,7 +218,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       const queued = snapshotRuntimeAudioQueue();
       runtimePlaybackGateAwaitingTranscript = false;
       runtimePlaybackGateOpen = false;
-      discardRuntimeAudioQueue();
+      discardRuntimeAudioQueue("transcript_timeout");
       tracePlayback("runtime_reply_transcript_timeout", {
         timeoutMs: RUNTIME_REPLY_TRANSCRIPT_TIMEOUT_MS,
         playbackGateOpen: false,
@@ -278,12 +279,16 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     runtimeAudioQueueHead = 0;
     runtimeAudioQueueBytes = 0;
   }
-  function discardRuntimeAudioQueue() {
+  function discardRuntimeAudioQueue(reason = "unspecified") {
     const pendingChunks = pendingRuntimeAudioChunks();
     if (pendingChunks > 0) {
+      const discardedBytes = runtimeAudioQueueBytes;
       suppressedOutputChunks += pendingChunks;
       runtimeAudioQueueStats.discardedChunks += pendingChunks;
-      runtimeAudioQueueStats.discardedBytes += runtimeAudioQueueBytes;
+      runtimeAudioQueueStats.discardedBytes += discardedBytes;
+      tracePlayback("runtime_audio_queue_discarded", {
+        reason, discardedChunks: pendingChunks, discardedBytes, playbackGateOpen: runtimePlaybackGateOpen,
+      });
     }
     resetRuntimeAudioQueue();
   }
@@ -468,7 +473,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     clearRuntimeReplyWaits();
     try { workerShutdown = coordinator?.close("session_stopped") ?? workerShutdown; } catch {}
     participantTurnWatcher?.close();
-    discardRuntimeAudioQueue();
+    discardRuntimeAudioQueue("session_stop");
     clearInterval(inputTimer);
     queue.clear();
     try { stream?.destroy(); } catch {}
@@ -806,7 +811,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
                 latestOutputTranscriptStartMs = -1;
                 latestOutputTranscriptEndMs = -1;
                 clearRuntimeReplyWaits();
-                discardRuntimeAudioQueue();
+                discardRuntimeAudioQueue("participant_speech");
                 try {
                   socket.send(JSON.stringify({ type: "session.thinking.append",
                     event_id: `voice_turn_quiet_${randomUUID()}`, delegation_id: null, content: "" }));
@@ -815,16 +820,17 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
               },
               onTurn: () => {
                 try { dependencies.onParticipantActivity?.("speech_settled"); } catch {}
+                tracePlayback("participant_speech_settled", { playbackGateOpen: runtimePlaybackGateOpen });
                 if (!guard.active || !coordinator) return;
-                if (pendingRuntimeReplyRequestId !== null && !runtimeReplyPromptInFlight) {
+                if (pendingRuntimeReplyRequestId !== null) {
+                  pendingRuntimeReplyRequestId = null;
                   runtimeResultAckEndMs = null;
                   runtimePlaybackGateAwaitingTranscript = false;
                   runtimePlaybackGateOpen = false;
-                  tracePlayback("runtime_reply_prompt_resumed_after_participant", {
-                    playbackGateOpen: false,
+                  clearRuntimeReplyWaits();
+                  tracePlayback("runtime_reply_abandoned_after_participant", {
+                    reason: "new_participant_turn", playbackGateOpen: false,
                   });
-                  sendRuntimeReplyPrompt();
-                  return;
                 }
                 try {
                   const submitted = coordinator.submitObservedTurn();
