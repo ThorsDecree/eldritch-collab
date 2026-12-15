@@ -1,5 +1,5 @@
 "use strict";
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 
 const MAX_SNAPSHOT_FRAGMENTS = 100;
 
@@ -43,6 +43,17 @@ class LiveDelegationCoordinator {
     this.textBytes = 0;
     this.sequence = 0;
     this.requestOrdinal = 0;
+    this.pendingTranscriptOverflow = { inputFragments: 0, inputBytes: 0, throughMs: -1, throughSequence: -1 };
+    this.rolledTranscriptFragments = 0;
+    this.rolledTranscriptEvents = 0;
+    this.rolledTranscriptBytes = 0;
+    this.overflowedInputTranscriptFragments = 0;
+    this.overflowedInputTranscriptBytes = 0;
+    this.droppedOutputTranscriptFragments = 0;
+    this.droppedOutputTranscriptBytes = 0;
+    this.inputTranscriptFragmentsSeen = 0;
+    this.outputTranscriptFragmentsSeen = 0;
+    this.lastWindowRollTelemetryCount = 0;
     this.attemptNumber = 0;
     this.lastInputSequence = 0;
     this.lastOffset = -1;
@@ -54,6 +65,128 @@ class LiveDelegationCoordinator {
 
   _trace(event, details) {
     try { this.onTelemetry(event, details); } catch {}
+  }
+
+  _transcriptWindowSummary() {
+    return {
+      retainedEvents: this.events.size,
+      retainedFragments: this.fragments.length,
+      retainedTextBytes: this.textBytes,
+      inputTranscriptFragmentsSeen: this.inputTranscriptFragmentsSeen,
+      outputTranscriptFragmentsSeen: this.outputTranscriptFragmentsSeen,
+      rolledTranscriptEvents: this.rolledTranscriptEvents,
+      rolledTranscriptFragments: this.rolledTranscriptFragments,
+      rolledTranscriptBytes: this.rolledTranscriptBytes,
+      overflowedInputTranscriptFragments: this.overflowedInputTranscriptFragments,
+      overflowedInputTranscriptBytes: this.overflowedInputTranscriptBytes,
+      droppedOutputTranscriptFragments: this.droppedOutputTranscriptFragments,
+      droppedOutputTranscriptBytes: this.droppedOutputTranscriptBytes,
+      pendingInputOverflow: this.pendingTranscriptOverflow.inputFragments > 0,
+      maxTranscriptEvents: this.maxEvents,
+      maxTranscriptTextBytes: this.maxTextBytes,
+    };
+  }
+
+  _recordInputOverflow(fragment, bytes, reason) {
+    const first = this.pendingTranscriptOverflow.inputFragments === 0;
+    this.pendingTranscriptOverflow.inputFragments++;
+    this.pendingTranscriptOverflow.inputBytes += bytes;
+    this.pendingTranscriptOverflow.throughMs = Math.max(this.pendingTranscriptOverflow.throughMs, fragment.endMs);
+    this.pendingTranscriptOverflow.throughSequence = Math.max(
+      this.pendingTranscriptOverflow.throughSequence ?? -1, fragment.sequence);
+    this.overflowedInputTranscriptFragments++;
+    this.overflowedInputTranscriptBytes += bytes;
+    if (this.pending?.source === "application" && !this.pending.followupSpeech &&
+        this.pending.state === "settling" && fragment.startMs >= this.pending.lowerBound) {
+      this.pending.offset = Math.max(this.pending.offset, fragment.endMs);
+      this.lastOffset = Math.max(this.lastOffset, fragment.endMs);
+    }
+    if (first) {
+      this._trace("runtime_transcript_window_overflow", {
+        reason,
+        overflowedInputTranscriptFragments: this.pendingTranscriptOverflow.inputFragments,
+        overflowedInputTranscriptBytes: this.pendingTranscriptOverflow.inputBytes,
+        retainedFragments: this.fragments.length,
+        retainedEvents: this.events.size,
+        retainedTextBytes: this.textBytes,
+        maxTranscriptEvents: this.maxEvents,
+        maxTranscriptTextBytes: this.maxTextBytes,
+      });
+    }
+  }
+
+  _removeTranscriptFragment(index) {
+    const [fragment] = this.fragments.splice(index, 1);
+    if (!fragment) return null;
+    const bytes = Buffer.byteLength(fragment.text, "utf8");
+    this.textBytes = Math.max(0, this.textBytes - bytes);
+    this.rolledTranscriptFragments++;
+    this.rolledTranscriptBytes += bytes;
+    if (fragment.kind === "participant_transcript" && fragment.sequence > this.lastInputSequence) {
+      this._recordInputOverflow(fragment, bytes, "unconsumed_input_rolled");
+    }
+    return { fragment, bytes };
+  }
+
+  _makeEventRoom(preserveUnconsumedInput = false) {
+    if (this.events.size < this.maxEvents) return true;
+    let eventId = null;
+    let fragmentIndex = -1;
+    for (const candidateId of this.events.keys()) {
+      const index = this.fragments.findIndex((fragment) => fragment.eventId === candidateId);
+      const fragment = index >= 0 ? this.fragments[index] : null;
+      if (!fragment || fragment.kind === "generated_audio_transcript" ||
+          fragment.sequence <= this.lastInputSequence) {
+        eventId = candidateId;
+        fragmentIndex = index;
+        break;
+      }
+    }
+    if (eventId === null && preserveUnconsumedInput) return false;
+    if (eventId === null) {
+      eventId = this.events.keys().next().value;
+      fragmentIndex = this.fragments.findIndex((fragment) => fragment.eventId === eventId);
+    }
+    if (fragmentIndex >= 0) this._removeTranscriptFragment(fragmentIndex);
+    this.events.delete(eventId);
+    this.rolledTranscriptEvents++;
+    this._traceTranscriptWindowRoll();
+    return true;
+  }
+
+  _traceTranscriptWindowRoll() {
+    const totalRolled = this.rolledTranscriptEvents + this.rolledTranscriptFragments;
+    if (totalRolled && (this.lastWindowRollTelemetryCount === 0 ||
+        totalRolled - this.lastWindowRollTelemetryCount >= 128)) {
+      this.lastWindowRollTelemetryCount = totalRolled;
+      this._trace("runtime_transcript_window_rolled", {
+        reason: "capacity",
+        rolledTranscriptEvents: this.rolledTranscriptEvents,
+        rolledTranscriptFragments: this.rolledTranscriptFragments,
+        rolledTranscriptBytes: this.rolledTranscriptBytes,
+        retainedFragments: this.fragments.length,
+        retainedEvents: this.events.size,
+        retainedTextBytes: this.textBytes,
+        maxTranscriptEvents: this.maxEvents,
+        maxTranscriptTextBytes: this.maxTextBytes,
+      });
+    }
+  }
+
+  _makeTextRoom(incomingBytes, preserveUnconsumedInput = false) {
+    let rolled = 0;
+    while (this.textBytes + incomingBytes > this.maxTextBytes && this.fragments.length) {
+      let index = this.fragments.findIndex((fragment) =>
+        fragment.kind === "generated_audio_transcript" || fragment.sequence <= this.lastInputSequence);
+      if (index < 0) {
+        if (preserveUnconsumedInput) break;
+        index = 0;
+      }
+      if (!this._removeTranscriptFragment(index)) break;
+      rolled++;
+    }
+    if (rolled) this._traceTranscriptWindowRoll();
+    return this.textBytes + incomingBytes <= this.maxTextBytes;
   }
 
   handle(event) {
@@ -75,34 +208,62 @@ class LiveDelegationCoordinator {
         !Number.isSafeInteger(event.start_ms) || !Number.isSafeInteger(event.end_ms) ||
         event.start_ms < 0 || event.end_ms < event.start_ms) return this.close("invalid_transcript_event");
     const signature = JSON.stringify([event.type, event.delta, event.start_ms, event.end_ms]);
+    const signatureHash = createHash("sha256").update(signature).digest("hex");
     if (this.events.has(event.event_id)) {
-      if (this.events.get(event.event_id) !== signature) this.close("conflicting_transcript_event");
+      if (this.events.get(event.event_id) !== signatureHash) this.close("conflicting_transcript_event");
       return;
     }
+
+    const input = event.type === "session.input_transcript.delta";
     const bytes = Buffer.byteLength(event.delta, "utf8");
-    if (this.events.size >= this.maxEvents || this.textBytes + bytes > this.maxTextBytes) {
-      return this.close("transcript_capacity");
-    }
-    this.events.set(event.event_id, signature);
-    this.textBytes += bytes;
-    this.fragments.push({
+    const sequence = ++this.sequence;
+    const fragment = {
       eventId: event.event_id,
-      sequence: ++this.sequence,
-      kind: event.type === "session.input_transcript.delta" ? "participant_transcript" : "generated_audio_transcript",
-      participantId: event.type === "session.input_transcript.delta" ? this.participantId : null,
+      sequence,
+      kind: input ? "participant_transcript" : "generated_audio_transcript",
+      participantId: input ? this.participantId : null,
       text: event.delta,
       startMs: event.start_ms,
       endMs: event.end_ms,
-      delivery: event.type === "session.output_transcript.delta" ? "unknown" : null,
-    });
-    if (event.type === "session.input_transcript.delta" && this.pending?.source === "application" &&
-        !this.pending.followupSpeech && this.pending.state === "settling" &&
-        event.start_ms >= this.pending.lowerBound) {
+      delivery: input ? null : "unknown",
+    };
+
+    if (!this._makeEventRoom(!input)) {
+      this.sequence--;
+      this.outputTranscriptFragmentsSeen++;
+      this.droppedOutputTranscriptFragments++;
+      this.droppedOutputTranscriptBytes += bytes;
+      this._trace("runtime_transcript_window_output_dropped", {
+        reason: "event_capacity",
+        droppedOutputTranscriptFragments: this.droppedOutputTranscriptFragments,
+        droppedOutputTranscriptBytes: this.droppedOutputTranscriptBytes,
+        retainedEvents: this.events.size,
+        maxTranscriptEvents: this.maxEvents,
+      });
+      return;
+    }
+    this.events.set(event.event_id, signatureHash);
+    if (input) this.inputTranscriptFragmentsSeen++;
+    else this.outputTranscriptFragmentsSeen++;
+
+    const fits = bytes <= this.maxTextBytes && this._makeTextRoom(bytes, !input);
+    if (!fits) {
+      if (input) this._recordInputOverflow(fragment, bytes, "fresh_input_exceeds_capacity");
+      else {
+        this.droppedOutputTranscriptFragments++;
+        this.droppedOutputTranscriptBytes += bytes;
+      }
+      return;
+    }
+
+    this.textBytes += bytes;
+    this.fragments.push(fragment);
+    if (input && this.pending?.source === "application" && !this.pending.followupSpeech &&
+        this.pending.state === "settling" && event.start_ms >= this.pending.lowerBound) {
       this.pending.offset = Math.max(this.pending.offset, event.end_ms);
       this.lastOffset = Math.max(this.lastOffset, event.end_ms);
     }
   }
-
   _schedule(event) {
     const attemptNumber = ++this.attemptNumber;
     const id = event.delegation?.id;
@@ -200,7 +361,8 @@ class LiveDelegationCoordinator {
     }
     const fresh = this.fragments.filter((fragment) => fragment.kind === "participant_transcript" &&
       fragment.sequence > this.lastInputSequence && fragment.startMs >= this.lastOffset && fragment.text.trim());
-    if (!fresh.length) {
+    const inputOverflow = this.pendingTranscriptOverflow.inputFragments > 0;
+    if (!fresh.length && !inputOverflow) {
       this._trace("runtime_turn_gate", { source: "application", attemptNumber, accepted: false,
         reason: "no_fresh_transcript" });
       return false;
@@ -210,7 +372,10 @@ class LiveDelegationCoordinator {
         reason: "request_capacity" });
       return this.close("request_capacity");
     }
-    const offset = Math.max(...fresh.map((fragment) => fragment.endMs));
+    const offset = Math.max(
+      this.lastOffset,
+      inputOverflow ? this.pendingTranscriptOverflow.throughMs : -1,
+      ...fresh.map((fragment) => fragment.endMs));
     if (!Number.isSafeInteger(offset) || offset < this.lastOffset) {
       this._trace("runtime_turn_gate", { source: "application", attemptNumber, accepted: false,
         reason: "invalid_or_out_of_order_offset" });
@@ -237,6 +402,32 @@ class LiveDelegationCoordinator {
 
   async _dispatch(request) {
     if (!this._canContinue(request)) return this._finish(request, "cancelled", "not_active_or_authorized");
+    if (this.pendingTranscriptOverflow.inputFragments > 0) {
+      const overflow = { ...this.pendingTranscriptOverflow };
+      this.pendingTranscriptOverflow = { inputFragments: 0, inputBytes: 0, throughMs: -1, throughSequence: -1 };
+      const overflowBoundaryMs = Math.max(request.offset, overflow.throughMs);
+      const freshSequences = this.fragments.filter((fragment) =>
+        fragment.kind === "participant_transcript" &&
+        fragment.sequence > this.lastInputSequence &&
+        fragment.startMs >= request.lowerBound &&
+        fragment.startMs <= overflowBoundaryMs).map((fragment) => fragment.sequence);
+      this.lastInputSequence = Math.max(
+        this.lastInputSequence,
+        overflow.throughSequence ?? -1,
+        ...freshSequences);
+      this.lastOffset = Math.max(this.lastOffset, overflowBoundaryMs);
+      this._trace("runtime_turn_snapshot_rejected", {
+        requestOrdinal: request.requestOrdinal,
+        source: request.source,
+        reason: "transcript_window_overflow",
+        overflowedInputTranscriptFragments: overflow.inputFragments,
+        overflowedInputTranscriptBytes: overflow.inputBytes,
+        maxTranscriptEvents: this.maxEvents,
+        maxTranscriptTextBytes: this.maxTextBytes,
+      });
+      this._send(request, "I missed part of that turn. Please say it again a little more briefly.", "runtime_result");
+      return this._finish(request, "failed", "transcript_window_overflow");
+    }
     if (this.backend.persistsTranscripts && !this.retainTranscript) {
       this._send(request, "Transcript retention has not been enabled for this session, so I can't send that request to the backend.");
       return this._finish(request, "retention_not_consented", "retention_not_consented");
@@ -388,8 +579,8 @@ class LiveDelegationCoordinator {
         if (request.source === "application") summary.source = "application";
         return summary;
       }),
-      generatedOutputTranscriptFragments: this.fragments.filter((fragment) =>
-        fragment.kind === "generated_audio_transcript").length,
+      generatedOutputTranscriptFragments: this.outputTranscriptFragmentsSeen,
+      transcriptWindow: this._transcriptWindowSummary(),
       generatedOutputTranscriptDelivery: "unknown",
       heardByParticipant: "unknown",
     };
@@ -409,6 +600,10 @@ class LiveDelegationCoordinator {
 
   close(reason = "closed") {
     if (this.closed) return this.shutdownPromise ?? Promise.resolve(null);
+    this._trace("runtime_delegation_closed", {
+      reason,
+      ...this._transcriptWindowSummary(),
+    });
     this.closed = true;
     this.closeReason = reason;
     // Close the channel before aborting its in-flight request. RuntimeChannel

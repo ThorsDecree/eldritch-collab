@@ -45,6 +45,11 @@ const DETAIL_KEYS = new Set([
   "writableHighWaterMark", "pcmBytes", "incomingEncodedChars", "maxEncodedChars",
   "runtimeAudioQueue", "totalChunks", "totalBytes", "peakChunks", "peakBytes", "rolledChunks",
   "rolledBytes", "discardedChunks", "discardedBytes", "flushedChunks", "flushedBytes", "backpressureEvents",
+  "transcriptWindow", "retainedEvents", "retainedFragments", "retainedTextBytes", "inputTranscriptFragmentsSeen",
+  "outputTranscriptFragmentsSeen", "rolledTranscriptEvents", "rolledTranscriptFragments", "rolledTranscriptBytes",
+  "overflowedInputTranscriptFragments", "overflowedInputTranscriptBytes",
+  "droppedOutputTranscriptFragments", "droppedOutputTranscriptBytes", "pendingInputOverflow",
+  "maxTranscriptEvents", "maxTranscriptTextBytes",
   "playbackTrace", "playbackTraceDropped", "droppedEvents", "rolledEvents", "totalEvents",
 ]);
 
