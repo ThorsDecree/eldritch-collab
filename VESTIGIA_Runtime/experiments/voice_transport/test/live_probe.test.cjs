@@ -105,7 +105,12 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
       if (event.type === "session.start") setImmediate(() => this.emit("message", Buffer.from(JSON.stringify({ type: "session.started", session: { id: "session_fake" } }))));
       if (event.type === "session.commentary.append" && record.autoCommentaryAck) {
         if (record.startSpeechOnCommentaryAppend) {
+          record.startSpeechOnCommentaryAppend = false;
           record.connection.receiver.speaking.emit("start", PERSON);
+          if (record.participantTranscriptOnCommentaryAppend) {
+            const transcript = record.participantTranscriptOnCommentaryAppend;
+            setImmediate(() => this.emit("message", Buffer.from(JSON.stringify(transcript))));
+          }
           setTimeout(() => record.connection.receiver.speaking.emit("end", PERSON),
             record.speechDuringCommentaryMs ?? 20);
         }
@@ -566,12 +571,14 @@ test("a participant speech-end boundary triggers one app-owned Runtime turn", as
   assert.equal(result.diagnostics.runtimePlaybackGateAwaitingTranscript, false);
 });
 
-test("an app-owned Runtime reply waits for a later participant turn to go quiet", async () => {
+test("a fresh participant turn replaces an unspoken app-owned Runtime reply", async () => {
   const env = fakeEnvironment();
   env.record.autoCommentaryAck = true;
   env.record.autoReplyPrompt = true;
   env.record.startSpeechOnCommentaryAppend = true;
   env.record.speechDuringCommentaryMs = 20;
+  env.record.participantTranscriptOnCommentaryAppend = { type: "session.input_transcript.delta",
+    event_id: "evt_fresh_participant_turn", delta: "Ask about the next turn.", start_ms: 160, end_ms: 220 };
   env.deps.participantTurnSettleMs = 100;
   const calls = [];
   env.deps.createDelegation = (args) => new LiveDelegationCoordinator({ ...args, settleMs: 1,
@@ -590,14 +597,18 @@ test("an app-owned Runtime reply waits for a later participant turn to go quiet"
   const result = await runLiveProbe({ ...options, seconds: 0.6 }, "discord-fake", "openai-fake", env.deps);
   const trace = result.diagnostics.playbackTrace;
   const deferred = trace.find((event) => event.event === "runtime_reply_deferred_until_participant_quiet");
-  const resumed = trace.find((event) => event.event === "runtime_reply_prompt_resumed_after_participant");
-  assert.equal(calls.length, 1, "the deferred reply must not trigger another Runtime request");
+  const abandoned = trace.find((event) => event.event === "runtime_reply_abandoned_after_participant");
+  const settled = trace.find((event) => event.event === "participant_speech_settled");
+  assert.equal(calls.length, 2, "the fresh participant turn must reach Runtime");
   assert.ok(deferred);
   assert.equal(deferred.participantTurnPending, true);
-  assert.ok(resumed);
-  assert.ok(trace.indexOf(resumed) > trace.indexOf(deferred));
-  assert.ok(env.record.messages.some((event) => event.type === "session.thinking.append" &&
-    event.event_id.startsWith("voice_reply_prompt_")));
+  assert.ok(settled);
+  assert.ok(abandoned);
+  assert.ok(trace.indexOf(abandoned) > trace.indexOf(deferred));
+  assert.ok(calls[1].fragments.some((fragment) => fragment.kind === "participant_transcript" &&
+    fragment.text === "Ask about the next turn."));
+  assert.equal(env.record.messages.filter((event) => event.type === "session.thinking.append" &&
+    event.event_id.startsWith("voice_reply_prompt_")).length, 1);
   assert.ok(trace.some((event) => event.event === "runtime_output_transcript_authorized"));
   assert.equal(result.diagnostics.runtimePlaybackGateOpen, true);
   assert.equal(result.reason, "duration_limit");
