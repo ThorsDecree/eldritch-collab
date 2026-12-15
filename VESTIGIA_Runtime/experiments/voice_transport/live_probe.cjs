@@ -20,6 +20,8 @@ class Stopped extends Error {}
 // still rolls instead of ending a live session if the provider gets ahead.
 const MAX_RUNTIME_AUDIO_QUEUE_CHUNKS = 16_384;
 const MAX_RUNTIME_AUDIO_QUEUE_BYTES = 64 * 1024 * 1024;
+const RUNTIME_REPLY_PROMPT_ACK_TIMEOUT_MS = 10_000;
+const RUNTIME_REPLY_TRANSCRIPT_TIMEOUT_MS = 60_000;
 function whileActive(promise, guard) {
   return Promise.race([promise, guard.stopped.then((why) => { throw new Stopped(why); })]);
 }
@@ -92,6 +94,8 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   let playbackTraceDropped = 0;
   const runtimeResultAppendIds = new Map();
   const runtimeReplyPromptIds = new Set();
+  const runtimeReplyPromptTimers = new Map();
+  let runtimeReplyTranscriptTimer = null;
   const runtimeAudioQueue = [];
   const outputResourceStates = new WeakMap();
   let runtimeAudioQueueHead = 0, runtimeAudioQueueBytes = 0;
@@ -161,7 +165,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       if (typeof details[key] === "boolean") item[key] = details[key];
     }
     for (const key of ["resultAckEndMs", "latestOutputTranscriptStartMs", "latestOutputTranscriptEndMs",
-      "transcriptGateLagMs"]) {
+      "transcriptGateLagMs", "timeoutMs"]) {
       if (Number.isSafeInteger(details[key]) && details[key] >= -1) item[key] = details[key];
     }
     for (const key of ["incomingBytes", "pendingBytes", "pendingChunks", "maxBytes", "maxChunks",
@@ -187,6 +191,47 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
   }
   reportTelemetry("probe_started", { runtimeBound });
   setSetupStage(setupStage);
+  function clearRuntimeReplyPromptTimer(eventId) {
+    const timer = runtimeReplyPromptTimers.get(eventId);
+    if (timer) clearTimeout(timer);
+    runtimeReplyPromptTimers.delete(eventId);
+  }
+  function clearRuntimeReplyTranscriptTimer() {
+    if (runtimeReplyTranscriptTimer) clearTimeout(runtimeReplyTranscriptTimer);
+    runtimeReplyTranscriptTimer = null;
+  }
+  function clearRuntimeReplyPromptTimers() {
+    for (const eventId of runtimeReplyPromptTimers.keys()) clearRuntimeReplyPromptTimer(eventId);
+  }
+  function clearRuntimeReplyWaits() {
+    clearRuntimeReplyPromptTimers();
+    runtimeReplyPromptIds.clear();
+    runtimeReplyPromptInFlight = false;
+    clearRuntimeReplyTranscriptTimer();
+  }
+  function waitForRuntimeReplyTranscript() {
+    clearRuntimeReplyTranscriptTimer();
+    const timer = setTimeout(() => {
+      runtimeReplyTranscriptTimer = null;
+      if (!guard.active || !runtimePlaybackGateAwaitingTranscript) return;
+      const queued = snapshotRuntimeAudioQueue();
+      runtimePlaybackGateAwaitingTranscript = false;
+      runtimePlaybackGateOpen = false;
+      discardRuntimeAudioQueue();
+      tracePlayback("runtime_reply_transcript_timeout", {
+        timeoutMs: RUNTIME_REPLY_TRANSCRIPT_TIMEOUT_MS,
+        playbackGateOpen: false,
+        awaitingTranscript: true,
+        resultAckEndMs: runtimeResultAckEndMs ?? -1,
+        latestOutputTranscriptStartMs,
+        latestOutputTranscriptEndMs,
+        pendingChunks: queued.pendingChunks,
+        pendingBytes: queued.pendingBytes,
+      });
+    }, RUNTIME_REPLY_TRANSCRIPT_TIMEOUT_MS);
+    timer.unref?.();
+    runtimeReplyTranscriptTimer = timer;
+  }
   function sendRuntimeReplyPrompt() {
     if (!guard.active || !socket || socket.readyState !== Socket.OPEN) return false;
     const eventId = `voice_reply_prompt_${randomUUID()}`;
@@ -194,11 +239,23 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     try {
       socket.send(JSON.stringify({ type: "session.thinking.append", event_id: eventId,
         delegation_id: null,
-        content: "The verified Runtime result is in the latest commentary update. Reply aloud now using that result; do not add facts." }));
+        content: "The latest commentary update is the response. Reply aloud now using it; do not add facts." }));
       runtimeReplyPromptInFlight = true;
       tracePlayback("runtime_reply_prompt_sent", { playbackGateOpen: false });
+      const timer = setTimeout(() => {
+        runtimeReplyPromptTimers.delete(eventId);
+        if (!guard.active || !runtimeReplyPromptIds.delete(eventId)) return;
+        runtimeReplyPromptInFlight = false;
+        tracePlayback("runtime_reply_prompt_ack_timeout", {
+          timeoutMs: RUNTIME_REPLY_PROMPT_ACK_TIMEOUT_MS,
+          playbackGateOpen: false,
+        });
+      }, RUNTIME_REPLY_PROMPT_ACK_TIMEOUT_MS);
+      timer.unref?.();
+      runtimeReplyPromptTimers.set(eventId, timer);
       return true;
     } catch {
+      clearRuntimeReplyPromptTimer(eventId);
       runtimeReplyPromptIds.delete(eventId);
       guard.stop("provider_send_error");
       return false;
@@ -408,6 +465,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     settleFinal();
   }
   const guard = makeGuard(options.seconds, () => {
+    clearRuntimeReplyWaits();
     try { workerShutdown = coordinator?.close("session_stopped") ?? workerShutdown; } catch {}
     participantTurnWatcher?.close();
     discardRuntimeAudioQueue();
@@ -562,17 +620,22 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       else if (event.type === "session.thinking.appended") {
         providerEventCounts.thinkingAppendAcks++;
         if (typeof event.client_event_id === "string" && runtimeReplyPromptIds.delete(event.client_event_id)) {
+          clearRuntimeReplyPromptTimer(event.client_event_id);
           runtimeReplyPromptInFlight = false;
           runtimeResultAckEndMs = Number.isSafeInteger(event.end_ms) && event.end_ms >= 0 ? event.end_ms : null;
           const participantTurnPending = Boolean(participantTurnWatcher?.hasPendingTurn);
           const transcriptReady = runtimeResultAckEndMs !== null &&
             latestOutputTranscriptStartMs >= runtimeResultAckEndMs;
-          runtimePlaybackGateAwaitingTranscript = !participantTurnPending &&
-            runtimeResultAckEndMs !== null && !transcriptReady;
+          runtimePlaybackGateAwaitingTranscript = !participantTurnPending && !transcriptReady;
           runtimePlaybackGateOpen = !participantTurnPending && transcriptReady;
           if (runtimePlaybackGateOpen) {
             pendingRuntimeReplyRequestId = null;
+            clearRuntimeReplyTranscriptTimer();
             drainRuntimeAudioQueue();
+          } else if (runtimePlaybackGateAwaitingTranscript) {
+            waitForRuntimeReplyTranscript();
+          } else {
+            clearRuntimeReplyTranscriptTimer();
           }
           tracePlayback("runtime_reply_prompt_ack", {
             playbackGateOpen: runtimePlaybackGateOpen,
@@ -604,7 +667,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
             playbackGateOpen: !participantTurnPending && transcriptReady,
             participantTurnPending,
             transcriptReady,
-            awaitingTranscript: !participantTurnPending && resultAckEndMs !== null && !transcriptReady,
+            awaitingTranscript: !participantTurnPending && !transcriptReady,
             resultAckEndMs,
             latestOutputTranscriptStartMs,
             latestOutputTranscriptEndMs,
@@ -613,14 +676,17 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
           });
           if (appOwnedTurn && participantTurnPending) {
             pendingRuntimeReplyRequestId = requestId;
+            clearRuntimeReplyPromptTimers();
+            runtimeReplyPromptIds.clear();
             runtimeReplyPromptInFlight = false;
             runtimeResultAckEndMs = null;
             runtimePlaybackGateAwaitingTranscript = false;
             runtimePlaybackGateOpen = false;
+            clearRuntimeReplyTranscriptTimer();
             tracePlayback("runtime_reply_deferred_until_participant_quiet", {
               participantTurnPending: true,
             });
-          } else if (appOwnedTurn && !participantTurnPending && resultAckEndMs !== null && !transcriptReady) {
+          } else if (appOwnedTurn && !transcriptReady) {
             // An app-owned turn has no provider delegation ID to resume. Give
             // Live an explicit cue to speak the already-appended Runtime result.
             pendingRuntimeReplyRequestId = requestId;
@@ -630,22 +696,26 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
             sendRuntimeReplyPrompt();
           } else {
             runtimeResultAckEndMs = resultAckEndMs;
-            runtimePlaybackGateAwaitingTranscript = !participantTurnPending &&
-              resultAckEndMs !== null && !transcriptReady;
+            runtimePlaybackGateAwaitingTranscript = !participantTurnPending && !transcriptReady;
             runtimePlaybackGateOpen = !participantTurnPending && transcriptReady;
             if (runtimePlaybackGateOpen) {
               pendingRuntimeReplyRequestId = null;
+              clearRuntimeReplyTranscriptTimer();
               drainRuntimeAudioQueue();
+            } else if (runtimePlaybackGateAwaitingTranscript) {
+              waitForRuntimeReplyTranscript();
             }
           }
         }
       }
       if (event.type === "session.output_transcript.delta" && runtimePlaybackGateAwaitingTranscript &&
           !participantTurnWatcher?.hasPendingTurn && typeof event.delta === "string" && event.delta.trim() &&
-          Number.isSafeInteger(event.start_ms) && event.start_ms >= runtimeResultAckEndMs) {
+          runtimeResultAckEndMs !== null && Number.isSafeInteger(event.start_ms) &&
+          event.start_ms >= runtimeResultAckEndMs) {
         runtimePlaybackGateAwaitingTranscript = false;
         runtimePlaybackGateOpen = true;
         pendingRuntimeReplyRequestId = null;
+        clearRuntimeReplyTranscriptTimer();
         tracePlayback("runtime_output_transcript_authorized", {
           playbackGateOpen: true, resultAckEndMs: runtimeResultAckEndMs,
           latestOutputTranscriptStartMs: event.start_ms,
@@ -734,8 +804,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
                 runtimeResultAckEndMs = null;
                 latestOutputTranscriptStartMs = -1;
                 latestOutputTranscriptEndMs = -1;
-                runtimeReplyPromptIds.clear();
-                runtimeReplyPromptInFlight = false;
+                clearRuntimeReplyWaits();
                 discardRuntimeAudioQueue();
                 try {
                   socket.send(JSON.stringify({ type: "session.thinking.append",
@@ -870,7 +939,10 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
     if (!(error instanceof Stopped)) {
       recordLocalError(setupStage, error);
       const known = new Set(["invalid_test_bot", "invalid_voice_channel", "bot_already_in_voice", "participant_not_alone"]);
-      guard.stop(known.has(error.message) ? error.message : "setup_or_transport_error");
+      const reason = known.has(error.message) ? error.message :
+        (setupStage === "voice_ready" && error?.name === "AbortError"
+          ? "voice_ready_timeout" : "setup_or_transport_error");
+      guard.stop(reason);
     }
   } finally {
     guard.stop("finished");

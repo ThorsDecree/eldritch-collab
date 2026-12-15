@@ -23,6 +23,7 @@ const APPROVAL_POLICIES = new Set(["exact_digest", "one_request_per_session",
   "two_requests_per_session", "bounded_session"]);
 const REVIEW_TIMEOUT_MARGIN_MS = 5000;
 const MAX_RUNTIME_REQUEST_MS = 30000;
+const MAX_REVIEW_TIMEOUT_MS = MAX_RUNTIME_REQUEST_MS - REVIEW_TIMEOUT_MARGIN_MS;
 const IDLE_DEFAULT_SECONDS = 30;
 const IDLE_MIN_SECONDS = 5;
 const IDLE_MAX_SECONDS = 120;
@@ -231,7 +232,7 @@ function prepareCanary(configPath) {
   if (typeof runtime.leaseSeconds !== "number" || !Number.isFinite(runtime.leaseSeconds) ||
       runtime.leaseSeconds < 0.2 || runtime.leaseSeconds > 5 ||
       !Number.isInteger(runtime.reviewTimeoutMs) || runtime.reviewTimeoutMs < 100 ||
-      runtime.reviewTimeoutMs > 15000) fail("invalid_runtime_worker_bounds");
+      runtime.reviewTimeoutMs > MAX_REVIEW_TIMEOUT_MS) fail("invalid_runtime_worker_bounds");
 
   return {
     config, configDir, projectId, seconds, budgetCents, idleSeconds, runtimeApprovalPolicy, sessionGrantLimit, apiKey, discordToken,
