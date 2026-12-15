@@ -483,6 +483,7 @@ async function runLiveProbe(options, discordToken, apiKey, dependencies = {}) {
       sessionStopReason: guard.reason,
       commentaryAppends: summary?.commentaryAppends || null,
       generatedOutputTranscriptFragments: summary?.generatedOutputTranscriptFragments ?? 0,
+      transcriptWindow: summary?.transcriptWindow || null,
       generatedOutputTranscriptDelivery: "unknown",
       delegations: summary?.delegations || [],
       outputAudioDeltas: outputChunks,
