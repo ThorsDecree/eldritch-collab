@@ -117,7 +117,7 @@ For a short conversation test, set the policy to `two_requests_per_session`. The
 
 For a normal field test, set `session.runtimeApprovalPolicy` to `bounded_session`. The fresh consent phrase states the exact Runtime target and authorizes up to the configured delegation count; the sample config sets that count to 90, with one model call per turn. The grant is session-scoped, a target mismatch revokes it, and participants can stop the session at any time.
 
-The canary hard ceiling is 1,200 seconds (20 minutes), 90 Runtime requests, and 110¢ estimated total allowance. At the configured rates, the 20-minute voice session plus its five-second finalization reserve is about 100.42¢; 90 estimated Runtime calls add 9¢. The allowance is a reservation estimate, not a provider-side billing cap. Fresh explicit consent is required for every session.
+The canary hard ceiling is 1,200 seconds (20 minutes), 90 Runtime requests, and 110� estimated total allowance. At the configured rates, the 20-minute voice session plus its five-second finalization reserve is about 100.42�; 90 estimated Runtime calls add 9�. The allowance is a reservation estimate, not a provider-side billing cap. Fresh explicit consent is required for every session.
 
 If a request cap rejects a later turn, the host records a bounded `runtime_budget_limit` stop instead of labeling it a transport failure. Playback remains gated while a newer participant turn is pending; result-ack trace fields expose only turn/gate state and timestamps, never transcript text.
 
@@ -175,3 +175,4 @@ The preflight starts no provider session. While the Runtime and its supervised h
 2. Review the integrated session lifecycle and its stop behavior before a separately consented, short Runtime canary. Audience change and consent withdrawal must stop the session; time and request limits must hold; context must be reviewed per turn; output status must distinguish provider acceptance, local playback evidence, and unknown human delivery. The voice profile remains private and separate from Runtime identity instructions.
 
 This experiment remains draft-stage until the invitation and consent lifecycle passes CI/review and is enabled in a separately configured private Runtime deployment.
+
