@@ -34,7 +34,7 @@
       "per_model_call_microusd": 1000
     },
     "leaseSeconds": 1,
-    "reviewTimeoutMs": 8000
+    "reviewTimeoutMs": 15000
   },
   "session": {
     "seconds": 1200,

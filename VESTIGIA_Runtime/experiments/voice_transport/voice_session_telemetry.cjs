@@ -17,7 +17,7 @@ const MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
 const DETAIL_KEYS = new Set([
   "event", "probeEvent", "stage", "reason", "from", "to", "playerState", "code", "name",
-  "elapsedMs", "runtimeBound", "voiceReady", "started", "finalized", "retentionEnabled",
+  "elapsedMs", "timeoutMs", "runtimeBound", "voiceReady", "started", "finalized", "retentionEnabled",
   "residentRetention", "humanRetention", "requestLimit", "modelCallLimit", "sessionSeconds",
   "approvalPolicy", "latestUsageSeconds", "inputPackets", "outputChunks",
   "inputFramesSent", "inputAudioBytes", "maxInputPacketBytes", "peakQueueBytes", "outputSignalChunks",
