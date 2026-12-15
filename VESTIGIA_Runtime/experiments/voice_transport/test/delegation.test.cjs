@@ -137,6 +137,49 @@ test("late transcript fragments extend the app-owned turn while it settles", asy
   coordinator.close();
 });
 
+test("Runtime snapshots keep all fresh speech while rolling older context under the evidence limit", async () => {
+  const { coordinator, observed } = setup({ settleMs: 0 });
+  for (let index = 1; index <= 100; index++) {
+    const start = index * 10;
+    coordinator.handle(transcript(`old_${index}`, `Old ${index}.`, start, start + 5));
+  }
+  coordinator.handle(delegation("del_first", 1100));
+  await wait();
+  assert.equal(observed.calls.length, 1);
+  assert.equal(observed.calls[0].request.fragments.length, 100);
+
+  coordinator.handle(transcript("new_1", "New first.", 1100, 1110));
+  coordinator.handle(transcript("new_2", "New second.", 1120, 1130));
+  coordinator.handle(delegation("del_second", 1200));
+  await wait();
+
+  assert.equal(observed.calls.length, 2);
+  const request = observed.calls[1].request;
+  assert.equal(request.fragments.length, 100);
+  assert.equal(request.freshInputSequences.length, 2);
+  assert.deepEqual(request.fragments.filter((fragment) => request.freshInputSequences.includes(fragment.sequence))
+    .map((fragment) => fragment.text), ["New first.", "New second."]);
+  assert.equal(request.fragments.some((fragment) => fragment.text === "Old 1."), false);
+  assert.ok(request.fragments.some((fragment) => fragment.text === "Old 3."));
+  assert.ok(request.fragments.some((fragment) => fragment.text === "Old 100."));
+  coordinator.close();
+});
+
+test("a single oversized fresh turn is rejected clearly instead of sending an invalid snapshot", async () => {
+  const { coordinator, observed } = setup({ settleMs: 0 });
+  for (let index = 1; index <= 101; index++) {
+    const start = index * 10;
+    coordinator.handle(transcript(`fresh_${index}`, `Part ${index}.`, start, start + 5));
+  }
+  assert.equal(coordinator.submitObservedTurn(), true);
+  await wait();
+  assert.equal(observed.calls.length, 0);
+  const reply = observed.sends.find((event) => event.type === "session.commentary.append");
+  assert.match(reply.content, /too many transcript fragments/i);
+  assert.equal(coordinator.lastInputSequence, 101);
+  coordinator.close();
+});
+
 test("a late provider delegation joins the pending app-owned Runtime request", async () => {
   let finish;
   const calls = [];

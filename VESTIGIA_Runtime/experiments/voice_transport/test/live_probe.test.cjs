@@ -112,7 +112,8 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
         setImmediate(() => {
           if (record.autoTranscriptBeforeCommentaryAck) {
             this.emit("message", Buffer.from(JSON.stringify({ type: "session.output_transcript.delta",
-              event_id: "evt_output_before_runtime_ack", delta: "The fixture result.", start_ms: 200, end_ms: 300 })));
+              event_id: "evt_output_before_runtime_ack", delta: "The fixture result.",
+              start_ms: record.outputTranscriptStartMs ?? 200, end_ms: 300 })));
           }
           const ack = {
           type: "session.commentary.appended", client_event_id: event.event_id,
@@ -123,10 +124,15 @@ function fakeEnvironment({ noFinal = false, intruder = false } = {}) {
           if (record.autoAudioAfterCommentaryAck) {
             if (!record.autoTranscriptBeforeCommentaryAck) {
               this.emit("message", Buffer.from(JSON.stringify({ type: "session.output_transcript.delta",
-                event_id: "evt_output_after_runtime", delta: "The fixture result.", start_ms: 200, end_ms: 300 })));
+                event_id: "evt_output_after_runtime", delta: "The fixture result.",
+                start_ms: record.outputTranscriptStartMs ?? 200, end_ms: 300 })));
             }
-            this.emit("message", Buffer.from(JSON.stringify({ type: "session.output_audio.delta",
-              delta: Buffer.alloc(100, 1).toString("base64") })));
+            const deltaCount = record.outputAudioDeltaCount ?? 1;
+            const deltaBytes = record.outputAudioDeltaBytes ?? 100;
+            for (let index = 0; index < deltaCount; index++) {
+              this.emit("message", Buffer.from(JSON.stringify({ type: "session.output_audio.delta",
+                delta: Buffer.alloc(deltaBytes, 1).toString("base64") })));
+            }
           }
         });
       }
@@ -458,6 +464,36 @@ test("an explicitly injected coordinator receives Live events and returns a fixt
   assert.match(startEvent.session.instructions, /For every participant turn/);
   assert.match(startEvent.session.instructions, /Speak warmly and playfully\./);
   assert.equal(startEvent.session.delegation.acknowledgement_delay_ms, 800);
+});
+
+test("transcript-gated preroll overflow records the exact bounded buffer that stopped playback", async () => {
+  const env = fakeEnvironment();
+  env.record.autoCommentaryAck = true;
+  env.record.autoTranscriptBeforeCommentaryAck = true;
+  env.record.outputTranscriptStartMs = 140; // The commentary acknowledgement ends at 150 ms.
+  env.record.autoAudioAfterCommentaryAck = true;
+  env.record.outputAudioDeltaCount = 65;
+  env.deps.liveSessionSettings = fixtureLiveVoiceSettings();
+  env.deps.createDelegation = (args) => new LiveDelegationCoordinator({ ...args, settleMs: 1,
+    backend: { readOnly: true, persistsTranscripts: false, async run() { return { text: "Fixture result." }; } } });
+  env.deps.log = () => setImmediate(() => {
+    const emit = (event) => env.record.socket.emit("message", Buffer.from(JSON.stringify(event)));
+    emit({ type: "session.input_transcript.delta", event_id: "evt_preroll_input",
+      delta: "Find the fixture", start_ms: 10, end_ms: 100 });
+    emit({ type: "session.delegation.created", offset_ms: 120,
+      delegation: { id: "del_preroll", target: "client" } });
+  });
+
+  const result = await runLiveProbe({ ...options, seconds: 1 }, "discord-fake", "openai-fake", env.deps);
+  assert.equal(result.reason, "output_buffer_exceeded");
+  assert.equal(result.outputChunks, 0);
+  const limit = result.diagnostics.playbackTrace.find((event) => event.event === "output_buffer_limit");
+  assert.deepEqual({ stage: limit.bufferStage, pendingChunks: limit.pendingChunks,
+    pendingBytes: limit.pendingBytes, incomingBytes: limit.incomingBytes,
+    maxChunks: limit.maxChunks, maxBytes: limit.maxBytes }, {
+    stage: "transcript_preroll", pendingChunks: 64, pendingBytes: 6400,
+    incomingBytes: 100, maxChunks: 64, maxBytes: 256 * 1024,
+  });
 });
 
 test("a participant speech-end boundary triggers one app-owned Runtime turn", async () => {
