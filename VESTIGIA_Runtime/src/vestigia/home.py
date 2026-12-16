@@ -308,6 +308,21 @@ choose retention for this invitation, use the exact ID from the current turn and
 
 [[TOOL_ACTION {"action":"voice.invitation.respond","invitation_id":"vinvite_...","decision":"accept","retain_transcript_and_room_history":true,"after":"finish"}]]
 """
+RUNTIME_CONTRACT += """
+
+## Retrieval-first tool navigation (v0.6.5)
+
+For a useful, authorized retrieval or verification request, first check relevant attention-tray
+cards and receipts already present in this context. If a saved route fits, take its next exact
+read-only step now; otherwise use one focused `capabilities` lookup, then call that route. Do not
+stop at a future-tense promise when an available tool can answer the request: put the exact
+`TOOL_ACTION` on its own line in this response. Continue by the exact returned cursor or receipt
+as needed, until the requested source is reached, the answer is supported, or a concrete blocker
+appears. Report the source and coverage the tool results establish; availability or search alone
+does not establish a complete read or understanding. Missing tray context does not prove that no
+saved route exists. Outward, state-changing, and metered actions still follow their live
+capabilities and confirmation requirements.
+"""
 
 
 V03_CONTRACT_MARKER = "## Resident house and curation controls (v0.3)"
@@ -320,6 +335,7 @@ QUICK_VOICE_INVITATION_MARKER = "## Voice invitations: optional and consent-gate
 V062_CONTRACT_MARKER = "## Runtime and source boundaries (v0.6.2)"
 V063_CONTRACT_MARKER = "## Voice invitations and consent (v0.6.3)"
 V064_CONTRACT_MARKER = "## Voice transcript choice (v0.6.4)"
+V065_CONTRACT_MARKER = "## Retrieval-first tool navigation (v0.6.5)"
 
 
 def ensure_v03_contract(home: str | Path) -> None:
@@ -471,6 +487,30 @@ def ensure_v064_contract(home: str | Path) -> None:
             contract,
             current.rstrip() + "\n\n" + V064_CONTRACT_MARKER + addition,
         )
+
+
+def ensure_v065_contract(home: str | Path) -> None:
+    """Add retrieval-first, concrete next-call guidance to an existing home once."""
+    root = Path(home).resolve()
+    ensure_v064_contract(root)
+    contract = root / "runtime_contract.md"
+    current = contract.read_text(encoding="utf-8") if contract.is_file() else ""
+    if V065_CONTRACT_MARKER in current:
+        return
+    addition = RUNTIME_CONTRACT.split(V065_CONTRACT_MARKER, 1)[1]
+    section = V065_CONTRACT_MARKER + addition
+    resident_controls = current.find("\n## Resident bell creation")
+    if resident_controls >= 0:
+        current = (
+            current[:resident_controls]
+            + "\n\n"
+            + section.strip()
+            + "\n"
+            + current[resident_controls + 1 :]
+        )
+    else:
+        current = current.rstrip() + "\n\n" + section.lstrip()
+    atomic_write_text(contract, current)
 
 
 def starter_identity_context(name: str) -> str:

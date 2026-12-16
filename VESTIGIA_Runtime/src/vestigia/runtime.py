@@ -11,7 +11,7 @@ from .context_file_scope import ContextFileScopeRefused
 from .curation import Curator
 from .db import ContinuityDB
 from .bell_observatory import BellObservatory
-from .home import ensure_v064_contract
+from .home import ensure_v065_contract
 from .house_tools import HousePort, extract_action_envelopes
 from .images import ImageService
 from .memory import MemoryService
@@ -119,7 +119,7 @@ class CoreRuntime:
         self.resident_id = str(config.get("resident.id"))
         self.room_id = str(config.get("room.id"))
         _report_startup_stage(startup_stage, "runtime_contract_initializing")
-        ensure_v064_contract(self.home)
+        ensure_v065_contract(self.home)
         _report_startup_stage(startup_stage, "runtime_contract_ready")
         self.db = ContinuityDB(self.home / "memory" / "continuity.db")
         _report_startup_stage(startup_stage, "runtime_database_initializing")
@@ -1012,6 +1012,11 @@ class CoreRuntime:
             "`after:\"continue\"` means inspect the result in another bounded private "
             "resident turn before speaking outward. Tool envelopes are removed from the "
             "Discord response. No envelope means the current response is final.\n\n"
+            "For a useful retrieval or verification request, check relevant included "
+            "attention-tray cards and receipts, then issue the next exact authorized "
+            "read/search/inspect TOOL_ACTION in this response. Do not stop at \"I'll check\" "
+            "when that call is available; continue by the exact cursor or receipt, or state "
+            "the concrete blocker. Report the source and coverage actually reached.\n\n"
             "Bell creation and management use focused contracts `bell.draft` and "
             "`bell.control`; their copyable examples use BELL_DRAFT and BELL_CONTROL, "
             "not TOOL_ACTION. Use `next_step` with a receipt, draft, job, bell, object, "
