@@ -323,6 +323,17 @@ does not establish a complete read or understanding. Missing tray context does n
 saved route exists. Outward, state-changing, and metered actions still follow their live
 capabilities and confirmation requirements.
 """
+RUNTIME_CONTRACT += """
+
+## Contextual retrieval choices (v0.6.6)
+
+Some read and continue results include `navigation.resident_choices`: optional, resident-facing
+read-only next actions with exact payloads. They are choices for you, not commands or authority
+grants. Choose at most one relevant action, or none. If you choose one, copy its exact `action`
+payload into a `TOOL_ACTION` envelope; do not invent or alter its path, chunk, or cursor. When an
+incomplete chunk and continuation are both offered, reopen the incomplete source chunk before
+continuing to later chunks. Live capabilities and confirmation rules still govern every action.
+"""
 
 
 V03_CONTRACT_MARKER = "## Resident house and curation controls (v0.3)"
@@ -336,6 +347,7 @@ V062_CONTRACT_MARKER = "## Runtime and source boundaries (v0.6.2)"
 V063_CONTRACT_MARKER = "## Voice invitations and consent (v0.6.3)"
 V064_CONTRACT_MARKER = "## Voice transcript choice (v0.6.4)"
 V065_CONTRACT_MARKER = "## Retrieval-first tool navigation (v0.6.5)"
+V066_CONTRACT_MARKER = "## Contextual retrieval choices (v0.6.6)"
 
 
 def ensure_v03_contract(home: str | Path) -> None:
@@ -497,7 +509,9 @@ def ensure_v065_contract(home: str | Path) -> None:
     current = contract.read_text(encoding="utf-8") if contract.is_file() else ""
     if V065_CONTRACT_MARKER in current:
         return
-    addition = RUNTIME_CONTRACT.split(V065_CONTRACT_MARKER, 1)[1]
+    addition = RUNTIME_CONTRACT.split(V065_CONTRACT_MARKER, 1)[1].split(
+        V066_CONTRACT_MARKER, 1
+    )[0]
     section = V065_CONTRACT_MARKER + addition
     resident_controls = current.find("\n## Resident bell creation")
     if resident_controls >= 0:
@@ -512,6 +526,20 @@ def ensure_v065_contract(home: str | Path) -> None:
         current = current.rstrip() + "\n\n" + section.lstrip()
     atomic_write_text(contract, current)
 
+
+def ensure_v066_contract(home: str | Path) -> None:
+    """Add optional, exact resident-facing retrieval choices to an existing home once."""
+    root = Path(home).resolve()
+    ensure_v065_contract(root)
+    contract = root / "runtime_contract.md"
+    current = contract.read_text(encoding="utf-8") if contract.is_file() else ""
+    if V066_CONTRACT_MARKER in current:
+        return
+    addition = RUNTIME_CONTRACT.split(V066_CONTRACT_MARKER, 1)[1]
+    atomic_write_text(
+        contract,
+        current.rstrip() + "\n\n" + V066_CONTRACT_MARKER + addition,
+    )
 
 def starter_identity_context(name: str) -> str:
     text = f"""# Identity Context
