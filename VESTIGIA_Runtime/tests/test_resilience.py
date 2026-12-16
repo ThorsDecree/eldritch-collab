@@ -189,7 +189,7 @@ def test_historical_home_fixture_matrix_migrates_idempotently(tmp_path: Path) ->
         assert memory["authority_state"] == "resident_stated"
         assert memory["status"] == "accepted"
         assert turn["id"] == invariants["turn_id"]
-        assert schema["value"] == "4"
+        assert schema["value"] == "5"
         for marker in CONTRACT_MARKERS:
             assert marker in first_contract
         assert QUICK_NAVIGATION_MARKER in first_contract
@@ -436,7 +436,7 @@ def test_doctor_and_support_bundle_are_private_by_default(tmp_path: Path) -> Non
         config, db, bells=bells, house=house, images=images
     )
     assert report["database"]["integrity"] == "ok"
-    assert report["database"]["schema_version"] == "4"
+    assert report["database"]["schema_version"] == "5"
     assert report["credentials"] == {
         "provider_kind": "openai",
         "provider_key": "present",
