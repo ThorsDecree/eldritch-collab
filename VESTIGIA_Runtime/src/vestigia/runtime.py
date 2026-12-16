@@ -11,7 +11,7 @@ from .context_file_scope import ContextFileScopeRefused
 from .curation import Curator
 from .db import ContinuityDB
 from .bell_observatory import BellObservatory
-from .home import ensure_v065_contract
+from .home import ensure_v066_contract
 from .house_tools import HousePort, extract_action_envelopes
 from .images import ImageService
 from .memory import MemoryService
@@ -119,7 +119,7 @@ class CoreRuntime:
         self.resident_id = str(config.get("resident.id"))
         self.room_id = str(config.get("room.id"))
         _report_startup_stage(startup_stage, "runtime_contract_initializing")
-        ensure_v065_contract(self.home)
+        ensure_v066_contract(self.home)
         _report_startup_stage(startup_stage, "runtime_contract_ready")
         self.db = ContinuityDB(self.home / "memory" / "continuity.db")
         _report_startup_stage(startup_stage, "runtime_database_initializing")
@@ -1017,6 +1017,10 @@ class CoreRuntime:
             "read/search/inspect TOOL_ACTION in this response. Do not stop at \"I'll check\" "
             "when that call is available; continue by the exact cursor or receipt, or state "
             "the concrete blocker. Report the source and coverage actually reached.\n\n"
+            "If a private tool result includes navigation.resident_choices, treat these as "
+            "optional read-only choices for you. Choose at most one or none; copy its exact "
+            "action payload into TOOL_ACTION without inventing IDs or changing fields. "
+            "Reopen an incomplete chunk before continuing when both are offered.\n\n"
             "Bell creation and management use focused contracts `bell.draft` and "
             "`bell.control`; their copyable examples use BELL_DRAFT and BELL_CONTROL, "
             "not TOOL_ACTION. Use `next_step` with a receipt, draft, job, bell, object, "
