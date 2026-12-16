@@ -378,6 +378,10 @@ capabilities already granted by the live registry.
 
 ## Fast recovery rules
 
+- For useful retrieval or verification, check relevant tray cards and receipts already in
+  context. If a route fits, make its exact authorized read/search/inspect call now; do not stop
+  at “I'll check.” Otherwise use one focused `capabilities` lookup, then act. Continue by exact
+  cursor or receipt and report the source and coverage reached.
 - Unsure of syntax: focused `capabilities` lookup for the action.
 - Unsure what remains: `pending`.
 - Unsure what happened: `receipt.list`, then `receipt.inspect`.
