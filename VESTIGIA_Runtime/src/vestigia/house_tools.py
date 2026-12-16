@@ -200,6 +200,7 @@ FORGE_STEP_ACTIONS = {
     "note.append",
     "note.read",
     "note.search",
+    "discord.attachment.inspect",
 }
 FORGE_STEP_FIELDS = {
     "list": {"action", "scope", "limit"},
@@ -240,6 +241,7 @@ FORGE_STEP_FIELDS = {
     "note.append": {"action", "content", "reason"},
     "note.read": {"action", "note_id"},
     "note.search": {"action", "query", "limit"},
+    "discord.attachment.inspect": {"action", "attachment_id"},
 }
 
 
@@ -653,6 +655,7 @@ class HousePort:
             + "\n\n## Useful doors\n\n"
             "- `object.list` / `object.search` — current verified registry\n"
             "- `object.inspect` / `image.inspect` — read text or pixels\n"
+            "- `discord.attachment.inspect` - check one Discord text attachment's import receipt\n"
             "- `receipt.list` / `receipt.inspect` — action evidence\n"
             "- `bookmark.add` / `bookmark.open` — saved reading positions\n"
             "- `image.drawer` — searchable picture cards, aliases, notes, and pockets\n"
@@ -1049,6 +1052,7 @@ class HousePort:
             "object.inspect": self._object_inspect,
             "object.history": self._object_history,
             "object.provenance": self._object_provenance,
+            "discord.attachment.inspect": self._discord_attachment_inspect,
             "file.write": self._file_write,
             "file.patch": self._file_patch,
             "file.diff": self._file_diff,
@@ -1177,8 +1181,14 @@ class HousePort:
             description = {
                 "list": "List readable documents on an exposed house shelf.",
                 "search": "Search indexed house documents locally.",
-                "read": "Read a bounded cited excerpt from a house document.",
-                "continue": "Continue a prior bounded house read from its cursor.",
+                "read": (
+                    "Read a bounded cited excerpt from a house document. Long reads return "
+                    "a cursor; use continue with that exact cursor while more is true."
+                ),
+                "continue": (
+                    "Continue a prior bounded house read from its exact cursor; repeat until "
+                    "the result says more=false."
+                ),
                 "stat": "Inspect safe metadata for one readable house document.",
                 "bookmark": "Place a cited excerpt into the curation review queue.",
                 "object.list": "List typed objects across bounded virtual house shelves.",
@@ -1187,6 +1197,10 @@ class HousePort:
                 "object.inspect": "Inspect one stable object through its type-appropriate route.",
                 "object.history": "Inspect append-only events for one stable object.",
                 "object.provenance": "Show what a stable object is actually from.",
+                "discord.attachment.inspect": (
+                    "Inspect the durable import, retry, storage, and indexing receipt for one "
+                    "Discord attachment ID."
+                ),
                 "file.write": "Create or save a bounded text file on the resident workspace shelf.",
                 "file.patch": "Apply an exact hash-aware text replacement on the workspace shelf.",
                 "file.diff": "Preview a proposed workspace text edit without writing it.",
@@ -1863,6 +1877,46 @@ class HousePort:
                 }
                 for row in rows
             ],
+        }
+
+    def _discord_attachment_inspect(self, payload: dict[str, Any]) -> dict[str, Any]:
+        attachment_id = str(payload.get("attachment_id", "")).strip()
+        if not attachment_id:
+            raise ValueError("attachment_id is required")
+        with self.db.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM discord_attachment_receipts
+                WHERE resident_id=? AND attachment_id=?
+                """,
+                (self.resident_id, attachment_id),
+            ).fetchone()
+            events = connection.execute(
+                """
+                SELECT event_type, attempt, reason_code, created_at
+                FROM discord_attachment_events
+                WHERE resident_id=? AND attachment_id=?
+                ORDER BY rowid DESC LIMIT 20
+                """,
+                (self.resident_id, attachment_id),
+            ).fetchall()
+        if not row:
+            return {
+                "found": False,
+                "attachment_id": attachment_id,
+                "message": "No Discord text-import receipt exists for this attachment ID.",
+            }
+        return {
+            "found": True,
+            "receipt": dict(row),
+            "configured_size_limit_bytes": int(
+                self.config.get("house.max_file_bytes", 5_000_000)
+            ),
+            "recent_events": [dict(event) for event in events],
+            "evidence_boundary": (
+                "Import and index states describe file handling. They do not establish that "
+                "the resident read every section or attended to the complete document."
+            ),
         }
 
     def _read(self, payload: dict[str, Any]) -> dict[str, Any]:

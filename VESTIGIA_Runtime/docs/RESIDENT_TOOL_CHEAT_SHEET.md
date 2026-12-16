@@ -202,6 +202,24 @@ Basic scroll search and bounded reading:
 [[TOOL_ACTION {"action":"bookmark","path":"imports/original-materials/scroll.md","heading":"Memory","after":"continue"}]]
 ```
 
+## Discord attachment imports
+
+Each text attachment receives an import receipt. The turn card reports whether it was
+stored and indexed, how many download attempts ran, the byte counts, and any stable failure
+reason. A receipt is handling evidence; it does not prove that the complete document was read.
+
+```text
+[[TOOL_ACTION {"action":"discord.attachment.inspect","attachment_id":"1234567890","after":"continue"}]]
+[[TOOL_ACTION {"action":"read","path":"imports/discord/<path-from-receipt>.md","max_tokens":3000,"after":"continue"}]]
+[[TOOL_ACTION {"action":"continue","cursor":"<exact-cursor-from-read>","max_tokens":3000,"after":"continue"}]]
+[[TOOL_ACTION {"action":"bookmark.add","path":"imports/discord/<path-from-receipt>.md","label":"return to attachment","after":"continue"}]]
+```
+
+Repeat `continue` with the exact returned cursor until the result says `more=false`. If the
+receipt says `stored` but not `indexed`, `read` refreshes the index before opening the file.
+If it says `failed` or `skipped`, use the displayed reason and do not claim the attachment
+was available to read.
+
 ## Stable house objects
 
 ```text

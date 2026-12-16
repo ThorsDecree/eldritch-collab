@@ -45,6 +45,7 @@ GROUPS: dict[str, str] = {
         "object.list", "object.search", "object.stat", "object.inspect",
         "object.history", "object.provenance", "search.session",
     )},
+    "discord.attachment.inspect": "attachments",
     **{name: "pictures" for name in (
         "image.inspect", "image.generate", "image.edit", "image.history",
         "image.drawer", "image.review", "image.share",
@@ -108,6 +109,7 @@ FIELDS: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "search": ({"scope": S(), "query": S(minLength=1), "max_results": I(minimum=1, maximum=20)}, ("query",)),
     "read": ({"path": REF, "reference": REF, "bookmark_id": ID, "heading": S(), "chunk": I(minimum=0), "max_tokens": TOKEN_LIMIT}, ()),
     "continue": ({"cursor": ID, "max_tokens": TOKEN_LIMIT}, ("cursor",)),
+    "discord.attachment.inspect": ({"attachment_id": ID}, ("attachment_id",)),
     "stat": ({"path": REF, "reference": REF}, ("path",)),
     "bookmark": ({"path": REF, "reference": REF, "heading": S(), "chunk": I(minimum=0), "max_tokens": TOKEN_LIMIT}, ("path",)),
     "object.list": ({"scope": S(), "type": S(), "limit": LIMIT_200}, ()),
@@ -267,7 +269,11 @@ EXAMPLES: dict[str, tuple[dict[str, Any], ...]] = {
     ),
     "help": ({"action": "help", "after": "continue"},),
     "receipt.inspect": ({"action": "receipt.inspect", "receipt_id": "receipt_...", "after": "continue"},),
-    "read": ({"action": "read", "path": "imports/original-materials/example.md", "after": "continue"},),
+    "read": ({"action": "read", "path": "imports/discord/example.md", "max_tokens": 3000, "after": "continue"},),
+    "continue": ({"action": "continue", "cursor": "house_cursor_...", "max_tokens": 3000, "after": "continue"},),
+    "discord.attachment.inspect": (
+        {"action": "discord.attachment.inspect", "attachment_id": "1234567890", "after": "continue"},
+    ),
     "attention.tray": (
         {"action": "attention.tray", "mode": "list", "after": "continue"},
         {"action": "attention.tray", "mode": "add", "reference": "receipt_...", "label": "Help result to recover", "hours": 24, "after": "continue"},
@@ -394,6 +400,7 @@ RELATED: dict[str, tuple[str, ...]] = {
     "resident.control": ("source.listening", "image.drawer", "image.share"),
     "source.listening": ("resident.control", "source.visibility"),
     "discord.react": ("image.drawer",),
+    "discord.attachment.inspect": ("read", "continue", "bookmark.add"),
     "voice.invitation.respond": ("discord.react",),
     "voice.session.stop": ("voice.invitation.respond",),
     "bookmark.add": ("bookmark.open", "bookmark.remove"),

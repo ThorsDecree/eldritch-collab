@@ -92,6 +92,20 @@ vestigia discord HOME --env-file PATH_TO_ENV
 - per-user sliding-window rate limiting;
 - compact resident emoji reactions with separate delivery receipts.
 
+Text attachment imports write a private receipt per Discord attachment ID. The receipt records
+the current stage (`received`, `downloading`, `stored`, `indexed`, `failed`, or `skipped`),
+attempt count, byte counts, and a stable reason code when a stage fails or skips. Transient
+network failures and advertised/received byte-count mismatches receive at most three bounded
+download attempts. Files are written atomically under `imports/discord/`; the limit follows
+`VESTIGIA_HOUSE_MAX_FILE_BYTES` (5 MB by default), and a successful write is checked for its
+own index record before it is reported as indexed. Logs and receipts keep error classes/codes,
+not exception text or signed Discord URLs.
+
+The incoming turn includes a receipt and a bounded text excerpt. For a full read, use the
+exact path from that receipt with `read`, then follow each returned cursor with `continue`
+until `more=false`. Importing or indexing a file does not establish that every section was read.
+`discord.attachment.inspect` retrieves the durable handling history by attachment ID.
+
 Participant/operator controls include:
 
 ```text

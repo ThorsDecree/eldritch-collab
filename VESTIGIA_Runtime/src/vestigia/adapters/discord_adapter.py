@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import logging
+import os
+import re
+import tempfile
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -11,6 +16,7 @@ from typing import Any
 from ..bells import BellService, apply_resident_controls, in_quiet_hours, quiet_end_after
 from ..config import load_config
 from ..context_controls import load_context_controls
+from ..discord_attachment_receipts import DiscordAttachmentReceiptStore
 from ..images import ImageService
 from ..models import NormalizedMessage, RuntimeState
 from ..private_messages import PrivateMessageService
@@ -29,6 +35,84 @@ from .rate_limiter import SlidingWindowLimiter
 
 TEXT_SUFFIXES = {".txt", ".md", ".json", ".jsonl", ".csv", ".yaml", ".yml"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+MAX_ATTACHMENT_READ_ATTEMPTS = 3
+ATTACHMENT_RETRY_DELAYS_SECONDS = (0.25, 0.5)
+logger = logging.getLogger(__name__)
+
+
+def discord_attachment_error_reason(error: Exception) -> tuple[str, bool]:
+    """Return a stable, non-sensitive reason code and retryability."""
+    status = getattr(error, "status", None)
+    response = getattr(error, "response", None)
+    if status is None and response is not None:
+        status = getattr(response, "status", None)
+    try:
+        status_code = int(status) if status is not None else None
+    except (TypeError, ValueError):
+        status_code = None
+    if status_code is not None:
+        retryable = status_code in {408, 425, 429} or 500 <= status_code <= 599
+        return f"http_{status_code}", retryable
+    if isinstance(error, (TimeoutError, ConnectionError, OSError)):
+        return "network_error", True
+    if type(error).__module__.lower().startswith("aiohttp"):
+        return "network_client_error", True
+    return "download_error", False
+
+
+def discord_attachment_retry_delay(error: Exception, attempt: int) -> float:
+    """Use a bounded Retry-After hint when Discord exposes one."""
+    delay = ATTACHMENT_RETRY_DELAYS_SECONDS[attempt - 1]
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", {}) if response is not None else {}
+    hint = getattr(error, "retry_after", None)
+    if hint is None and headers:
+        hint = headers.get("Retry-After") or headers.get("X-RateLimit-Reset-After")
+    try:
+        retry_after = float(hint)
+    except (TypeError, ValueError):
+        return delay
+    if retry_after >= 0:
+        return min(3.0, max(delay, retry_after))
+    return delay
+
+
+def _safe_attachment_filename(filename: str) -> str:
+    leaf = Path(str(filename).replace("\\", "/")).name
+    safe = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", leaf).strip(" .")
+    if not safe:
+        safe = "attachment"
+    if safe.split(".", 1)[0].upper() in {
+        "CON", "PRN", "AUX", "NUL",
+        *(f"COM{number}" for number in range(1, 10)),
+        *(f"LPT{number}" for number in range(1, 10)),
+    }:
+        safe = f"attachment-{safe}"
+    suffix = Path(safe).suffix
+    if suffix and len(suffix) <= 20:
+        return f"{safe[:-len(suffix)][:100 - len(suffix)]}{suffix}"
+    return safe[:100]
+
+
+def _write_attachment_atomically(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            dir=target.parent,
+            delete=False,
+        ) as handle:
+            temporary_path = Path(handle.name)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, target)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 def discord_platform_rejection_reason(
@@ -794,22 +878,432 @@ def run_discord(
             client,
         )
 
-    async def text_attachments(message: Any) -> str:
-        blocks: list[str] = []
-        import_dir = config.home_path / "imports" / "discord"
-        import_dir.mkdir(parents=True, exist_ok=True)
-        for attachment in message.attachments:
-            suffix = Path(attachment.filename).suffix.lower()
-            if suffix not in TEXT_SUFFIXES or int(attachment.size or 0) > 1_000_000:
+    async def text_attachments(message: Any) -> tuple[str, bool]:
+        outcomes: list[tuple[str, str | None, int | None]] = []
+        home = config.home_path.resolve()
+        import_dir = home / "imports" / "discord"
+        max_bytes = max(1, int(config.get("house.max_file_bytes", 5_000_000)))
+        receipt_store = DiscordAttachmentReceiptStore(runtime.db, runtime.resident_id)
+        message_id = str(getattr(message, "id", ""))
+        channel_id = str(getattr(getattr(message, "channel", None), "id", ""))
+        index_targets: list[tuple[str, str]] = []
+        index_refresh_attempted = False
+
+        for position, attachment in enumerate(message.attachments):
+            filename = str(getattr(attachment, "filename", "attachment"))
+            suffix = Path(filename.replace("\\", "/")).suffix.lower()
+            if suffix in IMAGE_SUFFIXES:
                 continue
-            data = await attachment.read()
-            text = data.decode("utf-8", errors="replace")
-            digest = sha256_text(text)
-            target = import_dir / f"{digest[:16]}-{Path(attachment.filename).name}"
-            if not target.exists():
-                target.write_bytes(data)
-            blocks.append(f"[Attached document: {attachment.filename}]\n{text[:12000]}")
-        return "\n\n".join(blocks)
+
+            attachment_id = str(getattr(attachment, "id", "") or "")
+            if not attachment_id:
+                locator = f"{message_id}:{position}:{filename}"
+                attachment_id = "local_" + hashlib.sha256(locator.encode("utf-8")).hexdigest()[:24]
+            try:
+                expected_bytes = max(0, int(getattr(attachment, "size", 0) or 0))
+            except (TypeError, ValueError):
+                expected_bytes = 0
+            receipt_args = {
+                "attachment_id": attachment_id,
+                "message_id": message_id,
+                "channel_id": channel_id,
+                "filename": filename,
+                "expected_bytes": expected_bytes,
+            }
+
+            if suffix not in TEXT_SUFFIXES:
+                await asyncio.to_thread(receipt_store.begin, **receipt_args)
+                await asyncio.to_thread(
+                    receipt_store.transition,
+                    attachment_id,
+                    event_type="skipped",
+                    status="skipped",
+                    index_status="not_applicable",
+                    reason_code="unsupported_type",
+                )
+                logger.info(
+                    "discord_attachment status=skipped reason=unsupported_type "
+                    "message_id=%s attachment_id=%s",
+                    message_id,
+                    attachment_id,
+                )
+                outcomes.append((attachment_id, None, None))
+                continue
+
+            if expected_bytes > max_bytes:
+                await asyncio.to_thread(receipt_store.begin, **receipt_args)
+                await asyncio.to_thread(
+                    receipt_store.transition,
+                    attachment_id,
+                    event_type="skipped",
+                    status="skipped",
+                    index_status="not_attempted",
+                    reason_code="file_size_limit",
+                )
+                logger.info(
+                    "discord_attachment status=skipped reason=file_size_limit "
+                    "message_id=%s attachment_id=%s expected_bytes=%d max_bytes=%d",
+                    message_id,
+                    attachment_id,
+                    expected_bytes,
+                    max_bytes,
+                )
+                outcomes.append((attachment_id, None, None))
+                continue
+
+            prior = await asyncio.to_thread(receipt_store.get, attachment_id)
+            data: bytes | None = None
+            target: Path | None = None
+            if prior and prior.get("status") in {"stored", "indexed"} and prior.get("stored_path"):
+                try:
+                    candidate_path = (home / str(prior["stored_path"])).resolve()
+                except (OSError, RuntimeError):
+                    candidate_path = None
+                if (
+                    candidate_path is not None
+                    and candidate_path.is_relative_to(home)
+                    and candidate_path.is_file()
+                ):
+                    try:
+                        cached = await asyncio.to_thread(candidate_path.read_bytes)
+                        digest = hashlib.sha256(cached).hexdigest()
+                        if digest == prior.get("sha256") and len(cached) <= max_bytes:
+                            data = cached
+                            target = candidate_path
+                            await asyncio.to_thread(
+                                receipt_store.transition,
+                                attachment_id,
+                                event_type="stored_file_reused",
+                                status=str(prior["status"]),
+                                index_status=str(prior.get("index_status") or "pending"),
+                                reason_code=prior.get("reason_code"),
+                            )
+                            if prior.get("index_status") != "indexed":
+                                index_targets.append(
+                                    (attachment_id, str(prior["stored_path"]))
+                                )
+                    except OSError:
+                        data = None
+
+            if data is None:
+                await asyncio.to_thread(receipt_store.begin, **receipt_args)
+                last_size: int | None = None
+                for attempt in range(1, MAX_ATTACHMENT_READ_ATTEMPTS + 1):
+                    retry_delay = ATTACHMENT_RETRY_DELAYS_SECONDS[attempt - 1]
+                    await asyncio.to_thread(
+                        receipt_store.transition,
+                        attachment_id,
+                        event_type="download_attempt",
+                        status="downloading",
+                        attempt=attempt,
+                        fields={"attempts": attempt},
+                    )
+                    try:
+                        candidate = await attachment.read()
+                    except Exception as exc:
+                        reason_code, retryable = discord_attachment_error_reason(exc)
+                        retry_delay = discord_attachment_retry_delay(exc, attempt)
+                    else:
+                        last_size = len(candidate)
+                        if last_size > max_bytes:
+                            await asyncio.to_thread(
+                                receipt_store.transition,
+                                attachment_id,
+                                event_type="skipped_actual_size_limit",
+                                status="skipped",
+                                index_status="not_attempted",
+                                reason_code="actual_size_limit",
+                                attempt=attempt,
+                                fields={"actual_bytes": last_size},
+                            )
+                            logger.info(
+                                "discord_attachment status=skipped reason=actual_size_limit "
+                                "message_id=%s attachment_id=%s actual_bytes=%d max_bytes=%d",
+                                message_id,
+                                attachment_id,
+                                last_size,
+                                max_bytes,
+                            )
+                            break
+                        if expected_bytes and last_size != expected_bytes:
+                            reason_code = "size_mismatch"
+                            retryable = True
+                        else:
+                            data = candidate
+                            await asyncio.to_thread(
+                                receipt_store.transition,
+                                attachment_id,
+                                event_type="downloaded",
+                                status="downloaded",
+                                attempt=attempt,
+                                reason_code=None,
+                                fields={
+                                    "actual_bytes": last_size,
+                                    "sha256": hashlib.sha256(candidate).hexdigest(),
+                                },
+                            )
+                            break
+
+                    if retryable and attempt < MAX_ATTACHMENT_READ_ATTEMPTS:
+                        await asyncio.to_thread(
+                            receipt_store.transition,
+                            attachment_id,
+                            event_type="retry_scheduled",
+                            status="retry_wait",
+                            attempt=attempt,
+                            reason_code=reason_code,
+                            fields={"actual_bytes": last_size},
+                        )
+                        logger.warning(
+                            "discord_attachment retry_scheduled reason=%s attempt=%d/%d "
+                            "retry_after_seconds=%.2f message_id=%s attachment_id=%s",
+                            reason_code,
+                            attempt,
+                            MAX_ATTACHMENT_READ_ATTEMPTS,
+                            retry_delay,
+                            message_id,
+                            attachment_id,
+                        )
+                        await asyncio.sleep(retry_delay)
+                        continue
+
+                    final_reason = (
+                        f"{reason_code}_retry_exhausted"
+                        if retryable
+                        else reason_code
+                    )
+                    await asyncio.to_thread(
+                        receipt_store.transition,
+                        attachment_id,
+                        event_type="failed",
+                        status="failed",
+                        index_status="not_attempted",
+                        attempt=attempt,
+                        reason_code=final_reason,
+                        fields={"actual_bytes": last_size},
+                    )
+                    logger.error(
+                        "discord_attachment status=failed reason=%s attempts=%d "
+                        "message_id=%s attachment_id=%s",
+                        final_reason,
+                        attempt,
+                        message_id,
+                        attachment_id,
+                    )
+                    break
+
+                if data is None:
+                    outcomes.append((attachment_id, None, None))
+                    continue
+
+                digest = hashlib.sha256(data).hexdigest()
+                safe_name = _safe_attachment_filename(filename)
+                try:
+                    target = (import_dir / f"{digest[:16]}-{safe_name}").resolve()
+                except (OSError, RuntimeError):
+                    target = None
+                if target is None:
+                    await asyncio.to_thread(
+                        receipt_store.transition,
+                        attachment_id,
+                        event_type="storage_path_rejected",
+                        status="failed",
+                        index_status="not_attempted",
+                        reason_code="storage_path_rejected",
+                    )
+                    logger.error(
+                        "discord_attachment status=failed reason=storage_path_rejected "
+                        "message_id=%s attachment_id=%s",
+                        message_id,
+                        attachment_id,
+                    )
+                    outcomes.append((attachment_id, None, None))
+                    continue
+                if not target.is_relative_to(home):
+                    await asyncio.to_thread(
+                        receipt_store.transition,
+                        attachment_id,
+                        event_type="storage_rejected",
+                        status="failed",
+                        index_status="not_attempted",
+                        reason_code="storage_path_rejected",
+                    )
+                    logger.error(
+                        "discord_attachment status=failed reason=storage_path_rejected "
+                        "message_id=%s attachment_id=%s",
+                        message_id,
+                        attachment_id,
+                    )
+                    outcomes.append((attachment_id, None, None))
+                    continue
+                try:
+                    await asyncio.to_thread(_write_attachment_atomically, target, data)
+                except Exception as exc:
+                    error_type = type(exc).__name__
+                    await asyncio.to_thread(
+                        receipt_store.transition,
+                        attachment_id,
+                        event_type="storage_failed",
+                        status="failed",
+                        index_status="not_attempted",
+                        reason_code="storage_error",
+                    )
+                    logger.error(
+                        "discord_attachment status=failed reason=storage_error "
+                        "error_type=%s message_id=%s attachment_id=%s",
+                        error_type,
+                        message_id,
+                        attachment_id,
+                    )
+                    outcomes.append((attachment_id, None, None))
+                    continue
+
+                relative_path = target.relative_to(home).as_posix()
+                await asyncio.to_thread(
+                    receipt_store.transition,
+                    attachment_id,
+                    event_type="stored",
+                    status="stored",
+                    index_status="pending",
+                    reason_code=None,
+                    fields={
+                        "actual_bytes": len(data),
+                        "sha256": digest,
+                        "stored_path": relative_path,
+                    },
+                )
+                index_targets.append((attachment_id, relative_path))
+
+            if data is None or target is None:
+                outcomes.append((attachment_id, None, None))
+                continue
+
+            source_text = data.decode("utf-8", errors="replace")
+            excerpt = source_text[:12000]
+            await asyncio.to_thread(
+                receipt_store.transition,
+                attachment_id,
+                event_type="excerpt_prepared",
+                fields={
+                    "excerpt_characters": len(excerpt),
+                    "source_characters": len(source_text),
+                    "excerpt_truncated": int(len(excerpt) < len(source_text)),
+                },
+            )
+            outcomes.append((attachment_id, excerpt, len(source_text)))
+
+        if index_targets:
+            if runtime.house is None:
+                for attachment_id, _ in index_targets:
+                    await asyncio.to_thread(
+                        receipt_store.transition,
+                        attachment_id,
+                        event_type="index_unavailable",
+                        status="stored",
+                        index_status="unavailable",
+                        reason_code="house_tools_unavailable",
+                    )
+            else:
+                index_refresh_attempted = True
+                try:
+                    await asyncio.to_thread(runtime.house.refresh_index)
+                except Exception as exc:
+                    logger.error(
+                        "discord_attachment index_refresh_failed error_type=%s count=%d",
+                        type(exc).__name__,
+                        len(index_targets),
+                    )
+                    for attachment_id, _ in index_targets:
+                        await asyncio.to_thread(
+                            receipt_store.transition,
+                            attachment_id,
+                            event_type="index_failed",
+                            status="stored",
+                            index_status="failed",
+                            reason_code="index_refresh_error",
+                        )
+                else:
+                    for attachment_id, relative_path in index_targets:
+                        def is_indexed(path: str = relative_path) -> bool:
+                            with runtime.db.connect() as connection:
+                                row = connection.execute(
+                                    "SELECT 1 FROM house_documents WHERE path=?",
+                                    (path,),
+                                ).fetchone()
+                            return row is not None
+
+                        if await asyncio.to_thread(is_indexed):
+                            await asyncio.to_thread(
+                                receipt_store.transition,
+                                attachment_id,
+                                event_type="indexed",
+                                status="indexed",
+                                index_status="indexed",
+                                reason_code=None,
+                            )
+                        else:
+                            await asyncio.to_thread(
+                                receipt_store.transition,
+                                attachment_id,
+                                event_type="index_did_not_include_file",
+                                status="stored",
+                                index_status="failed",
+                                reason_code="index_did_not_include_file",
+                            )
+                            logger.error(
+                                "discord_attachment status=stored reason=index_did_not_include_file "
+                                "message_id=%s attachment_id=%s",
+                                message_id,
+                                attachment_id,
+                            )
+
+        blocks: list[str] = []
+        for attachment_id, excerpt, _source_characters in outcomes:
+            receipt = await asyncio.to_thread(receipt_store.get, attachment_id)
+            if receipt is None:
+                continue
+            filename_json = json.dumps(receipt["filename"], ensure_ascii=False)
+            lines = [
+                "[Discord attachment receipt]",
+                f"attachment_id: {attachment_id}",
+                f"filename: {filename_json}",
+                f"status: {receipt['status']}; index: {receipt['index_status']}; "
+                f"download attempts: {receipt['attempts']}",
+                "bytes: actual "
+                f"{receipt['actual_bytes'] if receipt['actual_bytes'] is not None else 'not downloaded'}; "
+                f"advertised {receipt['expected_bytes'] or 'unknown'}",
+            ]
+            lines.append(
+                "To recheck these handling events, use `discord.attachment.inspect` "
+                "with this attachment ID."
+            )
+            if receipt.get("reason_code"):
+                lines.append(f"reason: {receipt['reason_code']}")
+                if receipt["reason_code"] in {"file_size_limit", "actual_size_limit"}:
+                    lines.append(f"configured text attachment limit: {max_bytes} bytes")
+            if receipt.get("stored_path"):
+                path = str(receipt["stored_path"])
+                lines.append(f"full file path: `{path}`")
+                lines.append(
+                    "For a full read, use `read` with this exact path; when it returns a "
+                    "cursor, use `continue` with that exact cursor until `more` is false."
+                )
+            elif receipt["status"] == "failed":
+                lines.append("No local file was stored; ask for the attachment to be sent again.")
+            lines.append(
+                "This receipt establishes import/index handling and excerpt size; it does "
+                "not establish full-document reading or attention."
+            )
+            blocks.append("\n".join(lines))
+            if excerpt is not None:
+                blocks.append(
+                    f"[Attached document excerpt; {len(excerpt)} of "
+                    f"{receipt['source_characters'] or 0} characters prepared]\n{excerpt}"
+                )
+                if receipt["excerpt_truncated"]:
+                    blocks.append("[Excerpt ends here; the remaining document is in the full file path above.]")
+
+        return "\n\n".join(blocks), index_refresh_attempted
 
     async def handle_image(message: Any, prompt: str) -> None:
         nonlocal image_service
@@ -1196,7 +1690,7 @@ def run_discord(
         if lowered.startswith("!image "):
             await handle_image(message, content[7:].strip())
             return
-        attached = await text_attachments(message)
+        attached, text_index_refresh_attempted = await text_attachments(message)
         attached_images = await store_image_attachments(message)
         normalized_content = content
         if voice_invitation:
@@ -1237,7 +1731,8 @@ def run_discord(
             normalized_content = (normalized_content + "\n\n" + attached).strip()
         if attached_images:
             normalized_content = (normalized_content + "\n\n" + attached_images).strip()
-            await asyncio.to_thread(runtime.house.refresh_index)
+            if not text_index_refresh_attempted:
+                await asyncio.to_thread(runtime.house.refresh_index)
         if not normalized_content:
             return
         ambient, ambient_ids = await recent_context_wrapper(message)
