@@ -1966,6 +1966,7 @@ class HousePort:
         if not document or not selected:
             raise LookupError("no matching readable chunk")
         text_parts: list[str] = []
+        chunk_coverage: list[dict[str, Any]] = []
         used = 0
         last_index = start - 1
         for row in selected:
@@ -1979,6 +1980,23 @@ class HousePort:
             label = f"[{relative} · {row['heading'] or 'unheaded'} · chunk {row['chunk_index']}]"
             block = label + "\n" + trimmed
             text_parts.append(block)
+            source_characters_included = len(trimmed)
+            if trimmed != content:
+                marker = trimmed.rfind("\n[.truncated")
+                if marker >= 0 and content.startswith(trimmed[:marker]):
+                    source_characters_included = marker
+                else:
+                    # Keep the coverage cue honest if the trimming format changes.
+                    source_characters_included = None
+            chunk_coverage.append(
+                {
+                    "chunk": int(row["chunk_index"]),
+                    "source_characters": len(content),
+                    "source_characters_included": source_characters_included,
+                    "returned_text_characters": len(trimmed),
+                    "source_text_complete_in_reader_output": trimmed == content,
+                }
+            )
             used += self.counter.count(block)
             last_index = int(row["chunk_index"])
             if trimmed != content:
@@ -2009,11 +2027,55 @@ class HousePort:
                     ),
                 )
         house_object = self.legible.object_by_reference(relative)
+        included_counts = [
+            item["source_characters_included"]
+            for item in chunk_coverage
+            if item["source_characters_included"] is not None
+        ]
+        for item in chunk_coverage:
+            item["reopen_action"] = {
+                "action": "read",
+                "path": relative,
+                "chunk": item["chunk"],
+                "max_tokens": maximum,
+            }
+        coverage = {
+            "scope": "runtime_reader_output",
+            "status": (
+                "partial_in_reader_output"
+                if any(
+                    not item["source_text_complete_in_reader_output"]
+                    for item in chunk_coverage
+                )
+                else "complete_in_reader_output"
+            ),
+            "source_characters": sum(item["source_characters"] for item in chunk_coverage),
+            "source_characters_included": (
+                sum(included_counts) if len(included_counts) == len(chunk_coverage) else None
+            ),
+            "returned_text_characters": sum(
+                item["returned_text_characters"] for item in chunk_coverage
+            ),
+            "display_status": "unknown",
+            "source_chunks_remaining": bool(more),
+            "more_semantics": (
+                "more=false means no later source chunks remain; it does not certify that "
+                "all chunk text was included in the reader output, displayed, or understood."
+            ),
+            "reopen_route": {
+                "action": "read",
+                "path": relative,
+                "max_tokens": maximum,
+                "instruction": "Use a chunk's exact reopen_action to reopen its indexed source text.",
+            },
+            "chunks": chunk_coverage,
+        }
         return {
             "citation": f"house://{self.resident_id}/{relative}",
             "path": relative,
             "object_id": house_object["id"] if house_object else None,
             "file_hash": str(document["content_hash"]),
+            "coverage": coverage,
             "text": "\n\n".join(text_parts),
             "cursor": cursor,
             "more": bool(more),
