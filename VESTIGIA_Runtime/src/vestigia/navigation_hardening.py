@@ -365,6 +365,31 @@ def _navigation_for_read(
         if new_cursor_id
         else None
     )
+    resident_choices = []
+    for item in incomplete:
+        reopen_action = dict(item.get("reopen_action") or {})
+        if not reopen_action:
+            continue
+        chunk = int(item["chunk"])
+        resident_choices.append(
+            {
+                "choice_id": f"reopen_chunk_{chunk}",
+                "label": f"Reopen incomplete source chunk {chunk}",
+                "action": {**reopen_action, "after": "continue"},
+                "effect_class": "read_only",
+                "recommended": not resident_choices,
+            }
+        )
+    if continue_action:
+        resident_choices.append(
+            {
+                "choice_id": "continue_source",
+                "label": "Continue to later source chunks",
+                "action": {**continue_action, "after": "continue"},
+                "effect_class": "read_only",
+                "recommended": not incomplete,
+            }
+        )
     if incomplete:
         affected_chunk = int(incomplete[0]["chunk"])
         reopen_route = dict(coverage.get("reopen_route") or {})
@@ -389,7 +414,7 @@ def _navigation_for_read(
             "instruction": "No later source chunks are available from this read.",
         }
     return {
-        "schema_version": "vestigia.navigation.v0.1",
+        "schema_version": "vestigia.navigation.v0.2",
         "action": action,
         "requested": requested,
         "resolved": {
@@ -406,6 +431,7 @@ def _navigation_for_read(
         },
         "coverage": coverage,
         "continue_action": continue_action,
+        "resident_choices": resident_choices,
         "source_cursor": source_cursor,
         "new_cursor": _cursor_public(house, new_cursor_id),
         "bookmark": {
@@ -722,7 +748,7 @@ def _bookmark_open_handler(house: Any):
             )
             return {
                 "navigation": {
-                    "schema_version": "vestigia.navigation.v0.1",
+                    "schema_version": "vestigia.navigation.v0.2",
                     "action": "bookmark.open",
                     "requested": {"bookmark_id": bookmark_id, "location": location},
                     "resolved": {
@@ -732,6 +758,7 @@ def _bookmark_open_handler(house: Any):
                     },
                     "returned": {"first_chunk": None, "last_chunk": None, "chunk_count": 0},
                     "bookmark": {"bookmark_id": bookmark_id, "updated": False, "created": False},
+                    "resident_choices": [],
                     "next_step": {"action": None, "instruction": "The bookmarked object was inspected."},
                 },
                 "bookmark": item,
