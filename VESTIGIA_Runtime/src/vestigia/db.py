@@ -342,6 +342,42 @@ CREATE TABLE IF NOT EXISTS private_message_events (
 );
 CREATE INDEX IF NOT EXISTS idx_private_message_events_object
 ON private_message_events(resident_id, object_kind, object_id, created_at);
+
+CREATE TABLE IF NOT EXISTS discord_attachment_receipts (
+    attachment_id TEXT PRIMARY KEY,
+    resident_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    status TEXT NOT NULL,
+    index_status TEXT NOT NULL DEFAULT 'pending',
+    reason_code TEXT,
+    expected_bytes INTEGER NOT NULL DEFAULT 0,
+    actual_bytes INTEGER,
+    sha256 TEXT,
+    stored_path TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    excerpt_characters INTEGER NOT NULL DEFAULT 0,
+    source_characters INTEGER,
+    excerpt_truncated INTEGER NOT NULL DEFAULT 0,
+    received_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_discord_attachment_receipts_resident
+ON discord_attachment_receipts(resident_id, status, updated_at);
+
+CREATE TABLE IF NOT EXISTS discord_attachment_events (
+    id TEXT PRIMARY KEY,
+    attachment_id TEXT NOT NULL,
+    resident_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    attempt INTEGER,
+    reason_code TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (attachment_id) REFERENCES discord_attachment_receipts(attachment_id)
+);
+CREATE INDEX IF NOT EXISTS idx_discord_attachment_events_receipt
+ON discord_attachment_events(resident_id, attachment_id, created_at);
 """
 
 
@@ -383,7 +419,7 @@ class ContinuityDB:
                 connection.execute("ALTER TABLE image_share_challenges ADD COLUMN requested_interface TEXT NOT NULL DEFAULT 'discord'")
             connection.execute(
                 "INSERT OR REPLACE INTO schema_meta(key, value) VALUES(?, ?)",
-                ("schema_version", "4"),
+                ("schema_version", "5"),
             )
         self.check_fts5()
 

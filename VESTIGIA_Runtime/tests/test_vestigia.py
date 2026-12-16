@@ -3367,7 +3367,7 @@ class V04MigrationTests(HomeCase):
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 ).fetchall()
             }
-        self.assertEqual("4", str(version["value"]))
+        self.assertEqual("5", str(version["value"]))
         self.assertIn("curation_batches", tables)
         self.assertIn("house_documents", tables)
         self.assertIn("image_assets", tables)
