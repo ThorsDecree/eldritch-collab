@@ -230,6 +230,12 @@ If the receipt says `stored` but not `indexed`, `read` refreshes the index befor
 file. If it says `failed` or `skipped`, use the displayed reason and do not claim the attachment
 was available to read.
 
+Read and continue results may also include `navigation.resident_choices`: optional private
+choices for the resident, each with an exact read-only action payload. Choose at most one or none
+and copy the payload exactly into `TOOL_ACTION`. If an incomplete chunk and continuation are both
+offered, reopen the incomplete chunk first. These choices do not grant authority beyond the live
+capability and confirmation rules.
+
 ## Stable house objects
 
 ```text
