@@ -330,6 +330,17 @@ def _navigation_for_read(
         else None
     )
     new_cursor_id = str(result.get("cursor") or "").strip() or None
+    coverage = dict(result.get("coverage") or {})
+    coverage_chunks = [
+        dict(item)
+        for item in coverage.get("chunks", [])
+        if isinstance(item, dict)
+    ]
+    incomplete = [
+        item
+        for item in coverage_chunks
+        if item.get("source_text_complete_in_reader_output") is False
+    ]
     _record_cursor_provenance(
         house,
         cursor_id=new_cursor_id,
@@ -349,18 +360,34 @@ def _navigation_for_read(
         for key in ("path", "reference", "bookmark_id", "heading", "chunk")
         if requested_payload.get(key) is not None and requested_payload.get(key) != ""
     }
-    next_step = (
-        {
-            "action": "continue",
-            "cursor": new_cursor_id,
+    continue_action = (
+        {"action": "continue", "cursor": new_cursor_id}
+        if new_cursor_id
+        else None
+    )
+    if incomplete:
+        affected_chunk = int(incomplete[0]["chunk"])
+        reopen_route = dict(coverage.get("reopen_route") or {})
+        next_step = {
+            "action": "read",
+            "path": reopen_route.get("path", path),
+            "chunk": affected_chunk,
+            "max_tokens": reopen_route.get("max_tokens"),
+            "instruction": (
+                "Reopen this exact chunk first; the original continue cursor, if present, "
+                "still points to later source chunks."
+            ),
+        }
+    elif continue_action:
+        next_step = {
+            **continue_action,
             "instruction": "Continue with this exact cursor.",
         }
-        if new_cursor_id
-        else {
+    else:
+        next_step = {
             "action": None,
-            "instruction": "No more source chunks are available from this read.",
+            "instruction": "No later source chunks are available from this read.",
         }
-    )
     return {
         "schema_version": "vestigia.navigation.v0.1",
         "action": action,
@@ -377,6 +404,8 @@ def _navigation_for_read(
             "last_chunk": last_chunk,
             "chunk_count": len(chunks),
         },
+        "coverage": coverage,
+        "continue_action": continue_action,
         "source_cursor": source_cursor,
         "new_cursor": _cursor_public(house, new_cursor_id),
         "bookmark": {
@@ -396,8 +425,9 @@ def _navigation_for_read(
         },
         "next_step": next_step,
         "recovery": (
-            "If visible text is truncated, this compact navigation block remains the position proof; "
-            "inspect the action receipt for the full stored result."
+            "Coverage describes source text included in the Runtime reader output. Whether the "
+            "result was fully displayed or read is unknown. Reopen a chunk with its exact "
+            "coverage.chunks[].reopen_action; continue only with the exact cursor."
         ),
     }
 
@@ -452,7 +482,10 @@ def _wrap_read(house: Any, original_handler: Any):
             action="read",
             bookmark_id=(str(payload.get("bookmark_id") or "") or None),
         )
-        return {"navigation": navigation, **result}
+        return {
+            "navigation": navigation,
+            **{key: value for key, value in result.items() if key != "coverage"},
+        }
 
     return handler
 

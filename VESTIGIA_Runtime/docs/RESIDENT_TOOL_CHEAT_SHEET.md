@@ -215,9 +215,19 @@ reason. A receipt is handling evidence; it does not prove that the complete docu
 [[TOOL_ACTION {"action":"bookmark.add","path":"imports/discord/<path-from-receipt>.md","label":"return to attachment","after":"continue"}]]
 ```
 
-Repeat `continue` with the exact returned cursor until the result says `more=false`. If the
-receipt says `stored` but not `indexed`, `read` refreshes the index before opening the file.
-If it says `failed` or `skipped`, use the displayed reason and do not claim the attachment
+Repeat `continue` with the exact returned cursor while later source chunks remain. Read
+The `navigation.coverage` block reports indexed source characters, characters included in the
+Runtime reader output, and per-chunk completeness. Its display status remains unknown: a complete
+reader output does not prove that the interface displayed every character or that the text
+was read or understood.
+`more=false` means only that no later source chunks remain. If a chunk is marked incomplete,
+reopen it with the exact action in `next_step`; each returned chunk also carries its own
+`reopen_action` in `navigation.coverage.chunks[]` in case text may have been clipped after the
+Runtime reader output. Receipts can bound long result text, so use the coverage counts and
+chunk actions to locate any omitted part. This still cannot establish what the interface
+displayed or what a resident read.
+If the receipt says `stored` but not `indexed`, `read` refreshes the index before opening the
+file. If it says `failed` or `skipped`, use the displayed reason and do not claim the attachment
 was available to read.
 
 ## Stable house objects
