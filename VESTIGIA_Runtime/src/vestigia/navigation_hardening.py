@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 import json
 import re
+from pathlib import PurePosixPath
 from typing import Any
 
 from .utils import stable_json, utc_now_iso
@@ -374,7 +375,7 @@ def _navigation_for_read(
         resident_choices.append(
             {
                 "choice_id": f"reopen_chunk_{chunk}",
-                "label": f"Reopen incomplete source chunk {chunk}",
+                "label": f"Reopen chunk {chunk} only",
                 "action": {**reopen_action, "after": "continue"},
                 "effect_class": "read_only",
                 "recommended": not resident_choices,
@@ -398,9 +399,10 @@ def _navigation_for_read(
             "path": reopen_route.get("path", path),
             "chunk": affected_chunk,
             "max_tokens": reopen_route.get("max_tokens"),
+            "chunk_only": True,
             "instruction": (
-                "Reopen this exact chunk first; the original continue cursor, if present, "
-                "still points to later source chunks."
+                "Reopen only this exact source chunk first; the original continue cursor, "
+                "if present, still points to later source chunks."
             ),
         }
     elif continue_action:
@@ -413,8 +415,85 @@ def _navigation_for_read(
             "action": None,
             "instruction": "No later source chunks are available from this read.",
         }
+    source_label = PurePosixPath(path).stem.replace("_", " ") or path or "Unknown source"
+    if resolved_heading and resolved_heading.casefold() not in source_label.casefold():
+        source_label = f"{source_label} — {resolved_heading}"
+    if requested_payload.get("chunk_only") is True and requested_chunk is not None:
+        source_label = f"{source_label}, chunk {requested_chunk}"
+    chunk_numbers = [int(item["chunk"]) for item in coverage_chunks if item.get("chunk") is not None]
+    partial_numbers = [
+        int(item["chunk"])
+        for item in coverage_chunks
+        if item.get("source_text_complete_in_reader_output") is False
+    ]
+    if not chunk_numbers:
+        coverage_summary = "No source chunks included in the tool response"
+    elif len(chunk_numbers) == 1:
+        chunk_state = "fully" if not partial_numbers else "partially"
+        coverage_summary = (
+            f"Chunk {chunk_numbers[0]} {chunk_state} included in the tool response"
+        )
+    elif partial_numbers:
+        chunk_range = f"chunks {chunk_numbers[0]}–{chunk_numbers[-1]}"
+        partial_list = ", ".join(str(number) for number in partial_numbers)
+        coverage_summary = (
+            f"{chunk_range} included in the tool response; partial chunks: {partial_list}"
+        )
+    else:
+        coverage_summary = (
+            f"Chunks {chunk_numbers[0]}–{chunk_numbers[-1]} fully included in the tool response"
+        )
+    next_choice = None
+    if incomplete:
+        next_choice = next(
+            (
+                item
+                for item in resident_choices
+                if item.get("choice_id") == f"reopen_chunk_{int(incomplete[0]['chunk'])}"
+            ),
+            None,
+        )
+    elif continue_action:
+        next_choice = next(
+            (item for item in resident_choices if item.get("choice_id") == "continue_source"),
+            None,
+        )
+    if next_choice:
+        overview_next_action = {
+            "label": next_choice["label"],
+            "action": dict(next_choice["action"]),
+        }
+    elif incomplete:
+        chunk = int(incomplete[0]["chunk"])
+        reopen_action = dict(incomplete[0].get("reopen_action") or {})
+        overview_next_action = {
+            "label": f"Reopen chunk {chunk} only",
+            "action": {
+                **reopen_action,
+                "action": "read",
+                "path": str(reopen_action.get("path") or path),
+                "chunk": chunk,
+                "chunk_only": True,
+                "after": "continue",
+            },
+        }
+    elif continue_action:
+        overview_next_action = {
+            "label": "Continue to later chunks",
+            "action": {**continue_action, "after": "continue"},
+        }
+    else:
+        overview_next_action = {
+            "label": "No later source chunks",
+            "action": None,
+        }
     return {
-        "schema_version": "vestigia.navigation.v0.2",
+        "overview": {
+            "opened": source_label,
+            "coverage": coverage_summary,
+            "next_action": overview_next_action,
+        },
+        "schema_version": "vestigia.navigation.v0.3",
         "action": action,
         "requested": requested,
         "resolved": {
@@ -748,7 +827,15 @@ def _bookmark_open_handler(house: Any):
             )
             return {
                 "navigation": {
-                    "schema_version": "vestigia.navigation.v0.2",
+                    "overview": {
+                        "opened": str(obj.get("locator") or obj.get("id") or "Bookmarked object"),
+                        "coverage": "No source chunks included in the tool response",
+                        "next_action": {
+                            "label": "Object inspection complete",
+                            "action": None,
+                        },
+                    },
+                    "schema_version": "vestigia.navigation.v0.3",
                     "action": "bookmark.open",
                     "requested": {"bookmark_id": bookmark_id, "location": location},
                     "resolved": {

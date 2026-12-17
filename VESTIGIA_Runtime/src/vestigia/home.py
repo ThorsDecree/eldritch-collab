@@ -334,6 +334,15 @@ payload into a `TOOL_ACTION` envelope; do not invent or alter its path, chunk, o
 incomplete chunk and continuation are both offered, reopen the incomplete source chunk before
 continuing to later chunks. Live capabilities and confirmation rules still govern every action.
 """
+RUNTIME_CONTRACT += """
+
+## Navigation result overview (v0.6.7)
+
+When a private result includes `navigation.overview`, present its `opened`, `coverage`, and
+`next_action` fields first, before detailed provenance. Coverage wording describes text included
+in the Runtime tool response; do not imply that a participant saw it, or that anyone understood or
+remembered it. Keep the detailed navigation proof and receipts available underneath when useful.
+"""
 
 
 V03_CONTRACT_MARKER = "## Resident house and curation controls (v0.3)"
@@ -348,6 +357,7 @@ V063_CONTRACT_MARKER = "## Voice invitations and consent (v0.6.3)"
 V064_CONTRACT_MARKER = "## Voice transcript choice (v0.6.4)"
 V065_CONTRACT_MARKER = "## Retrieval-first tool navigation (v0.6.5)"
 V066_CONTRACT_MARKER = "## Contextual retrieval choices (v0.6.6)"
+V067_CONTRACT_MARKER = "## Navigation result overview (v0.6.7)"
 
 
 def ensure_v03_contract(home: str | Path) -> None:
@@ -535,11 +545,29 @@ def ensure_v066_contract(home: str | Path) -> None:
     current = contract.read_text(encoding="utf-8") if contract.is_file() else ""
     if V066_CONTRACT_MARKER in current:
         return
-    addition = RUNTIME_CONTRACT.split(V066_CONTRACT_MARKER, 1)[1]
+    addition = RUNTIME_CONTRACT.split(V066_CONTRACT_MARKER, 1)[1].split(
+        V067_CONTRACT_MARKER, 1
+    )[0]
     atomic_write_text(
         contract,
         current.rstrip() + "\n\n" + V066_CONTRACT_MARKER + addition,
     )
+
+
+def ensure_v067_contract(home: str | Path) -> None:
+    """Add the compact navigation overview guidance to an existing home once."""
+    root = Path(home).resolve()
+    ensure_v066_contract(root)
+    contract = root / "runtime_contract.md"
+    current = contract.read_text(encoding="utf-8") if contract.is_file() else ""
+    if V067_CONTRACT_MARKER in current:
+        return
+    addition = RUNTIME_CONTRACT.split(V067_CONTRACT_MARKER, 1)[1]
+    atomic_write_text(
+        contract,
+        current.rstrip() + "\n\n" + V067_CONTRACT_MARKER + addition,
+    )
+
 
 def starter_identity_context(name: str) -> str:
     text = f"""# Identity Context

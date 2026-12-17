@@ -205,7 +205,7 @@ FORGE_STEP_ACTIONS = {
 FORGE_STEP_FIELDS = {
     "list": {"action", "scope", "limit"},
     "search": {"action", "scope", "query", "max_results"},
-    "read": {"action", "path", "heading", "chunk", "max_tokens"},
+    "read": {"action", "path", "heading", "chunk", "chunk_only", "max_tokens"},
     "stat": {"action", "path"},
     "bookmark": {"action", "path", "heading", "chunk", "max_tokens"},
     "object.list": {"action", "scope", "type", "limit"},
@@ -1183,7 +1183,8 @@ class HousePort:
                 "search": "Search indexed house documents locally.",
                 "read": (
                     "Read a bounded cited excerpt from a house document. Long reads return "
-                    "a cursor; use continue with that exact cursor while more is true."
+                    "a cursor; use continue with that exact cursor while more is true. "
+                    "Use chunk_only:true with an exact chunk number to reopen only that source chunk."
                 ),
                 "continue": (
                     "Continue a prior bounded house read from its exact cursor; repeat until "
@@ -1934,6 +1935,9 @@ class HousePort:
         heading = str(
             payload.get("heading", bookmark_location.get("heading", ""))
         ).strip()
+        chunk_only = payload.get("chunk_only") is True
+        if chunk_only and payload.get("chunk", bookmark_location.get("chunk")) is None:
+            raise ValueError("chunk_only requires an exact source chunk")
         start = max(
             0, int(payload.get("chunk", bookmark_location.get("chunk", 0)))
         )
@@ -1945,7 +1949,15 @@ class HousePort:
             document = connection.execute(
                 "SELECT * FROM house_documents WHERE path=?", (relative,)
             ).fetchone()
-            if heading:
+            if chunk_only:
+                selected = connection.execute(
+                    """
+                    SELECT * FROM house_chunks
+                    WHERE path=? AND chunk_index=?
+                    """,
+                    (relative, start),
+                ).fetchall()
+            elif heading:
                 selected = connection.execute(
                     """
                     SELECT * FROM house_chunks
@@ -2037,6 +2049,7 @@ class HousePort:
                 "action": "read",
                 "path": relative,
                 "chunk": item["chunk"],
+                "chunk_only": True,
                 "max_tokens": maximum,
             }
         coverage = {
@@ -2066,7 +2079,7 @@ class HousePort:
                 "action": "read",
                 "path": relative,
                 "max_tokens": maximum,
-                "instruction": "Use a chunk's exact reopen_action to reopen its indexed source text.",
+                "instruction": "Use a chunk's exact reopen_action to reopen only that indexed source chunk.",
             },
             "chunks": chunk_coverage,
         }
