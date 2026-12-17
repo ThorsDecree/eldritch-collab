@@ -107,7 +107,7 @@ FIELDS: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "gif.inspect": ({"image_id": ID, "maximum": I(minimum=2, maximum=16)}, ("image_id",)),
     "list": ({"scope": S(), "limit": LIMIT_200}, ()),
     "search": ({"scope": S(), "query": S(minLength=1), "max_results": I(minimum=1, maximum=20)}, ("query",)),
-    "read": ({"path": REF, "reference": REF, "bookmark_id": ID, "heading": S(), "chunk": I(minimum=0), "max_tokens": TOKEN_LIMIT}, ()),
+    "read": ({"path": REF, "reference": REF, "bookmark_id": ID, "heading": S(), "chunk": I(minimum=0), "chunk_only": B(), "max_tokens": TOKEN_LIMIT}, ()),
     "continue": ({"cursor": ID, "max_tokens": TOKEN_LIMIT}, ("cursor",)),
     "discord.attachment.inspect": ({"attachment_id": ID}, ("attachment_id",)),
     "stat": ({"path": REF, "reference": REF}, ("path",)),
