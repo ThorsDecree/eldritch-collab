@@ -230,11 +230,19 @@ If the receipt says `stored` but not `indexed`, `read` refreshes the index befor
 file. If it says `failed` or `skipped`, use the displayed reason and do not claim the attachment
 was available to read.
 
+Reopen one clipped source chunk without pulling later chunks into the same result:
+
+```text
+[[TOOL_ACTION {"action":"read","path":"imports/campaign/session.md","chunk":114,"chunk_only":true,"after":"continue"}]]
+```
+
 Read and continue results may also include `navigation.resident_choices`: optional private
 choices for the resident, each with an exact read-only action payload. Choose at most one or none
 and copy the payload exactly into `TOOL_ACTION`. If an incomplete chunk and continuation are both
 offered, reopen the incomplete chunk first. These choices do not grant authority beyond the live
 capability and confirmation rules.
+
+Read and continue results include a compact `navigation.overview` with **Opened / Coverage / Next action** before the detailed provenance. Coverage means text included in the tool response; it does not claim that a participant saw, understood, or remembered it. A chunk-reopen action uses `chunk_only:true` and returns only that exact source chunk. Continuing to later chunks remains a separate cursor action.
 
 ## Stable house objects
 
