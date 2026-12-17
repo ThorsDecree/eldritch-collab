@@ -415,7 +415,7 @@ def _navigation_for_read(
             "action": None,
             "instruction": "No later source chunks are available from this read.",
         }
-        source_label = PurePosixPath(path).stem.replace("_", " ") or path or "Unknown source"
+    source_label = PurePosixPath(path).stem.replace("_", " ") or path or "Unknown source"
     if resolved_heading and resolved_heading.casefold() not in source_label.casefold():
         source_label = f"{source_label} — {resolved_heading}"
     if requested_payload.get("chunk_only") is True and requested_chunk is not None:
