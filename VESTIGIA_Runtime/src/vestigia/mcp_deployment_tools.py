@@ -58,9 +58,14 @@ def register_deployment_tools(house: Any) -> None:
     profile = Path(raw_profile).expanduser()
     if not profile.is_absolute() or not profile.is_file():
         raise ValueError("VESTIGIA_CONTEXT_MCP_DEPLOYMENT_ENV_FILE must identify an existing absolute file")
+    resident_id = house.config.get("resident.id", "")
+    resident_id = resident_id.strip() if isinstance(resident_id, str) else ""
     client = McpStdioClient(
         float(house.config.get("context_sources.mcp_archive.timeout_seconds", 30)),
-        args=("--deployment-env", str(profile.resolve())),
+        args=(
+            "--deployment-env", str(profile.resolve()),
+            "--expected-mail-principal-id", resident_id,
+        ),
     )
 
     from .gramophone_tools import register_gramophone_tools

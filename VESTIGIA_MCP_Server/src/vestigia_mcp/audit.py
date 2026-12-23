@@ -39,6 +39,7 @@ class AuditEvent:
     arguments_sha256: str
     outcome: str
     request_id: str | None = None
+    actor_principal_id: str | None = None
     authority: str = "mcp_policy"
     detail: str | None = None
 
@@ -64,6 +65,7 @@ class AuditLedger:
         *,
         decision: Decision = Decision.ALLOW,
         request_id: str | None = None,
+        actor_principal_id: str | None = None,
         authority: str = "mcp_policy",
         detail: str | None = None,
     ) -> AuditEvent:
@@ -77,6 +79,7 @@ class AuditLedger:
             arguments_sha256=hash_arguments(arguments),
             outcome=outcome,
             request_id=request_id,
+            actor_principal_id=actor_principal_id,
             authority=authority,
             detail=detail,
         )
@@ -218,3 +221,4 @@ class AuditLedger:
             "event_count": event_count,
             "malformed_lines": malformed_lines,
         }
+

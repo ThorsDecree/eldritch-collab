@@ -162,7 +162,11 @@ def create_server(
     )
     sense_registry = SenseOrganRegistry()
     receipt_garden = ReceiptGarden(settings.state_dir, settings.deployment_id)
-    mailroom = Mailroom(settings.state_dir / "mailroom", settings.mail_config_file) if settings.mail_config_file else None
+    if settings.mail_config_file and not settings.mail_principal_id:
+        raise ValueError("VESTIGIA_MCP_MAIL_PRINCIPAL_ID is required when Mailroom is enabled")
+    mailroom = (Mailroom(settings.state_dir / "mailroom", settings.mail_config_file,
+                         principal_id=settings.mail_principal_id)
+                if settings.mail_config_file else None)
     gametable = (
         GameTableStore(
             settings.gametable_state_dir or settings.state_dir / "gametable",
@@ -186,7 +190,8 @@ def create_server(
             "identity, receipts, and house.glance are descriptive evidence surfaces, not memory "
             "or canonical authority. Prefer diff_detail for one known Archive path and diff for "
             "whole-tree comparison. Text search is literal evidence retrieval, not semantic "
-            "similarity."
+                "similarity. Mailroom access is bound to an operator-configured resident "
+                "principal; tool arguments cannot switch residents."
         ),
     )
     if settings.activity_map_enabled:
@@ -249,6 +254,7 @@ def create_server(
         operation: Callable[[], T],
         *,
         request_id: str | None = None,
+        actor_principal_id: str | None = None,
     ) -> T:
         try:
             capability = policy.require_allowed(capability_name)
@@ -270,6 +276,7 @@ def create_server(
                 arguments,
                 "error",
                 request_id=request_id,
+                actor_principal_id=actor_principal_id,
                 detail=type(exc).__name__,
             )
             receipt_garden.record_audit_event(event)
@@ -280,6 +287,7 @@ def create_server(
                 arguments,
                 "error",
                 request_id=request_id,
+                actor_principal_id=actor_principal_id,
                 detail="unexpected_exception",
             )
             receipt_garden.record_audit_event(event)
@@ -289,6 +297,7 @@ def create_server(
             arguments,
             "ok",
             request_id=request_id,
+            actor_principal_id=actor_principal_id,
         )
         receipt_garden.record_audit_event(event)
         return result
@@ -298,42 +307,48 @@ def create_server(
             raise MailError("Mailroom is disabled; configure VESTIGIA_MCP_MAIL_CONFIG_FILE")
         return mailroom
 
+    def mail_guarded(capability_name: str, arguments: dict[str, Any], operation: Callable[[], T]) -> T:
+        return guarded(capability_name, arguments, operation,
+                       actor_principal_id=settings.mail_principal_id)
+
     if mailroom is not None:
         @server.tool(name="mail.accounts", title="List mailboxes", annotations=READ_ONLY_ANNOTATIONS)
         def mail_accounts() -> dict[str, object]:
-            return guarded("mail.accounts", {}, lambda: {"accounts": mail_service().accounts()})
+            return mail_guarded("mail.accounts", {},
+                                lambda: {"principal_id": mail_service().principal_id,
+                                         "accounts": mail_service().accounts()})
 
         @server.tool(name="mail.folders", title="List mailbox folders", annotations=MAIL_READ_ANNOTATIONS)
         def mail_folders(account: str) -> dict[str, object]:
-            return guarded("mail.folders", {"account": account}, lambda: {"folders": mail_service().folders(account)})
+            return mail_guarded("mail.folders", {"account": account}, lambda: {"folders": mail_service().folders(account)})
 
         @server.tool(name="mail.browse", title="Browse or search a mailbox", annotations=MAIL_READ_ANNOTATIONS)
         def mail_browse(account: str, folder: str = "", query: str = "", limit: int = 10, cursor: str | None = None) -> dict[str, object]:
             """Browse headers. Pass next_cursor unchanged with the same filters; opening does not mark read."""
             args = {"account": account, "folder": folder, "query": query, "limit": limit, "cursor": cursor}
-            return guarded("mail.browse", args, lambda: mail_service().browse(account, folder, query, limit, cursor))
+            return mail_guarded("mail.browse", args, lambda: mail_service().browse(account, folder, query, limit, cursor))
 
         @server.tool(name="mail.read", title="Read a bounded message page", annotations=MAIL_READ_ANNOTATIONS)
         def mail_read(account: str, token: str, page_chars: int = 6000) -> dict[str, object]:
             """Use an open_token from mail.browse or a next_cursor from this tool."""
             args = {"account": account, "token": token, "page_chars": page_chars}
-            return guarded("mail.read", args, lambda: mail_service().open(account, token, page_chars=page_chars))
+            return mail_guarded("mail.read", args, lambda: mail_service().open(account, token, page_chars=page_chars))
 
         @server.tool(name="mail.thread", title="Browse a message thread", annotations=MAIL_READ_ANNOTATIONS)
         def mail_thread(account: str, token: str, offset: int = 0, limit: int = 10) -> dict[str, object]:
             """Browse a Gmail thread from a message open_token; generic IMAP threading is not yet supported."""
             args = {"account": account, "token": token, "offset": offset, "limit": limit}
-            return guarded("mail.thread", args, lambda: mail_service().thread(account, token, offset, limit))
+            return mail_guarded("mail.thread", args, lambda: mail_service().thread(account, token, offset, limit))
 
         @server.tool(name="mail.flags", title="Mark mail read or unread", annotations=MAIL_WRITE_ANNOTATIONS)
         def mail_flags(account: str, token: str, unread: bool) -> dict[str, object]:
-            return guarded("mail.flags", {"account": account, "token": token, "unread": unread},
+            return mail_guarded("mail.flags", {"account": account, "token": token, "unread": unread},
                            lambda: mail_service().flag(account, token, unread))
 
         @server.tool(name="mail.bookmarks", title="Save or list return points", annotations=LOCAL_WRITE_ANNOTATIONS)
         def mail_bookmarks(account: str, token: str | None = None, name: str = "") -> dict[str, object]:
             args = {"account": account, "token": token, "name": name}
-            return guarded("mail.bookmarks", args, lambda: mail_service().bookmark(account, token, name) if token else {"bookmarks": mail_service().bookmarks(account)})
+            return mail_guarded("mail.bookmarks", args, lambda: mail_service().bookmark(account, token, name) if token else {"bookmarks": mail_service().bookmarks(account)})
 
         @server.tool(name="mail.draft", title="Create or inspect a local draft", annotations=LOCAL_WRITE_ANNOTATIONS)
         def mail_draft(account: str, to: str = "", subject: str = "", text: str = "", cc: str = "", reply_token: str | None = None, draft_id: str | None = None, revision: str | None = None, list_drafts: bool = False) -> dict[str, object]:
@@ -347,13 +362,13 @@ def create_server(
                 if draft_id:
                     return mail_service().inspect_draft(account, draft_id)
                 return mail_service().draft(account, to, subject, text, cc, reply_token)
-            return guarded("mail.draft", args, operation)
+            return mail_guarded("mail.draft", args, operation)
 
         @server.tool(name="mail.send", title="Submit an explicitly selected draft", annotations=MAIL_WRITE_ANNOTATIONS)
         def mail_send(account: str, draft_id: str, revision: str) -> dict[str, object]:
             """Send only with the configured send grant and the exact reviewed draft revision. An unknown outcome is never retried automatically."""
             args = {"account": account, "draft_id": draft_id, "revision": revision}
-            return guarded("mail.send", args, lambda: mail_service().send(account, draft_id, revision))
+            return mail_guarded("mail.send", args, lambda: mail_service().send(account, draft_id, revision))
 
     def browse_policy_scope(capability_name: str) -> str:
         capability = policy.capability(capability_name)

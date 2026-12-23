@@ -15,13 +15,21 @@ from pathlib import Path
 from .providers import Gmail, ImapSmtp, MailError, addresses
 
 
+_MAIL_GRANTS = frozenset({"read", "draft", "flags", "send"})
+_PRINCIPAL_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
+
+
 def digest(value: dict) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
 class Mailroom:
-    """A deployment-scoped mailroom. Account scopes are not client authentication."""
-    def __init__(self, state_dir: Path, config_file: Path | None, *, provider_factory=None):
+    """A resident-bound mailroom with operator-configured mailbox grants."""
+    def __init__(self, state_dir: Path, config_file: Path | None, *, principal_id: str,
+                 provider_factory=None):
+        if not isinstance(principal_id, str) or not _PRINCIPAL_ID.fullmatch(principal_id):
+            raise MailError("Mailroom requires a valid deployment-bound resident principal")
+        self.principal_id = principal_id
         self.config_file = config_file
         self.provider_factory = provider_factory or (lambda config: Gmail(config) if config["provider"] == "gmail" else ImapSmtp(config))
         self.lock = threading.RLock()
@@ -34,9 +42,17 @@ class Mailroom:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS cursors (id TEXT PRIMARY KEY, state TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS bookmarks (id TEXT PRIMARY KEY, account TEXT NOT NULL, state TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, account TEXT NOT NULL, data TEXT NOT NULL, digest TEXT NOT NULL, status TEXT NOT NULL, receipt TEXT);
+        CREATE TABLE IF NOT EXISTS bookmarks (id TEXT PRIMARY KEY, account TEXT NOT NULL, state TEXT NOT NULL, principal_id TEXT NOT NULL DEFAULT '');
+        CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, account TEXT NOT NULL, data TEXT NOT NULL, digest TEXT NOT NULL, status TEXT NOT NULL, receipt TEXT, principal_id TEXT NOT NULL DEFAULT '');
         """)
+        # Old unowned records cannot be safely assigned to a resident. The empty migration
+        # owner keeps them hidden from every principal instead of guessing who owns them.
+        for table in ("bookmarks", "drafts"):
+            columns = {row[1] for row in self.db.execute(f"PRAGMA table_info({table})")}
+            if "principal_id" not in columns:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN principal_id TEXT NOT NULL DEFAULT ''")
+        self.db.execute("CREATE INDEX IF NOT EXISTS mail_bookmarks_owner ON bookmarks(account, principal_id)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS mail_drafts_owner ON drafts(account, principal_id)")
         # A draft left in 'sending' after a crash must be inspected, never retried.
 
     def config(self) -> dict:
@@ -50,13 +66,27 @@ class Mailroom:
             raise MailError("Mailroom config must contain an accounts object")
         return data["accounts"]
 
+    def _resident_grants(self, entry: dict) -> list[str]:
+        owner = entry.get("owner_resident_id")
+        residents = entry.get("resident_grants")
+        if not isinstance(owner, str) or not _PRINCIPAL_ID.fullmatch(owner) or not isinstance(residents, dict):
+            raise MailError("Account access policy is unavailable")
+        for resident_id, grants in residents.items():
+            if not isinstance(resident_id, str) or not _PRINCIPAL_ID.fullmatch(resident_id):
+                raise MailError("Account access policy is unavailable")
+            if not isinstance(grants, list) or any(not isinstance(item, str) or item not in _MAIL_GRANTS for item in grants):
+                raise MailError("Account access policy is unavailable")
+        return residents.get(self.principal_id, [])
+
     def account(self, name: str, grant: str) -> dict:
         entry = self.config().get(name)
-        if not isinstance(entry, dict) or entry.get("provider") not in ("gmail", "imap_smtp"):
+        if not isinstance(entry, dict):
             raise MailError("Account unavailable")
-        grants = entry.get("grants")
-        if not isinstance(grants, list) or any(not isinstance(item, str) or item not in {"read", "draft", "flags", "send"} for item in grants):
-            raise MailError("Account grants must be a list of recognized permissions")
+        grants = self._resident_grants(entry)
+        if grant not in grants:
+            raise MailError("Account unavailable")
+        if entry.get("provider") not in ("gmail", "imap_smtp"):
+            raise MailError("Account configuration is incomplete")
         required = ["address", "mailbox_email"] if entry["provider"] == "gmail" else ["address", "username", "password_env", "imap_host", "smtp_host"]
         if any(not isinstance(entry.get(key), str) or not entry[key].strip() for key in required):
             raise MailError("Account configuration is incomplete")
@@ -68,13 +98,24 @@ class Mailroom:
             refresh_valid = all(isinstance(value, str) and value.strip() for value in refresh_values)
             if static_token == refresh_valid or (refresh_configured and not refresh_valid):
                 raise MailError("Gmail must configure either token_env or all three OAuth refresh environment names")
-        if grant not in grants:
-            raise MailError(f"Account does not grant {grant}")
         return entry
 
     def accounts(self) -> list:
-        return [{"id": name, "provider": entry.get("provider"), "address": entry.get("address"),
-                 "grants": entry.get("grants", [])} for name, entry in self.config().items() if isinstance(entry, dict)]
+        visible = []
+        for name, entry in self.config().items():
+            if not isinstance(entry, dict):
+                continue
+            try:
+                grants = self._resident_grants(entry)
+            except MailError:
+                continue
+            if not grants:
+                continue
+            visible.append({"id": name, "provider": entry.get("provider"),
+                            "address": entry.get("address"),
+                            "owner_resident_id": entry.get("owner_resident_id"),
+                            "grants": grants})
+        return visible
 
     def folders(self, account: str) -> list:
         return self.provider_factory(self.account(account, "read")).folders()
@@ -104,7 +145,8 @@ class Mailroom:
 
     def store_cursor(self, state: dict) -> str:
         token = uuid.uuid4().hex
-        state = {**state, "config_digest": digest(self.account(state["account"], "read"))}
+        state = {**state, "principal_id": self.principal_id,
+                 "config_digest": digest(self.account(state["account"], "read"))}
         with self.lock, self.db:
             self.db.execute("INSERT INTO cursors VALUES (?, ?)", (token, json.dumps(state)))
         return token
@@ -115,6 +157,8 @@ class Mailroom:
         if row is None:
             raise MailError("Navigation cursor not found")
         state = json.loads(row[0])
+        if state.get("principal_id") != self.principal_id:
+            raise MailError("Navigation cursor belongs to another resident")
         if state.get("config_digest") != digest(self.account(state["account"], "read")):
             raise MailError("Mailbox configuration changed; start a new browse")
         return state
@@ -192,13 +236,15 @@ class Mailroom:
             raise MailError("Invalid bookmark")
         bookmark_id = uuid.uuid4().hex
         with self.lock, self.db:
-            self.db.execute("INSERT INTO bookmarks VALUES (?, ?, ?)", (bookmark_id, account, json.dumps({"name": name, "token": token})))
+            self.db.execute("INSERT INTO bookmarks(id, account, state, principal_id) VALUES (?, ?, ?, ?)",
+                            (bookmark_id, account, json.dumps({"name": name, "token": token}), self.principal_id))
         return {"id": bookmark_id, "name": name}
 
     def bookmarks(self, account: str) -> list:
         self.account(account, "read")
         with self.lock:
-            rows = self.db.execute("SELECT id,state FROM bookmarks WHERE account=?", (account,)).fetchall()
+            rows = self.db.execute("SELECT id,state FROM bookmarks WHERE account=? AND principal_id=?",
+                                   (account, self.principal_id)).fetchall()
         return [{"id": item[0], **json.loads(item[1])} for item in rows]
 
     def draft(self, account: str, to: str, subject: str, text: str, cc: str = "", reply_token: str | None = None) -> dict:
@@ -223,14 +269,15 @@ class Mailroom:
         draft_id = uuid.uuid4().hex
         revision = digest(draft)
         with self.lock, self.db:
-            self.db.execute("INSERT INTO drafts(id, account, data, digest, status) VALUES (?, ?, ?, ?, 'draft')",
-                            (draft_id, account, json.dumps(draft), revision))
+            self.db.execute("INSERT INTO drafts(id, account, data, digest, status, principal_id) VALUES (?, ?, ?, ?, 'draft', ?)",
+                            (draft_id, account, json.dumps(draft), revision, self.principal_id))
         return {"id": draft_id, "revision": revision, "status": "draft", "draft": draft}
 
     def inspect_draft(self, account: str, draft_id: str) -> dict:
         self.account(account, "draft")
         with self.lock:
-            row = self.db.execute("SELECT data,digest,status,receipt FROM drafts WHERE id=? AND account=?", (draft_id, account)).fetchone()
+            row = self.db.execute("SELECT data,digest,status,receipt FROM drafts WHERE id=? AND account=? AND principal_id=?",
+                                  (draft_id, account, self.principal_id)).fetchone()
         if not row:
             raise MailError("Draft unavailable")
         return {"id": draft_id, "draft": json.loads(row[0]), "revision": row[1], "status": row[2],
@@ -239,7 +286,8 @@ class Mailroom:
     def drafts(self, account: str) -> list:
         self.account(account, "draft")
         with self.lock:
-            rows = self.db.execute("SELECT id,digest,status FROM drafts WHERE account=? ORDER BY rowid DESC LIMIT 100", (account,)).fetchall()
+            rows = self.db.execute("SELECT id,digest,status FROM drafts WHERE account=? AND principal_id=? ORDER BY rowid DESC LIMIT 100",
+                                   (account, self.principal_id)).fetchall()
         return [{"id": row[0], "revision": row[1], "status": row[2]} for row in rows]
 
     def edit_draft(self, account: str, draft_id: str, revision: str, to: str, subject: str, text: str, cc: str = "") -> dict:
@@ -247,7 +295,8 @@ class Mailroom:
         if not to or not subject or len(text) > 100_000 or any("\n" in v or "\r" in v for v in (to, cc, subject)):
             raise MailError("Invalid draft fields")
         with self.lock, self.db:
-            row = self.db.execute("SELECT data,digest,status FROM drafts WHERE id=? AND account=?", (draft_id, account)).fetchone()
+            row = self.db.execute("SELECT data,digest,status FROM drafts WHERE id=? AND account=? AND principal_id=?",
+                                  (draft_id, account, self.principal_id)).fetchone()
             if not row or row[1] != revision or row[2] != "draft":
                 raise MailError("Draft revision is stale or submission was already attempted")
             draft = json.loads(row[0])
@@ -257,18 +306,21 @@ class Mailroom:
             if not addresses(draft):
                 raise MailError("Draft requires at least one recipient")
             new_revision = digest(draft)
-            self.db.execute("UPDATE drafts SET data=?,digest=? WHERE id=? AND account=?", (json.dumps(draft), new_revision, draft_id, account))
+            self.db.execute("UPDATE drafts SET data=?,digest=? WHERE id=? AND account=? AND principal_id=?",
+                            (json.dumps(draft), new_revision, draft_id, account, self.principal_id))
         return {"id": draft_id, "revision": new_revision, "status": "draft", "draft": draft}
 
     def send(self, account: str, draft_id: str, revision: str) -> dict:
         cfg = self.account(account, "send")
         with self.lock, self.db:
-            row = self.db.execute("SELECT data,digest,status,receipt FROM drafts WHERE id=? AND account=?", (draft_id, account)).fetchone()
+            row = self.db.execute("SELECT data,digest,status,receipt FROM drafts WHERE id=? AND account=? AND principal_id=?",
+                                  (draft_id, account, self.principal_id)).fetchone()
             if not row or row[1] != revision or row[2] != "draft":
                 raise MailError("Draft revision is stale or submission was already attempted")
             if json.loads(row[0])["config_digest"] != digest(cfg):
                 raise MailError("Mailbox configuration changed; create a new draft")
-            changed = self.db.execute("UPDATE drafts SET status='sending' WHERE id=? AND account=? AND digest=? AND status='draft'", (draft_id, account, revision)).rowcount
+            changed = self.db.execute("UPDATE drafts SET status='sending' WHERE id=? AND account=? AND principal_id=? AND digest=? AND status='draft'",
+                                      (draft_id, account, self.principal_id, revision)).rowcount
             if changed != 1:
                 raise MailError("Draft submission was already attempted")
         try:
@@ -277,7 +329,9 @@ class Mailroom:
             with self.lock, self.db:
                 self.db.execute("UPDATE drafts SET status='unknown' WHERE id=? AND account=?", (draft_id, account))
             raise MailError("Delivery outcome is unknown; check Sent before taking any further action") from exc
-        receipt = {"status": "accepted_by_provider", "at": datetime.now(timezone.utc).isoformat(), "provider_result": result}
+        receipt = {"status": "accepted_by_provider", "at": datetime.now(timezone.utc).isoformat(),
+                   "actor_principal_id": self.principal_id, "provider_result": result}
         with self.lock, self.db:
-            self.db.execute("UPDATE drafts SET status='sent',receipt=? WHERE id=? AND account=?", (json.dumps(receipt), draft_id, account))
+            self.db.execute("UPDATE drafts SET status='sent',receipt=? WHERE id=? AND account=? AND principal_id=?",
+                            (json.dumps(receipt), draft_id, account, self.principal_id))
         return {"id": draft_id, "revision": revision, "receipt": receipt}

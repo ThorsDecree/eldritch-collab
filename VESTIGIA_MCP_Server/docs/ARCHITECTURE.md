@@ -76,8 +76,12 @@ Tool registration is not authorization.
 
 A callable handler must still pass the live policy engine. Unknown capability names are denied.
 `VESTIGIA_MCP_RUNTIME_WRITE_ACTIONS` supplies the first deployment-specific named grant and is
-intersected with Runtime's live executable contract at final dispatch. Future Keyring work will
-refine grants by principal, resident, target, authority epoch, and effect class.
+intersected with Runtime's live executable contract at final dispatch. Mailroom adds a separate
+resident principal from the operator deployment profile and intersects that principal with
+per-mailbox resident grants. The Runtime-to-MCP child binding is checked outside model tool
+arguments. This mail-specific principal layer does not change the deployment-scoped policy of
+other MCP capabilities; broader principal, target, authority-epoch, and effect-class grants
+remain future Keyring work.
 
 `VESTIGIA_MCP_ARCHIVE_WRITE_PREFIXES` independently grants canonical text and directory targets. Promotion
 also requires a durable proposal digest and a still-matching captured base hash. Registering the
@@ -152,3 +156,4 @@ MCP-owned state belongs under `VESTIGIA_MCP_STATE_DIR`, outside Archive roots.
 The initial audit ledger is JSONL for legibility and easy inspection. It is a receipt log, not
 a cryptographic tamper-evident ledger. A future SQLite/event model can replace it without
 changing the adapter contract.
+

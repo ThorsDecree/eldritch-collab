@@ -90,6 +90,22 @@ explicit, and the selected ID is included in responses and audit argument hashes
 an independent HousePort; routing does not merge memory, identity, receipts, or authority across
 houses.
 
+### Mailbox resident grants
+
+Mailroom binds each mail-enabled process to an operator-configured resident principal. When
+Runtime launches the process, Runtime supplies its own configured resident ID as a fixed child
+argument; MCP checks it against the deployment profile before exposing the server. Mail tools
+accept no caller-supplied resident ID. Account discovery and every provider operation intersect
+the bound principal with that mailbox's explicit resident grant map. Cursors, bookmarks, local
+drafts, and audit attribution are also principal-scoped.
+
+This prevents an ordinary tool caller or prompt-injected message from selecting another
+principal through tool arguments. It is not protection from an operator or local process that
+can edit deployment profiles, change the Runtime home, read the credential environment, or open
+the SQLite state directly. Separate processes under one OS account are not an OS security
+boundary; stronger local isolation requires separate OS accounts and state directories. General
+MCP policy remains deployment-scoped outside Mailroom.
+
 ### GameTable privacy and state authority
 
 GameTable has its own MCP-owned SQLite state and event store. Public and seat-filtered projections
@@ -142,3 +158,4 @@ resident/deployment -> account -> platform -> draft -> approval -> execution -> 
 
 The same content being drafted and being publicly posted are different events with different
 authorities.
+

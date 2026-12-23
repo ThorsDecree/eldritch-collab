@@ -145,6 +145,7 @@ class ReceiptGarden:
             safe_summary={
                 "event_id": event.event_id,
                 "arguments_sha256": event.arguments_sha256,
+                "actor_principal_id": event.actor_principal_id,
                 "effect": event.effect,
                 "outcome": event.outcome,
                 "authority": event.authority,
@@ -197,3 +198,4 @@ class ReceiptGarden:
         result["trace_is_joined_provenance"] = True
         result["included_does_not_mean_caused"] = True
         return result
+

@@ -202,6 +202,7 @@ class Settings:
     gametable_enabled: bool = False
     gametable_state_dir: Path | None = None
     mail_config_file: Path | None = None
+    mail_principal_id: str | None = None
     gramophone_prefix: str = "Music"
     lanternslide_source_prefix: str = "pics"
     lanternslide_source_prefixes: tuple[str, ...] | None = None
@@ -310,6 +311,7 @@ class Settings:
             gametable_enabled=_bool_env("VESTIGIA_MCP_GAMETABLE_ENABLED"),
             gametable_state_dir=_optional_path("VESTIGIA_MCP_GAMETABLE_STATE_DIR"),
             mail_config_file=_optional_path("VESTIGIA_MCP_MAIL_CONFIG_FILE"),
+            mail_principal_id=os.getenv("VESTIGIA_MCP_MAIL_PRINCIPAL_ID", "").strip() or None,
             gramophone_prefix=normalize_relative_path(os.getenv("VESTIGIA_MCP_GRAMOPHONE_PREFIX", "Music")),
             lanternslide_source_prefix=lanternslide_source_prefix,
             lanternslide_source_prefixes=(

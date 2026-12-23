@@ -10,6 +10,17 @@ from .config import Settings, load_deployment_env
 from .porchlight_bridge import PairingTokenStore, create_porchlight_bridge
 
 
+def validate_mail_principal(environment: dict[str, str], expected: str | None) -> None:
+    """Check the static MCP principal against Runtime's trusted resident binding."""
+    if not environment.get("VESTIGIA_MCP_MAIL_CONFIG_FILE", "").strip():
+        return
+    configured = environment.get("VESTIGIA_MCP_MAIL_PRINCIPAL_ID", "").strip()
+    if not configured:
+        raise ValueError("Mail-enabled deployment is missing VESTIGIA_MCP_MAIL_PRINCIPAL_ID")
+    if expected is not None and configured != expected:
+        raise ValueError("Mail principal does not match the Runtime resident bound to this deployment")
+
+
 def main() -> None:
     """Run the local stdio MCP server.
 
@@ -19,10 +30,17 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Run the VESTIGIA MCP stdio server")
     parser.add_argument("--deployment-env", type=Path, help="Read MCP settings from this deployment file")
+    parser.add_argument("--expected-mail-principal-id", help="Verify the mail principal against its Runtime resident")
     parser.add_argument("--dashboard-port", help="Enable the localhost metrics dashboard (0 chooses a port)")
     arguments = parser.parse_args()
+    if arguments.expected_mail_principal_id is not None and arguments.deployment_env is None:
+        parser.error("--expected-mail-principal-id requires --deployment-env")
     if arguments.deployment_env is not None:
         environment = load_deployment_env(arguments.deployment_env)
+        try:
+            validate_mail_principal(environment, arguments.expected_mail_principal_id)
+        except ValueError as exc:
+            parser.error(str(exc))
         for key in list(os.environ):
             if key.startswith("VESTIGIA_MCP_"):
                 del os.environ[key]
@@ -92,3 +110,4 @@ def porchlight_pair_main() -> None:
 
 if __name__ == "__main__":
     main()
+

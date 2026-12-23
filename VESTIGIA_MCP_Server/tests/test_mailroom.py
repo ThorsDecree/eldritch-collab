@@ -40,10 +40,16 @@ class FakeProvider:
 @pytest.fixture
 def setup_mail(tmp_path):
     config = tmp_path / "accounts.json"
-    config.write_text(json.dumps({"accounts": {"liora": {"provider": "gmail", "address": "resident@example.com", "mailbox_email": "resident@example.com", "token_env": "MAIL_TOKEN", "grants": ["read", "draft", "send", "flags"]},
-                                                  "other": {"provider": "gmail", "address": "other@example.com", "mailbox_email": "other@example.com", "token_env": "OTHER_TOKEN", "grants": ["read"]}}}))
+    config.write_text(json.dumps({"accounts": {
+        "liora": {"provider": "gmail", "address": "resident@example.com", "mailbox_email": "resident@example.com", "token_env": "MAIL_TOKEN",
+                  "owner_resident_id": "liora-gutterstar",
+                  "resident_grants": {"liora-gutterstar": ["read", "draft", "send", "flags"]}},
+        "other": {"provider": "gmail", "address": "other@example.com", "mailbox_email": "other@example.com", "token_env": "OTHER_TOKEN",
+                  "owner_resident_id": "bob",
+                  "resident_grants": {"bob": ["read"]}},
+    }}))
     fake = FakeProvider()
-    service = Mailroom(tmp_path / "state", config, provider_factory=lambda cfg: fake)
+    service = Mailroom(tmp_path / "state", config, principal_id="liora-gutterstar", provider_factory=lambda cfg: fake)
     return service, fake, config
 
 
@@ -57,7 +63,7 @@ def test_browse_continuation_bookmark_and_no_implicit_read(setup_mail, tmp_path)
     assert first["text"] == "hello"
     assert first["coverage"] == "partially displayed"
     mark = service.bookmark("liora", first["next_cursor"], "letter")
-    reopened = Mailroom(tmp_path / "state", config, provider_factory=lambda cfg: fake)
+    reopened = Mailroom(tmp_path / "state", config, principal_id="liora-gutterstar", provider_factory=lambda cfg: fake)
     assert reopened.bookmarks("liora")[0]["id"] == mark["id"]
     continuation = reopened.open("liora", reopened.bookmarks("liora")[0]["token"], page_chars=6)
     assert continuation["text"] == " there"
@@ -74,7 +80,7 @@ def test_message_change_and_account_scope_rejected(setup_mail):
     fake.messages["0"]["text"] = "different text"
     with pytest.raises(MailError, match="changed"):
         service.open("liora", next_cursor)
-    with pytest.raises(MailError, match="another account"):
+    with pytest.raises(MailError, match="unavailable"):
         service.open("other", token)
 
 
@@ -83,7 +89,7 @@ def test_flags_and_grants(setup_mail):
     token = service.browse("liora")["items"][0]["open_token"]
     service.flag("liora", token, False)
     assert fake.messages["0"]["unread"] is False
-    with pytest.raises(MailError, match="does not grant"):
+    with pytest.raises(MailError, match="unavailable"):
         service.flag("other", token, True)
 
 
@@ -125,6 +131,47 @@ def test_config_change_invalidates_navigation_and_draft(setup_mail):
         service.send("liora", draft["id"], draft["revision"])
 
 
+def test_shared_mailbox_grants_and_local_state_are_resident_scoped(setup_mail, tmp_path):
+    service, fake, config = setup_mail
+    values = json.loads(config.read_text())
+    values["accounts"]["liora"]["resident_grants"]["palim"] = ["read", "draft"]
+    config.write_text(json.dumps(values))
+
+    token = service.browse("liora")["items"][0]["open_token"]
+    bookmark = service.bookmark("liora", token, "Liora's return point")
+    liora_draft = service.draft("liora", "friend@example.com", "Private draft", "Liora's text")
+    palim = Mailroom(tmp_path / "state", config, principal_id="palim", provider_factory=lambda cfg: fake)
+
+    assert [item["id"] for item in palim.accounts()] == ["liora"]
+    assert palim.bookmarks("liora") == []
+    assert palim.drafts("liora") == []
+    assert service.bookmarks("liora")[0]["id"] == bookmark["id"]
+    with pytest.raises(MailError, match="another resident"):
+        palim.open("liora", token)
+    with pytest.raises(MailError, match="Draft unavailable"):
+        palim.inspect_draft("liora", liora_draft["id"])
+    with pytest.raises(MailError, match="stale or submission was already attempted"):
+        palim.edit_draft("liora", liora_draft["id"], liora_draft["revision"],
+                         "friend@example.com", "Changed", "Palim cannot rewrite this")
+
+    palim_draft = palim.draft("liora", "friend@example.com", "Palim's draft", "Palim's text")
+    assert [item["id"] for item in service.drafts("liora")] == [liora_draft["id"]]
+    assert [item["id"] for item in palim.drafts("liora")] == [palim_draft["id"]]
+    with pytest.raises(MailError, match="Draft unavailable"):
+        service.inspect_draft("liora", palim_draft["id"])
+
+
+def test_unauthorized_mailbox_is_denied_before_provider_lookup(setup_mail, monkeypatch):
+    service, _, _ = setup_mail
+
+    def should_not_contact_provider(_config):
+        pytest.fail("Unauthorized mailbox reached its provider")
+
+    monkeypatch.setattr(service, "provider_factory", should_not_contact_provider)
+    with pytest.raises(MailError, match="Account unavailable"):
+        service.folders("other")
+
+
 def test_message_headers_and_body():
     raw = compose({"from": "one@example.com", "to": "two@example.com", "subject": "Hi", "text": "hello",
                    "in_reply_to": "<parent@example.com>", "references": "<parent@example.com>", "message_id": "<child@example.com>"})
@@ -140,16 +187,27 @@ def test_mcp_tools_wire_browse_read_draft_and_permissions(tmp_path, monkeypatch)
     from vestigia_mcp.server import create_server
     import vestigia_mcp.mail.service as service_module
     config = tmp_path / "mail.json"
-    config.write_text(json.dumps({"accounts": {"test": {"provider": "gmail", "address": "resident@example.com", "mailbox_email": "resident@example.com", "token_env": "TEST_TOKEN", "grants": ["read", "draft"]}}}))
+    config.write_text(json.dumps({"accounts": {"test": {
+        "provider": "gmail", "address": "resident@example.com", "mailbox_email": "resident@example.com", "token_env": "TEST_TOKEN",
+        "owner_resident_id": "liora-gutterstar",
+        "resident_grants": {"liora-gutterstar": ["read", "draft"]},
+    }}}))
     fake = FakeProvider()
     monkeypatch.setattr(service_module, "Gmail", lambda config: fake)
     server = create_server(Settings(live_archive_root=None, snapshot_archive_root=None,
-                                    state_dir=tmp_path / "state", deployment_id="test", mail_config_file=config))
+                                    state_dir=tmp_path / "state", deployment_id="test", mail_config_file=config,
+                                    mail_principal_id="liora-gutterstar"))
 
     async def exercise():
         async with Client(server) as client:
             listed = await client.list_tools()
             assert {"mail.accounts", "mail.folders", "mail.browse", "mail.read", "mail.draft", "mail.send"}.issubset({tool.name for tool in listed.tools})
+            browse_contract = next(tool.model_dump(by_alias=True, exclude_none=True)
+                                   for tool in listed.tools if tool.name == "mail.browse")
+            assert "principal_id" not in browse_contract["inputSchema"]["properties"]
+            assert "resident_id" not in browse_contract["inputSchema"]["properties"]
+            accounts = await client.call_tool("mail.accounts", {})
+            assert accounts.structured_content["principal_id"] == "liora-gutterstar"
             browse = await client.call_tool("mail.browse", {"account": "test", "limit": 1})
             assert not browse.is_error
             token = browse.structured_content["items"][0]["open_token"]
@@ -162,9 +220,19 @@ def test_mcp_tools_wire_browse_read_draft_and_permissions(tmp_path, monkeypatch)
     asyncio.run(exercise())
 
 
+def test_mailroom_server_requires_deployment_bound_principal(tmp_path):
+    from vestigia_mcp.config import Settings
+    from vestigia_mcp.server import create_server
+
+    with pytest.raises(ValueError, match="MAIL_PRINCIPAL_ID is required"):
+        create_server(Settings(live_archive_root=None, snapshot_archive_root=None,
+                              state_dir=tmp_path / "state", deployment_id="unbound",
+                              mail_config_file=tmp_path / "mail.json"))
+
+
 def test_two_service_instances_submit_only_once(setup_mail, tmp_path):
     service, fake, config = setup_mail
-    second = Mailroom(tmp_path / "state", config, provider_factory=lambda cfg: fake)
+    second = Mailroom(tmp_path / "state", config, principal_id="liora-gutterstar", provider_factory=lambda cfg: fake)
     draft = service.draft("liora", "friend@example.com", "Hi", "Hello")
     service.send("liora", draft["id"], draft["revision"])
     with pytest.raises(MailError, match="already attempted"):
@@ -174,7 +242,7 @@ def test_two_service_instances_submit_only_once(setup_mail, tmp_path):
 
 def test_racing_submissions_only_one_transport_call(setup_mail, tmp_path):
     service, fake, config = setup_mail
-    second = Mailroom(tmp_path / "state", config, provider_factory=lambda cfg: fake)
+    second = Mailroom(tmp_path / "state", config, principal_id="liora-gutterstar", provider_factory=lambda cfg: fake)
     draft = service.draft("liora", "friend@example.com", "Hi", "Hello")
     def submit(room):
         try:
@@ -190,7 +258,7 @@ def test_racing_submissions_only_one_transport_call(setup_mail, tmp_path):
 def test_malformed_grants_do_not_enable_sending(setup_mail):
     service, fake, config = setup_mail
     values = json.loads(config.read_text())
-    values["accounts"]["liora"]["grants"] = "read,draft,send"
+    values["accounts"]["liora"]["resident_grants"]["liora-gutterstar"] = "read,draft,send"
     config.write_text(json.dumps(values))
-    with pytest.raises(MailError, match="grants must be a list"):
+    with pytest.raises(MailError, match="unavailable"):
         service.account("liora", "send")
