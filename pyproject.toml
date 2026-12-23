@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=77.0.3", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vestigia-mcp-server"
+version = "0.10.0.dev0"
+description = "A local-first, consent-gated MCP capability broker for VESTIGIA."
+readme = "README.md"
+license = "MPL-2.0"
+requires-python = ">=3.11"
+authors = [
+    { name = "ThorsDecree" }
+]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
+dependencies = [
+    "mcp>=2.0,<3.0",
+    "Pillow>=10.0",
+    "keyring>=24.3,<27",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "python-dotenv>=1.0",
+]
+
+[project.scripts]
+vestigia-mcp = "vestigia_mcp.cli:main"
+run-porchlight-bridge = "vestigia_mcp.cli:porchlight_bridge_main"
+pair-porchlight = "vestigia_mcp.cli:porchlight_pair_main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+vestigia_mcp = ["dashboard_assets/*.html", "dashboard_assets/*.css", "dashboard_assets/*.js", "dashboard_assets/*.png"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
