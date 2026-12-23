@@ -1,6 +1,6 @@
 # VESTIGIA MCP Server
 
-Experimental opt-in email tools and setup are described in [Mailroom](docs/MAILROOM.md). Mailbox access is deployment-scoped; review the documented isolation and sending limits before use.
+Experimental opt-in email tools and setup are described in [Mailroom](docs/MAILROOM.md). Mailbox access is resident-scoped; [shared HTTP authentication](docs/HTTP_AUTH.md) documents OAuth subject mapping and deployment boundaries.
 
 A local-first, consent-gated capability broker for VESTIGIA deployments.
 

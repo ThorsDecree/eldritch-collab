@@ -140,8 +140,10 @@ def test_shared_mailbox_grants_and_local_state_are_resident_scoped(setup_mail, t
     token = service.browse("liora")["items"][0]["open_token"]
     bookmark = service.bookmark("liora", token, "Liora's return point")
     liora_draft = service.draft("liora", "friend@example.com", "Private draft", "Liora's text")
-    palim = Mailroom(tmp_path / "state", config, principal_id="palim", provider_factory=lambda cfg: fake)
+    palim = service.bind_principal("palim")
 
+    assert service.principal_id == "liora-gutterstar"
+    assert palim.principal_id == "palim"
     assert [item["id"] for item in palim.accounts()] == ["liora"]
     assert palim.bookmarks("liora") == []
     assert palim.drafts("liora") == []

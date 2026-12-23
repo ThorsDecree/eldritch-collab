@@ -8,6 +8,7 @@ import re
 import sqlite3
 import threading
 import uuid
+from copy import copy
 from datetime import datetime, timezone
 from email.utils import make_msgid
 from pathlib import Path
@@ -25,9 +26,11 @@ def digest(value: dict) -> str:
 
 class Mailroom:
     """A resident-bound mailroom with operator-configured mailbox grants."""
-    def __init__(self, state_dir: Path, config_file: Path | None, *, principal_id: str,
+    def __init__(self, state_dir: Path, config_file: Path | None, *, principal_id: str | None,
                  provider_factory=None):
-        if not isinstance(principal_id, str) or not _PRINCIPAL_ID.fullmatch(principal_id):
+        if principal_id is not None and (
+            not isinstance(principal_id, str) or not _PRINCIPAL_ID.fullmatch(principal_id)
+        ):
             raise MailError("Mailroom requires a valid deployment-bound resident principal")
         self.principal_id = principal_id
         self.config_file = config_file
@@ -54,6 +57,16 @@ class Mailroom:
         self.db.execute("CREATE INDEX IF NOT EXISTS mail_bookmarks_owner ON bookmarks(account, principal_id)")
         self.db.execute("CREATE INDEX IF NOT EXISTS mail_drafts_owner ON drafts(account, principal_id)")
         # A draft left in 'sending' after a crash must be inspected, never retried.
+
+    def bind_principal(self, principal_id: str) -> "Mailroom":
+        """Return a request-scoped view sharing storage but never identity state."""
+        if not isinstance(principal_id, str) or not _PRINCIPAL_ID.fullmatch(principal_id):
+            raise MailError("Mailroom requires a valid authenticated resident principal")
+        if principal_id == self.principal_id:
+            return self
+        bound = copy(self)
+        bound.principal_id = principal_id
+        return bound
 
     def config(self) -> dict:
         if self.config_file is None:

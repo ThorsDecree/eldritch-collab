@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import logging
 import os
 import sys
@@ -14,6 +15,9 @@ def validate_mail_principal(environment: dict[str, str], expected: str | None) -
     """Check the static MCP principal against Runtime's trusted resident binding."""
     if not environment.get("VESTIGIA_MCP_MAIL_CONFIG_FILE", "").strip():
         return
+    if environment.get("VESTIGIA_MCP_HTTP_AUTH_CONFIG_FILE", "").strip():
+        # Shared HTTP resolves the resident from each verified OAuth request.
+        return
     configured = environment.get("VESTIGIA_MCP_MAIL_PRINCIPAL_ID", "").strip()
     if not configured:
         raise ValueError("Mail-enabled deployment is missing VESTIGIA_MCP_MAIL_PRINCIPAL_ID")
@@ -22,15 +26,14 @@ def validate_mail_principal(environment: dict[str, str], expected: str | None) -
 
 
 def main() -> None:
-    """Run the local stdio MCP server.
+    """Run MCP over stdio by default or authenticated Streamable HTTP when enabled."""
 
-    Network transports are intentionally deferred until authentication, host/origin
-    restrictions, and deployment-scoped grants are implemented and tested.
-    """
-
-    parser = argparse.ArgumentParser(description="Run the VESTIGIA MCP stdio server")
+    parser = argparse.ArgumentParser(description="Run the VESTIGIA MCP server")
     parser.add_argument("--deployment-env", type=Path, help="Read MCP settings from this deployment file")
     parser.add_argument("--expected-mail-principal-id", help="Verify the mail principal against its Runtime resident")
+    parser.add_argument("--transport", choices=("stdio", "streamable-http"), help="MCP transport; HTTP requires OAuth configuration")
+    parser.add_argument("--host", help="HTTP listener host; remote-facing deployments should use a local TLS proxy")
+    parser.add_argument("--port", type=int, help="Streamable HTTP listener port")
     parser.add_argument("--dashboard-port", help="Enable the localhost metrics dashboard (0 chooses a port)")
     arguments = parser.parse_args()
     if arguments.expected_mail_principal_id is not None and arguments.deployment_env is None:
@@ -45,6 +48,30 @@ def main() -> None:
             if key.startswith("VESTIGIA_MCP_"):
                 del os.environ[key]
         os.environ.update(environment)
+    transport = arguments.transport or os.getenv("VESTIGIA_MCP_TRANSPORT", "stdio").strip() or "stdio"
+    if transport not in {"stdio", "streamable-http"}:
+        parser.error("VESTIGIA_MCP_TRANSPORT must be stdio or streamable-http")
+    host = arguments.host or os.getenv("VESTIGIA_MCP_HTTP_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    http_port_raw = arguments.port if arguments.port is not None else (os.getenv("VESTIGIA_MCP_HTTP_PORT", "8000").strip() or "8000")
+    auth_config_path = os.getenv("VESTIGIA_MCP_HTTP_AUTH_CONFIG_FILE", "").strip()
+    if transport == "streamable-http" and not auth_config_path:
+        parser.error("streamable-http requires VESTIGIA_MCP_HTTP_AUTH_CONFIG_FILE")
+    if transport == "stdio" and auth_config_path:
+        parser.error("VESTIGIA_MCP_HTTP_AUTH_CONFIG_FILE requires the streamable-http transport")
+    if transport == "streamable-http":
+        try:
+            ip = ipaddress.ip_address(host)
+            is_loopback = ip.is_loopback
+        except ValueError:
+            is_loopback = host.lower() == "localhost"
+        if not is_loopback:
+            parser.error("Streamable HTTP must bind to loopback and use a trusted TLS reverse proxy for remote access")
+        try:
+            http_port = int(http_port_raw)
+        except (TypeError, ValueError):
+            parser.error("HTTP port must be an integer from 1 to 65535")
+        if not 1 <= http_port <= 65535:
+            parser.error("HTTP port must be an integer from 1 to 65535")
     port_setting = arguments.dashboard_port
     if port_setting is None:
         port_setting = os.getenv("VESTIGIA_MCP_DASHBOARD_PORT", "").strip() or None
@@ -59,8 +86,22 @@ def main() -> None:
     # The stdio server is constructed at import time. Apply the selected settings first.
     from .server import mcp, process_metrics
 
+    def run_mcp() -> None:
+        if transport == "stdio":
+            mcp.run()
+            return
+        from .http_auth import load_http_auth_config
+
+        auth_config = load_http_auth_config(Path(auth_config_path))
+        mcp.run(
+            transport="streamable-http",
+            host=host,
+            port=http_port,
+            transport_security=auth_config.transport_security(),
+        )
+
     if port_setting is None:
-        mcp.run()
+        run_mcp()
         return
 
     from .dashboard import serve_dashboard
@@ -77,7 +118,7 @@ def main() -> None:
             mcp.middleware.append(observe)
         try:
             print(f"VESTIGIA MCP dashboard: {url}", file=sys.stderr, flush=True)
-            mcp.run()
+            run_mcp()
         finally:
             if not already_observing:
                 mcp.middleware.remove(observe)

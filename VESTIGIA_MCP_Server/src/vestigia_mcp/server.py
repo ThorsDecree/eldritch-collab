@@ -10,6 +10,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, TypeVar
 
 from mcp.server import MCPServer
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 
@@ -28,6 +30,12 @@ from .health import (
     registry_status as inspect_registry_status,
     source_clock,
 )
+from .http_auth import (
+    AuthenticatedPrincipal,
+    OAuthIntrospectionVerifier,
+    load_http_auth_config,
+    principal_from_access_token,
+)
 from .gametable import GameTableError, GameTableStore
 from .gramophone import GramophoneService
 from .identity import system_identity as build_system_identity
@@ -35,7 +43,7 @@ from .lanternslide import LanternslideService
 from .mounts import MountRegistry
 from .mail.providers import MailError
 from .mail.service import Mailroom
-from .policy import DEFAULT_CAPABILITIES, PolicyDenied, PolicyEngine
+from .policy import DEFAULT_CAPABILITIES, Decision, PolicyDenied, PolicyEngine
 from .porchlight import build_snapshot
 from .porchlight_share import PorchlightShareRequest, PorchlightShareService
 from .runtime_registry import RuntimeRegistry
@@ -106,6 +114,11 @@ def create_server(
     activity_metrics: DashboardMetrics | None = None,
 ) -> MCPServer:
     settings = settings or Settings.from_env()
+    http_auth_config = (
+        load_http_auth_config(settings.http_auth_config_file)
+        if settings.http_auth_config_file is not None
+        else None
+    )
     if activity_metrics is None:
         activity_metrics = DashboardMetrics(settings.deployment_id)
     activity_metrics.bind(settings.deployment_id)
@@ -116,6 +129,7 @@ def create_server(
             if (settings.gametable_enabled or not capability.name.startswith("game."))
             and (settings.activity_map_enabled or capability.name != "house.activity_map")
             and (settings.mail_config_file is not None or not capability.name.startswith("mail."))
+            and (http_auth_config is not None or capability.name != "auth.identity")
         )
     )
     ledger = AuditLedger(settings.state_dir, settings.deployment_id)
@@ -162,7 +176,7 @@ def create_server(
     )
     sense_registry = SenseOrganRegistry()
     receipt_garden = ReceiptGarden(settings.state_dir, settings.deployment_id)
-    if settings.mail_config_file and not settings.mail_principal_id:
+    if settings.mail_config_file and not settings.mail_principal_id and http_auth_config is None:
         raise ValueError("VESTIGIA_MCP_MAIL_PRINCIPAL_ID is required when Mailroom is enabled")
     mailroom = (Mailroom(settings.state_dir / "mailroom", settings.mail_config_file,
                          principal_id=settings.mail_principal_id)
@@ -192,6 +206,17 @@ def create_server(
             "whole-tree comparison. Text search is literal evidence retrieval, not semantic "
                 "similarity. Mailroom access is bound to an operator-configured resident "
                 "principal; tool arguments cannot switch residents."
+        ),
+        token_verifier=OAuthIntrospectionVerifier(http_auth_config) if http_auth_config else None,
+        auth=(
+            AuthSettings(
+                issuer_url=http_auth_config.issuer_url,
+                resource_server_url=http_auth_config.resource_server_url,
+                required_scopes=list(http_auth_config.required_scopes),
+                validate_token_resource=True,
+            )
+            if http_auth_config
+            else None
         ),
     )
     if settings.activity_map_enabled:
@@ -248,6 +273,32 @@ def create_server(
     def gramophone_service() -> GramophoneService:
         return GramophoneService(source_for("live"), settings.state_dir, settings.gramophone_prefix)
 
+    def require_external_principal_capability(
+        capability_name: str,
+        arguments: dict[str, Any],
+        *,
+        request_id: str | None = None,
+    ) -> str | None:
+        if http_auth_config is None:
+            return None
+        principal = principal_from_access_token(get_access_token())
+        if principal is None:
+            raise ToolError("Authenticated principal is unavailable for this request")
+        capability_record = policy.capability(capability_name)
+        if capability_record is not None and not principal.allows(capability_name):
+            event = ledger.record(
+                capability_record,
+                arguments,
+                "denied",
+                decision=Decision.DENY,
+                request_id=request_id,
+                actor_principal_id=principal.principal_id,
+                detail="principal_capability_denied",
+            )
+            receipt_garden.record_audit_event(event)
+            raise ToolError("Capability is not granted to this authenticated principal")
+        return principal.principal_id
+
     def guarded(
         capability_name: str,
         arguments: dict[str, Any],
@@ -256,6 +307,9 @@ def create_server(
         request_id: str | None = None,
         actor_principal_id: str | None = None,
     ) -> T:
+        actor_principal_id = require_external_principal_capability(
+            capability_name, arguments, request_id=request_id
+        ) or actor_principal_id
         try:
             capability = policy.require_allowed(capability_name)
         except PolicyDenied as exc:
@@ -305,7 +359,15 @@ def create_server(
     def mail_service() -> Mailroom:
         if mailroom is None:
             raise MailError("Mailroom is disabled; configure VESTIGIA_MCP_MAIL_CONFIG_FILE")
-        return mailroom
+        principal = (
+            principal_from_access_token(get_access_token())
+            if http_auth_config is not None
+            else None
+        )
+        principal_id = principal.principal_id if principal is not None else settings.mail_principal_id
+        if principal_id is None:
+            raise MailError("Authenticated resident principal is unavailable")
+        return mailroom.bind_principal(principal_id)
 
     def mail_guarded(capability_name: str, arguments: dict[str, Any], operation: Callable[[], T]) -> T:
         return guarded(capability_name, arguments, operation,
@@ -369,6 +431,22 @@ def create_server(
             """Send only with the configured send grant and the exact reviewed draft revision. An unknown outcome is never retried automatically."""
             args = {"account": account, "draft_id": draft_id, "revision": revision}
             return mail_guarded("mail.send", args, lambda: mail_service().send(account, draft_id, revision))
+
+    if http_auth_config is not None:
+        @server.tool(name="auth.identity", title="Inspect authenticated identity", annotations=READ_ONLY_ANNOTATIONS)
+        def auth_identity() -> dict[str, object]:
+            """Show the stable VESTIGIA principal and capability ceiling for this connection."""
+            principal = principal_from_access_token(get_access_token())
+            if principal is None:
+                raise ToolError("Authenticated principal is unavailable for this request")
+            return guarded(
+                "auth.identity",
+                {},
+                lambda: {
+                    "principal_id": principal.principal_id,
+                    "capabilities": sorted(principal.capabilities),
+                },
+            )
 
     def browse_policy_scope(capability_name: str) -> str:
         capability = policy.capability(capability_name)
@@ -3120,6 +3198,9 @@ def create_server(
 
     def manifest_resource(source_name: str) -> str:
         try:
+            actor_principal_id = require_external_principal_capability(
+                "archive.read_text", {"source": source_name, "path": "manifest.md", "via": "resource"}
+            )
             capability = policy.require_allowed("archive.read_text")
             content = source_for(source_name).read_text(
                 "manifest.md",
@@ -3129,9 +3210,10 @@ def create_server(
                 capability,
                 {"source": source_name, "path": "manifest.md", "via": "resource"},
                 "ok",
+                actor_principal_id=actor_principal_id,
             )
             return content
-        except (PolicyDenied, ArchiveError) as exc:
+        except (PolicyDenied, ArchiveError, ToolError) as exc:
             raise ResourceError(str(exc)) from exc
 
     @server.resource("vestigia://archive/live/manifest")

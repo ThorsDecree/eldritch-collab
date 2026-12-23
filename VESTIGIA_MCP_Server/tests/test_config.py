@@ -68,6 +68,14 @@ def test_mail_principal_setting_is_read_from_deployment_environment(monkeypatch)
     assert Settings.from_env().mail_principal_id == "liora-gutterstar"
 
 
+def test_http_auth_configuration_is_opt_in(monkeypatch) -> None:
+    monkeypatch.delenv("VESTIGIA_MCP_HTTP_AUTH_CONFIG_FILE", raising=False)
+    assert Settings.from_env().http_auth_config_file is None
+
+    monkeypatch.setenv("VESTIGIA_MCP_HTTP_AUTH_CONFIG_FILE", "/private/http-auth.json")
+    assert Settings.from_env().http_auth_config_file == Path("/private/http-auth.json")
+
+
 def test_porchlight_bridge_settings_are_bounded_and_explicit(monkeypatch) -> None:
     monkeypatch.setenv("VESTIGIA_MCP_PORCHLIGHT_BRIDGE_HOST", "127.0.0.1")
     monkeypatch.setenv("VESTIGIA_MCP_PORCHLIGHT_BRIDGE_PORT", "9123")

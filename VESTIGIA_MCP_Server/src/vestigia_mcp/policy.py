@@ -25,6 +25,7 @@ class Capability:
 
 
 DEFAULT_CAPABILITIES: tuple[Capability, ...] = (
+    Capability("auth.identity", EffectClass.PERCEIVE, Decision.ALLOW, "Inspect the authenticated principal bound to this request."),
     Capability("mail.accounts", EffectClass.PERCEIVE, Decision.ALLOW, "List configured mail accounts and grants."),
     Capability("mail.folders", EffectClass.PERCEIVE, Decision.ALLOW, "List mailbox folders or labels."),
     Capability("mail.browse", EffectClass.PERCEIVE, Decision.ALLOW, "Browse and search mail."),
