@@ -179,7 +179,8 @@ def create_server(
     if settings.mail_config_file and not settings.mail_principal_id and http_auth_config is None:
         raise ValueError("VESTIGIA_MCP_MAIL_PRINCIPAL_ID is required when Mailroom is enabled")
     mailroom = (Mailroom(settings.state_dir / "mailroom", settings.mail_config_file,
-                         principal_id=settings.mail_principal_id)
+                         principal_id=settings.mail_principal_id,
+                         credential_namespace=settings.deployment_id)
                 if settings.mail_config_file else None)
     gametable = (
         GameTableStore(
@@ -3236,4 +3237,5 @@ mcp = create_server(_default_settings, activity_metrics=process_metrics)
 
 if __name__ == "__main__":
     mcp.run()
+
 

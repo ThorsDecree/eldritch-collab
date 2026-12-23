@@ -28,6 +28,12 @@ def validate_mail_principal(environment: dict[str, str], expected: str | None) -
 def main() -> None:
     """Run MCP over stdio by default or authenticated Streamable HTTP when enabled."""
 
+    if len(sys.argv) > 1 and sys.argv[1] == "mail":
+        from .mail.admin import main as mail_admin_main
+
+        mail_admin_main(sys.argv[2:])
+        return
+
     parser = argparse.ArgumentParser(description="Run the VESTIGIA MCP server")
     parser.add_argument("--deployment-env", type=Path, help="Read MCP settings from this deployment file")
     parser.add_argument("--expected-mail-principal-id", help="Verify the mail principal against its Runtime resident")
@@ -151,4 +157,5 @@ def porchlight_pair_main() -> None:
 
 if __name__ == "__main__":
     main()
+
 

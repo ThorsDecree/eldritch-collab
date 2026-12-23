@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -14,6 +15,7 @@ from email.utils import make_msgid
 from pathlib import Path
 
 from .providers import Gmail, ImapSmtp, MailError, addresses
+from .credentials import CredentialVault
 
 
 _MAIL_GRANTS = frozenset({"read", "draft", "flags", "send"})
@@ -27,14 +29,15 @@ def digest(value: dict) -> str:
 class Mailroom:
     """A resident-bound mailroom with operator-configured mailbox grants."""
     def __init__(self, state_dir: Path, config_file: Path | None, *, principal_id: str | None,
-                 provider_factory=None):
+                 provider_factory=None, credential_vault: CredentialVault | None = None,
+                 credential_namespace: str | None = None):
         if principal_id is not None and (
             not isinstance(principal_id, str) or not _PRINCIPAL_ID.fullmatch(principal_id)
         ):
             raise MailError("Mailroom requires a valid deployment-bound resident principal")
         self.principal_id = principal_id
         self.config_file = config_file
-        self.provider_factory = provider_factory or (lambda config: Gmail(config) if config["provider"] == "gmail" else ImapSmtp(config))
+        self._custom_provider_factory = provider_factory
         self.lock = threading.RLock()
         state_dir.mkdir(parents=True, exist_ok=True)
         if os.name != "nt":
@@ -42,6 +45,12 @@ class Mailroom:
         self.db = sqlite3.connect(state_dir / "mailroom.sqlite3", timeout=30, check_same_thread=False)
         if os.name != "nt":
             (state_dir / "mailroom.sqlite3").chmod(0o600)
+        self.credential_vault = credential_vault or CredentialVault(
+            state_dir / "credentials.json",
+            credential_namespace or os.getenv("VESTIGIA_MCP_DEPLOYMENT_ID", "local-desktop").strip() or "local-desktop",
+        )
+        self._provider_lock = threading.RLock()
+        self._provider_cache: dict[tuple[str, str], object] = {}
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS cursors (id TEXT PRIMARY KEY, state TEXT NOT NULL);
@@ -68,6 +77,17 @@ class Mailroom:
         bound.principal_id = principal_id
         return bound
 
+    @property
+    def provider_factory(self):
+        return self._custom_provider_factory
+
+    @provider_factory.setter
+    def provider_factory(self, value) -> None:
+        self._custom_provider_factory = value
+        if hasattr(self, "_provider_cache"):
+            with self._provider_lock:
+                self._provider_cache.clear()
+
     def config(self) -> dict:
         if self.config_file is None:
             return {}
@@ -91,6 +111,28 @@ class Mailroom:
                 raise MailError("Account access policy is unavailable")
         return residents.get(self.principal_id, [])
 
+    def _provider(self, account_name: str, config: dict):
+        if self._custom_provider_factory is not None:
+            return self._custom_provider_factory(config)
+        key = (account_name, digest(config))
+        with self._provider_lock:
+            provider = self._provider_cache.get(key)
+            if provider is None:
+                factory = Gmail if config["provider"] == "gmail" else ImapSmtp
+                parameters = inspect.signature(factory).parameters.values()
+                supports_vault = any(
+                    item.name == "credential_vault" or item.kind == inspect.Parameter.VAR_KEYWORD
+                    for item in parameters
+                )
+                provider = (factory(config, credential_vault=self.credential_vault)
+                            if supports_vault else factory(config))
+                # Discard stale instances for the same account. This also drops cached
+                # access tokens after a grant, revocation, or credential generation change.
+                for stale_key in [item for item in self._provider_cache if item[0] == account_name]:
+                    self._provider_cache.pop(stale_key, None)
+                self._provider_cache[key] = provider
+            return provider
+
     def account(self, name: str, grant: str) -> dict:
         entry = self.config().get(name)
         if not isinstance(entry, dict):
@@ -100,18 +142,55 @@ class Mailroom:
             raise MailError("Account unavailable")
         if entry.get("provider") not in ("gmail", "imap_smtp"):
             raise MailError("Account configuration is incomplete")
-        required = ["address", "mailbox_email"] if entry["provider"] == "gmail" else ["address", "username", "password_env", "imap_host", "smtp_host"]
+        required = ["address", "mailbox_email"] if entry["provider"] == "gmail" else ["address", "username", "imap_host", "smtp_host"]
         if any(not isinstance(entry.get(key), str) or not entry[key].strip() for key in required):
             raise MailError("Account configuration is incomplete")
+        refs = entry.get("credential_refs", {})
+        if not isinstance(refs, dict) or any(
+            not isinstance(key, str) or key not in {"access_token", "refresh_token", "client_id", "client_secret", "password"}
+            or not isinstance(value, str) or not value
+            for key, value in refs.items()
+        ):
+            raise MailError("Account configuration is incomplete")
         if entry["provider"] == "gmail":
-            static_token = isinstance(entry.get("token_env"), str) and bool(entry["token_env"].strip())
-            refresh_keys = ("refresh_token_env", "client_id_env", "client_secret_env")
-            refresh_values = [entry.get(key) for key in refresh_keys]
-            refresh_configured = any(value is not None for value in refresh_values)
-            refresh_valid = all(isinstance(value, str) and value.strip() for value in refresh_values)
+            static_name = entry.get("token_env")
+            static_reference = refs.get("access_token")
+            static_token = bool(isinstance(static_name, str) and static_name.strip()) or bool(static_reference)
+            if static_name and static_reference:
+                raise MailError("Gmail credential configuration is ambiguous")
+            refresh_keys = (("refresh_token_env", "refresh_token"),
+                            ("client_id_env", "client_id"),
+                            ("client_secret_env", "client_secret"))
+            refresh_values = []
+            for env_key, ref_key in refresh_keys:
+                env_value, ref_value = entry.get(env_key), refs.get(ref_key)
+                if env_value and ref_value:
+                    raise MailError("Gmail credential configuration is ambiguous")
+                refresh_values.append(bool(isinstance(env_value, str) and env_value.strip()) or bool(ref_value))
+            refresh_configured = any(refresh_values)
+            refresh_valid = all(refresh_values)
             if static_token == refresh_valid or (refresh_configured and not refresh_valid):
-                raise MailError("Gmail must configure either token_env or all three OAuth refresh environment names")
+                raise MailError("Gmail must configure either one access token or all three OAuth refresh credentials")
+        else:
+            password_env = entry.get("password_env")
+            password_ref = refs.get("password")
+            if bool(password_env) == bool(password_ref) or (password_env and not isinstance(password_env, str)):
+                raise MailError("IMAP/SMTP must configure exactly one password credential")
         return entry
+
+    def _route_digest(self, entry: dict) -> str:
+        """Bind local IDs to this resident's grant plus mailbox credential generation."""
+        material = {key: value for key, value in entry.items()
+                    if key not in {"resident_grants", "resident_access_epochs", "access_epoch"}}
+        residents = entry.get("resident_grants", {})
+        epochs = entry.get("resident_access_epochs", {})
+        material["active_principal_id"] = self.principal_id
+        material["active_resident_grants"] = residents.get(self.principal_id, []) if isinstance(residents, dict) else []
+        material["active_resident_access_epoch"] = (
+            epochs.get(self.principal_id, entry.get("access_epoch", 0)) if isinstance(epochs, dict)
+            else entry.get("access_epoch", 0)
+        )
+        return digest(material)
 
     def accounts(self) -> list:
         visible = []
@@ -131,7 +210,7 @@ class Mailroom:
         return visible
 
     def folders(self, account: str) -> list:
-        return self.provider_factory(self.account(account, "read")).folders()
+        return self._provider(account, self.account(account, "read")).folders()
 
     def thread(self, account: str, token: str, offset: int = 0, limit: int = 10) -> dict:
         cfg = self.account(account, "read")
@@ -140,7 +219,7 @@ class Mailroom:
             raise MailError("Invalid message reference")
         if not 1 <= limit <= 50 or offset < 0:
             raise MailError("Invalid thread range")
-        provider = self.provider_factory(cfg)
+        provider = self._provider(account, cfg)
         message = provider.read(state["folder"], state["locator"])
         if not hasattr(provider, "thread_messages") or not message.get("thread_id"):
             raise MailError("This provider does not expose thread browsing")
@@ -159,7 +238,7 @@ class Mailroom:
     def store_cursor(self, state: dict) -> str:
         token = uuid.uuid4().hex
         state = {**state, "principal_id": self.principal_id,
-                 "config_digest": digest(self.account(state["account"], "read"))}
+                 "config_digest": self._route_digest(self.account(state["account"], "read"))}
         with self.lock, self.db:
             self.db.execute("INSERT INTO cursors VALUES (?, ?)", (token, json.dumps(state)))
         return token
@@ -172,7 +251,7 @@ class Mailroom:
         state = json.loads(row[0])
         if state.get("principal_id") != self.principal_id:
             raise MailError("Navigation cursor belongs to another resident")
-        if state.get("config_digest") != digest(self.account(state["account"], "read")):
+        if state.get("config_digest") != self._route_digest(self.account(state["account"], "read")):
             raise MailError("Mailbox configuration changed; start a new browse")
         return state
 
@@ -190,7 +269,7 @@ class Mailroom:
             if saved.get("kind") != "browse" or saved.get("account") != account or saved.get("folder") != folder or saved.get("query") != query or saved.get("limit") != limit:
                 raise MailError("Cursor belongs to another browse")
             provider_cursor = saved["provider_cursor"]
-        provider = self.provider_factory(cfg)
+        provider = self._provider(account, cfg)
         entries, nxt = provider.list_page(folder, query, limit, provider_cursor)
         items = []
         for locator in entries:
@@ -220,7 +299,7 @@ class Mailroom:
             expected = None
         if not 1 <= page_chars <= 16000 or offset < 0:
             raise MailError("Invalid page range")
-        message = self.provider_factory(cfg).read(state["folder"], state["locator"])
+        message = self._provider(account, cfg).read(state["folder"], state["locator"])
         content = message.pop("text", "")
         content_digest = digest({"text": content})
         if expected and expected != content_digest:
@@ -239,7 +318,7 @@ class Mailroom:
         state = self.cursor(token)
         if state.get("account") != account or state.get("kind") != "message":
             raise MailError("Message reference belongs to another account or operation")
-        self.provider_factory(cfg).set_unread(state["folder"], state["locator"], unread)
+        self._provider(account, cfg).set_unread(state["folder"], state["locator"], unread)
         return {"status": "updated", "unread": unread}
 
     def bookmark(self, account: str, token: str, name: str) -> dict:
@@ -258,14 +337,22 @@ class Mailroom:
         with self.lock:
             rows = self.db.execute("SELECT id,state FROM bookmarks WHERE account=? AND principal_id=?",
                                    (account, self.principal_id)).fetchall()
-        return [{"id": item[0], **json.loads(item[1])} for item in rows]
+        visible = []
+        for item in rows:
+            bookmark = json.loads(item[1])
+            try:
+                self.cursor(bookmark["token"])
+            except (MailError, KeyError):
+                continue
+            visible.append({"id": item[0], **bookmark})
+        return visible
 
     def draft(self, account: str, to: str, subject: str, text: str, cc: str = "", reply_token: str | None = None) -> dict:
         cfg = self.account(account, "draft")
         if not to or not subject or len(text) > 100_000 or any("\n" in v or "\r" in v for v in (to, cc, subject)):
             raise MailError("Invalid draft fields")
         draft = {"from": cfg["address"], "to": to, "cc": cc, "subject": subject, "text": text,
-                 "message_id": make_msgid(), "config_digest": digest(cfg)}
+                 "message_id": make_msgid(), "config_digest": self._route_digest(cfg)}
         if not addresses(draft):
             raise MailError("Draft requires at least one recipient")
         if reply_token:
@@ -273,7 +360,7 @@ class Mailroom:
             if state.get("account") != account or state.get("kind") != "message":
                 raise MailError("Invalid reply reference")
             self.account(account, "read")
-            original = self.provider_factory(cfg).read(state["folder"], state["locator"])
+            original = self._provider(account, cfg).read(state["folder"], state["locator"])
             mid = original.get("message_id")
             if not mid or "\n" in mid or "\r" in mid:
                 raise MailError("Original message has no usable Message-ID")
@@ -287,21 +374,26 @@ class Mailroom:
         return {"id": draft_id, "revision": revision, "status": "draft", "draft": draft}
 
     def inspect_draft(self, account: str, draft_id: str) -> dict:
-        self.account(account, "draft")
+        cfg = self.account(account, "draft")
         with self.lock:
             row = self.db.execute("SELECT data,digest,status,receipt FROM drafts WHERE id=? AND account=? AND principal_id=?",
                                   (draft_id, account, self.principal_id)).fetchone()
         if not row:
             raise MailError("Draft unavailable")
-        return {"id": draft_id, "draft": json.loads(row[0]), "revision": row[1], "status": row[2],
+        draft = json.loads(row[0])
+        if draft.get("config_digest") != self._route_digest(cfg):
+            raise MailError("Mailbox authorization changed; draft route is stale")
+        return {"id": draft_id, "draft": draft, "revision": row[1], "status": row[2],
                 "receipt": json.loads(row[3]) if row[3] else None}
 
     def drafts(self, account: str) -> list:
-        self.account(account, "draft")
+        cfg = self.account(account, "draft")
         with self.lock:
-            rows = self.db.execute("SELECT id,digest,status FROM drafts WHERE account=? AND principal_id=? ORDER BY rowid DESC LIMIT 100",
+            rows = self.db.execute("SELECT id,data,digest,status FROM drafts WHERE account=? AND principal_id=? ORDER BY rowid DESC LIMIT 100",
                                    (account, self.principal_id)).fetchall()
-        return [{"id": row[0], "revision": row[1], "status": row[2]} for row in rows]
+        current = self._route_digest(cfg)
+        return [{"id": row[0], "revision": row[2], "status": row[3]} for row in rows
+                if json.loads(row[1]).get("config_digest") == current]
 
     def edit_draft(self, account: str, draft_id: str, revision: str, to: str, subject: str, text: str, cc: str = "") -> dict:
         cfg = self.account(account, "draft")
@@ -313,7 +405,7 @@ class Mailroom:
             if not row or row[1] != revision or row[2] != "draft":
                 raise MailError("Draft revision is stale or submission was already attempted")
             draft = json.loads(row[0])
-            if draft["config_digest"] != digest(cfg):
+            if draft["config_digest"] != self._route_digest(cfg):
                 raise MailError("Mailbox configuration changed; create a new draft")
             draft.update(to=to, subject=subject, text=text, cc=cc)
             if not addresses(draft):
@@ -330,14 +422,14 @@ class Mailroom:
                                   (draft_id, account, self.principal_id)).fetchone()
             if not row or row[1] != revision or row[2] != "draft":
                 raise MailError("Draft revision is stale or submission was already attempted")
-            if json.loads(row[0])["config_digest"] != digest(cfg):
+            if json.loads(row[0])["config_digest"] != self._route_digest(cfg):
                 raise MailError("Mailbox configuration changed; create a new draft")
             changed = self.db.execute("UPDATE drafts SET status='sending' WHERE id=? AND account=? AND principal_id=? AND digest=? AND status='draft'",
                                       (draft_id, account, self.principal_id, revision)).rowcount
             if changed != 1:
                 raise MailError("Draft submission was already attempted")
         try:
-            result = self.provider_factory(cfg).send(json.loads(row[0]))
+            result = self._provider(account, cfg).send(json.loads(row[0]))
         except Exception as exc:
             with self.lock, self.db:
                 self.db.execute("UPDATE drafts SET status='unknown' WHERE id=? AND account=?", (draft_id, account))
@@ -348,3 +440,4 @@ class Mailroom:
             self.db.execute("UPDATE drafts SET status='sent',receipt=? WHERE id=? AND account=? AND principal_id=?",
                             (json.dumps(receipt), draft_id, account, self.principal_id))
         return {"id": draft_id, "revision": revision, "receipt": receipt}
+

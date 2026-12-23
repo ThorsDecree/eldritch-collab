@@ -12,9 +12,39 @@ The grants remain operator-configured. A caller may invoke every action granted 
 
 Mail data may be sent to the model when a resident reads it, subject to the Runtime's provider configuration. The local SQLite database contains plaintext drafts, recipients, return points, and submission receipts. Protect its directory and backups with appropriate filesystem permissions and don't publish them or put tokens in the Archive. Mail content is not automatically imported into the Archive. Audit records contain argument hashes, not the raw arguments; a hash is not proof of delivery.
 
-## Configuration
+## Provisioning and credentials
 
-Set `VESTIGIA_MCP_MAIL_CONFIG_FILE` in the operator-owned deployment environment file outside the repository. For private Runtime stdio, also set `VESTIGIA_MCP_MAIL_PRINCIPAL_ID` to the exact stable lowercase resident ID from that Runtime home. For shared HTTP, set `VESTIGIA_MCP_HTTP_AUTH_CONFIG_FILE` and configure its OAuth subject mapping separately; the token-mapped resident is request-scoped. Start with a read-only test account and add resident grants deliberately. Secrets are named by environment variable; keep values in the host's secret store or otherwise protected environment, never in this JSON.
+Use the one-shot local CLI; it does not start an admin web service. `vestigia-mcp mail enroll gmail` uses Google's Desktop app OAuth flow on a temporary IPv4 loopback listener. The callback state is checked, PKCE uses S256, the listener closes after one response or five minutes, and the CLI verifies the Gmail profile email before storing credentials. It requests `gmail.readonly` by default; `--provider-scopes flags` requests Gmail modify for read-state changes, and `--provider-scopes send` requests Gmail send. Google scopes are the provider's technical ceiling; resident grants remain a separate MCP gate.
+
+```text
+vestigia-mcp mail enroll gmail --account liora --email resident@example.com \
+  --owner-resident-id liora-gutterstar --client-secrets ~/Downloads/desktop-client.json
+vestigia-mcp mail grant liora --resident-id liora-gutterstar --permissions read,draft
+vestigia-mcp mail accounts
+vestigia-mcp mail doctor
+```
+
+The owner ID on enrollment is descriptive. Enrollment creates no resident grant. `grant` is the separate authorization step; the provider must also have the needed Gmail scopes. Re-enroll with `--replace` to replace a connection or request additional Google scopes. Replacement uses a new credential generation, clears existing resident grants for explicit re-authorization, and invalidates existing navigation and draft routes. `revoke ACCOUNT --resident-id RESIDENT` removes a resident grant. `revoke ACCOUNT --credentials` removes the account from this deployment, attempts Google token revocation when applicable, and deletes local credential items; rotate an IMAP/app password with its provider to invalidate it remotely.
+
+Generic IMAP/SMTP enrollment prompts for the password with terminal input hidden, checks TLS authentication to both endpoints without reading or sending mail, then stores the password. The connector supports IMAP SSL and SMTP SSL only.
+
+The default backend is the OS keyring (`keyring` package). The server accepts only native Windows Credential Manager, macOS Keychain, Linux Secret Service, or KDE Wallet backends. It fails closed for file, null, fail, and unknown backends; it never silently stores secrets in a file. Keyring items are isolated by MCP deployment ID, account ID, credential generation, and field. Multiple residents sharing a mailbox use one OS user/keyring and are isolated by MCP's explicit resident grants and per-resident local mail state, not by the OS keyring.
+
+An explicitly selected file credential store can be used on headless hosts:
+
+```text
+vestigia-mcp mail enroll imap --account home --email resident@example.net \
+  --owner-resident-id liora-gutterstar --imap-host imap.example.net --smtp-host smtp.example.net \
+  --store file --allow-plaintext-file
+```
+
+The fallback JSON file is **not encrypted at rest**. On POSIX, the CLI applies mode `0600` to the file and `0700` to its parent directory; on Windows it relies on the current user's inherited directory ACL. Use the OS keyring when available, protect the fallback file and backups, and do not share it across OS accounts. `doctor` reports backend and item availability without revealing credential values.
+
+The account JSON is stored at `VESTIGIA_MCP_MAIL_CONFIG_FILE`, or `~/.vestigia-mcp/mail-accounts.json` for CLI-only use. Set the environment variable in the MCP server deployment to enable Mailroom; the CLI does not change a Runtime or server environment file. Its default credential file path is under the MCP state directory at `mailroom/credentials.json` and is used only for explicit file-store references. Use the same `VESTIGIA_MCP_STATE_DIR` and deployment ID in the CLI and MCP process. Generated account configuration contains credential references, never secret values.
+
+Existing environment-backed configurations (`token_env`, Gmail refresh-token environment names, and `password_env`) remain supported. Treat deployment environment files as secrets. To add a legacy account by hand, keep credential values outside JSON:
+
+Set `VESTIGIA_MCP_MAIL_CONFIG_FILE` in the operator-owned deployment environment file outside the repository. For private Runtime stdio, also set `VESTIGIA_MCP_MAIL_PRINCIPAL_ID` to the exact stable lowercase resident ID from that Runtime home. For shared HTTP, set `VESTIGIA_MCP_HTTP_AUTH_CONFIG_FILE` and configure its OAuth subject mapping separately; the token-mapped resident is request-scoped. Start with a read-only test account and add resident grants deliberately.
 
 ```json
 {
@@ -49,7 +79,7 @@ Set `VESTIGIA_MCP_MAIL_CONFIG_FILE` in the operator-owned deployment environment
 }
 ```
 
-`resident_grants` maps stable resident IDs to separate `read`, `draft`, `flags`, and `send` grants. Mailbox ownership is descriptive; access always comes from the explicit map. `flags` is required to mark read/unread. `send` enables an outward action. Gmail accepts either a short-lived `token_env` for a smoke test, or all three `refresh_token_env`, `client_id_env`, and `client_secret_env` names. With the refresh-token form, the connector obtains an access token from Google's token endpoint and refreshes it when it expires or Gmail returns 401; secret values remain in the host environment and the access token is held only in memory. Interactive OAuth consent setup, refresh-token issuance, and refresh-token storage are still external responsibilities. Use provider-authorized scopes for the chosen actions, including Gmail modify for flags. The Gmail profile email must match `mailbox_email` before messages can be accessed or sent. The `address` value is the desired From header; aliases must be authorized by the provider. Generic IMAP/SMTP uses TLS from connection start, on configurable ports. STARTTLS, OAuth for IMAP/SMTP, and provider-specific auth flows are not implemented.
+`resident_grants` maps stable resident IDs to separate `read`, `draft`, `flags`, and `send` grants. Mailbox ownership is descriptive; access always comes from the explicit map. `flags` is required to mark read/unread. `send` enables an outward action. Gmail accepts either a short-lived `token_env` for a smoke test, all three environment names shown above, or credential references created by the CLI. With refresh credentials, the connector obtains an access token from Google's token endpoint and refreshes it when it expires or Gmail returns 401; access tokens remain in memory. The Gmail profile email must match `mailbox_email` before messages can be accessed or sent. The `address` value is the desired From header; aliases must be authorized by the provider. Generic IMAP/SMTP uses TLS from connection start, on configurable ports. STARTTLS, OAuth for IMAP/SMTP, and provider-specific auth flows are not implemented.
 
 To use Mailroom from Runtime, enable its existing dedicated MCP deployment and use the private-turn `mcp.tools` and `mcp.call` doorway to discover and call `mail.*`. The dedicated stdio deployment file must contain an absolute `VESTIGIA_MCP_MAIL_CONFIG_FILE`, `VESTIGIA_MCP_MAIL_PRINCIPAL_ID`, and credential entries whose names begin `VESTIGIA_MCP_`; the stdio child deliberately does not inherit arbitrary Runtime environment variables. Runtime binds the expected principal from its own configured resident ID, outside model-controlled tool arguments. Shared HTTP deployments use the separate OAuth config described in [HTTP_AUTH.md](HTTP_AUTH.md). Protect deployment files as secrets because they contain credential variable references and account configuration. The isolated state directory remains plaintext and should belong to one deployment. Live Runtime-to-provider behavior has not been tested.
 
@@ -62,8 +92,9 @@ To use Mailroom from Runtime, enable its existing dedicated MCP deployment and u
 5. `mail.draft` creates a **local** draft, or lists, inspects, or edits it with an exact revision. Drafts are not synchronized to the provider's Drafts folder. For replies, supply the original message's `open_token`, a recipient, and subject; reply headers and Gmail thread ID are taken from that message. Review recipients, subject, body, and revision.
 6. If the account has a `send` grant, `mail.send` accepts the draft ID and exact revision. A submission is attempted at most once for that local draft. A successful receipt means the provider accepted the submission, not that the recipient received it. An exception or interrupted process can leave `unknown` or `sending`; check the provider's Sent folder and reconcile manually. Do not recreate and resend blindly.
 
-The service cannot guarantee stable results if providers change messages or ordering during a browse. Bookmarks and cursors are navigation aids, not credentials or proof of message ownership. The provider remains authoritative for mail state.
+The service cannot guarantee stable results if providers change messages or ordering during a browse. Bookmarks and cursors are navigation aids, not credentials or proof of message ownership. The provider remains authoritative for mail state. Optional email bells should be scheduled by the Runtime against these resident-gated read tools; the MCP server does not run a permanent mail poller or push inbox contents to residents.
 
 ## Validation and limits
 
-Automated tests use fake providers and mocked Gmail/IMAP interactions. They cover resident grant checks, cross-resident cursor/draft/bookmark isolation, and Runtime-to-MCP principal binding. They do not establish live Google OAuth refresh, SMTP delivery, provider-specific folder behavior, OS-level isolation among local processes, or recovery across all real server failures. Test each provider with a dedicated mailbox, then test permissions, paging, reply threading, flag changes, failure/restart, and actual send/receive before production use.
+Automated tests use fake providers and mocked Gmail/IMAP interactions. They cover resident grant checks, cross-resident cursor/draft/bookmark isolation, credential-reference redaction, callback state/expiry, and Runtime-to-MCP principal binding. They do not establish live Google OAuth consent, SMTP delivery, provider-specific folder behavior, OS-level isolation among local processes, or recovery across all real server failures. Test each provider with a dedicated mailbox, then test permissions, paging, reply threading, flag changes, failure/restart, and actual send/receive before production use.
+

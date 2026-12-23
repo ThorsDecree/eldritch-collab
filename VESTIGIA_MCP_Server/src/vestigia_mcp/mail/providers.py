@@ -101,29 +101,57 @@ def imap_search(query: str) -> list[str]:
 
 
 class Gmail:
-    def __init__(self, config: dict):
+    def __init__(self, config: dict, *, credential_vault=None, credential_values: dict[str, str] | None = None):
         self.config = config
+        self.credential_vault = credential_vault
+        self.credential_values = credential_values or {}
         self.verified = False
         self._oauth_lock = threading.Lock()
         self._cached_access_token = ""
         self._access_token_expires_at = 0.0
 
     def _uses_refresh_token(self) -> bool:
-        return all(self.config.get(key) for key in (
-            "refresh_token_env", "client_id_env", "client_secret_env"
-        ))
+        refs = self.config.get("credential_refs", {})
+        configured = []
+        for field, env_key in (("refresh_token", "refresh_token_env"),
+                               ("client_id", "client_id_env"),
+                               ("client_secret", "client_secret_env")):
+            env_name = self.config.get(env_key)
+            reference = refs.get(field) if isinstance(refs, dict) else None
+            if bool(env_name) == bool(reference):
+                return False
+            configured.append(bool(env_name or reference))
+        return all(configured)
+
+    def _credential(self, field: str, env_key: str) -> str:
+        if field in self.credential_values:
+            value = self.credential_values[field]
+            if isinstance(value, str) and value:
+                return value
+        refs = self.config.get("credential_refs", {})
+        reference = refs.get(field) if isinstance(refs, dict) else None
+        env_name = self.config.get(env_key)
+        if reference and env_name:
+            raise MailError("Mail credential configuration is ambiguous")
+        if reference:
+            if self.credential_vault is None:
+                raise MailError("Mail credential store is unavailable")
+            return self.credential_vault.get(reference)
+        if isinstance(env_name, str) and env_name.strip():
+            return secret(env_name)
+        raise MailError("Mail credential configuration is incomplete")
 
     def _access_token(self, *, refresh: bool = False) -> str:
         if not self._uses_refresh_token():
-            return secret(self.config["token_env"])
+            return self._credential("access_token", "token_env")
         with self._oauth_lock:
             now = time.monotonic()
             if not refresh and self._cached_access_token and now < self._access_token_expires_at:
                 return self._cached_access_token
             form = urllib.parse.urlencode({
-                "client_id": secret(self.config["client_id_env"]),
-                "client_secret": secret(self.config["client_secret_env"]),
-                "refresh_token": secret(self.config["refresh_token_env"]),
+                "client_id": self._credential("client_id", "client_id_env"),
+                "client_secret": self._credential("client_secret", "client_secret_env"),
+                "refresh_token": self._credential("refresh_token", "refresh_token_env"),
                 "grant_type": "refresh_token",
             }).encode("ascii")
             req = urllib.request.Request(
@@ -227,14 +255,50 @@ class Gmail:
 
 
 class ImapSmtp:
-    def __init__(self, config: dict):
+    def __init__(self, config: dict, *, credential_vault=None, credential_values: dict[str, str] | None = None):
         self.config = config
+        self.credential_vault = credential_vault
+        self.credential_values = credential_values or {}
+
+    def _password(self) -> str:
+        if isinstance(self.credential_values.get("password"), str) and self.credential_values["password"]:
+            return self.credential_values["password"]
+        refs = self.config.get("credential_refs", {})
+        reference = refs.get("password") if isinstance(refs, dict) else None
+        env_name = self.config.get("password_env")
+        if reference and env_name:
+            raise MailError("Mail credential configuration is ambiguous")
+        if reference:
+            if self.credential_vault is None:
+                raise MailError("Mail credential store is unavailable")
+            return self.credential_vault.get(reference)
+        if isinstance(env_name, str) and env_name.strip():
+            return secret(env_name)
+        raise MailError("Mail credential configuration is incomplete")
 
     def connect(self):
         c = imaplib.IMAP4_SSL(self.config["imap_host"], self.config.get("imap_port", 993),
                               ssl_context=ssl.create_default_context(), timeout=25)
-        c.login(self.config["username"], secret(self.config["password_env"]))
+        c.login(self.config["username"], self._password())
         return c
+
+    def verify_credentials(self) -> None:
+        """Authenticate to both TLS endpoints without reading or sending mail."""
+        try:
+            with self.connect() as imap:
+                status, _ = imap.noop()
+                if status != "OK":
+                    raise MailError("IMAP authentication check failed")
+            with smtplib.SMTP_SSL(self.config["smtp_host"], self.config.get("smtp_port", 465),
+                                  context=ssl.create_default_context(), timeout=25) as smtp:
+                smtp.login(self.config["username"], self._password())
+                code, _ = smtp.noop()
+                if code != 250:
+                    raise MailError("SMTP authentication check failed")
+        except MailError:
+            raise
+        except Exception as exc:
+            raise MailError("IMAP/SMTP authentication check failed; verify the TLS hosts and credentials") from exc
 
     def select(self, c, folder: str):
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in folder):
@@ -322,7 +386,7 @@ class ImapSmtp:
     def send(self, draft: dict) -> dict:
         with smtplib.SMTP_SSL(self.config["smtp_host"], self.config.get("smtp_port", 465),
                               context=ssl.create_default_context(), timeout=25) as c:
-            c.login(self.config["username"], secret(self.config["password_env"]))
+            c.login(self.config["username"], self._password())
             sender = getaddresses([draft["from"]])
             if len(sender) != 1 or not sender[0][1]:
                 raise MailError("Configured sender address is invalid")
@@ -330,3 +394,4 @@ class ImapSmtp:
             if refused:
                 raise MailError("SMTP refused one or more recipients; delivery may be partial")
         return {"message_id": draft["message_id"]}
+
