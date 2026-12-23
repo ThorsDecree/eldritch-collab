@@ -10,6 +10,8 @@ import re
 import shlex
 import smtplib
 import ssl
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -102,6 +104,56 @@ class Gmail:
     def __init__(self, config: dict):
         self.config = config
         self.verified = False
+        self._oauth_lock = threading.Lock()
+        self._cached_access_token = ""
+        self._access_token_expires_at = 0.0
+
+    def _uses_refresh_token(self) -> bool:
+        return all(self.config.get(key) for key in (
+            "refresh_token_env", "client_id_env", "client_secret_env"
+        ))
+
+    def _access_token(self, *, refresh: bool = False) -> str:
+        if not self._uses_refresh_token():
+            return secret(self.config["token_env"])
+        with self._oauth_lock:
+            now = time.monotonic()
+            if not refresh and self._cached_access_token and now < self._access_token_expires_at:
+                return self._cached_access_token
+            form = urllib.parse.urlencode({
+                "client_id": secret(self.config["client_id_env"]),
+                "client_secret": secret(self.config["client_secret_env"]),
+                "refresh_token": secret(self.config["refresh_token_env"]),
+                "grant_type": "refresh_token",
+            }).encode("ascii")
+            req = urllib.request.Request(
+                "https://oauth2.googleapis.com/token",
+                method="POST",
+                data=form,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=25) as response:
+                    data = response.read(65_537)
+                    if len(data) > 65_536:
+                        raise MailError("Gmail OAuth response exceeds the size limit")
+                    result = json.loads(data)
+            except urllib.error.HTTPError as exc:
+                raise MailError(f"Gmail OAuth token refresh returned HTTP {exc.code}") from exc
+            except (OSError, json.JSONDecodeError) as exc:
+                raise MailError("Gmail OAuth token refresh failed") from exc
+            token = result.get("access_token") if isinstance(result, dict) else None
+            token_type = result.get("token_type", "Bearer") if isinstance(result, dict) else ""
+            try:
+                expires_in = int(result.get("expires_in", 0)) if isinstance(result, dict) else 0
+            except (TypeError, ValueError):
+                expires_in = 0
+            if not isinstance(token, str) or not token or str(token_type).casefold() != "bearer" or expires_in <= 0:
+                raise MailError("Gmail OAuth response did not contain a usable bearer token")
+            self._cached_access_token = token
+            # Refresh one minute early to avoid handing a nearly expired token to a request.
+            self._access_token_expires_at = time.monotonic() + max(0, expires_in - 60)
+            return token
 
     def request(self, method: str, path: str, query: dict | None = None, body: dict | None = None) -> dict:
         if path != "/profile" and not self.verified:
@@ -115,18 +167,24 @@ class Gmail:
         url = "https://gmail.googleapis.com/gmail/v1/users/me" + path
         if query:
             url += "?" + urllib.parse.urlencode(query)
-        req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
-            headers={"Authorization": "Bearer " + secret(self.config["token_env"]), "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=25) as response:
-                data = response.read(8_000_001)
-                if len(data) > 8_000_000:
-                    raise MailError("Provider response exceeds the 8 MB limit")
-                return json.loads(data)
-        except urllib.error.HTTPError as exc:
-            raise MailError(f"Gmail returned HTTP {exc.code}") from exc
-        except (OSError, json.JSONDecodeError) as exc:
-            raise MailError("Gmail connection failed") from exc
+        retried_after_refresh = False
+        while True:
+            access_token = self._access_token(refresh=retried_after_refresh)
+            req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
+                headers={"Authorization": "Bearer " + access_token, "Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=25) as response:
+                    data = response.read(8_000_001)
+                    if len(data) > 8_000_000:
+                        raise MailError("Provider response exceeds the 8 MB limit")
+                    return json.loads(data)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 401 and self._uses_refresh_token() and not retried_after_refresh:
+                    retried_after_refresh = True
+                    continue
+                raise MailError(f"Gmail returned HTTP {exc.code}") from exc
+            except (OSError, json.JSONDecodeError) as exc:
+                raise MailError("Gmail connection failed") from exc
 
     def list_page(self, folder: str, query: str, limit: int, cursor: str | None) -> tuple[list, str | None]:
         args = {"q": query, "maxResults": limit}

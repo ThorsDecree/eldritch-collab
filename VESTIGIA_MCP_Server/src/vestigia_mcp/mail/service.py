@@ -57,9 +57,17 @@ class Mailroom:
         grants = entry.get("grants")
         if not isinstance(grants, list) or any(not isinstance(item, str) or item not in {"read", "draft", "flags", "send"} for item in grants):
             raise MailError("Account grants must be a list of recognized permissions")
-        required = ["address", "token_env", "mailbox_email"] if entry["provider"] == "gmail" else ["address", "username", "password_env", "imap_host", "smtp_host"]
+        required = ["address", "mailbox_email"] if entry["provider"] == "gmail" else ["address", "username", "password_env", "imap_host", "smtp_host"]
         if any(not isinstance(entry.get(key), str) or not entry[key].strip() for key in required):
             raise MailError("Account configuration is incomplete")
+        if entry["provider"] == "gmail":
+            static_token = isinstance(entry.get("token_env"), str) and bool(entry["token_env"].strip())
+            refresh_keys = ("refresh_token_env", "client_id_env", "client_secret_env")
+            refresh_values = [entry.get(key) for key in refresh_keys]
+            refresh_configured = any(value is not None for value in refresh_values)
+            refresh_valid = all(isinstance(value, str) and value.strip() for value in refresh_values)
+            if static_token == refresh_valid or (refresh_configured and not refresh_valid):
+                raise MailError("Gmail must configure either token_env or all three OAuth refresh environment names")
         if grant not in grants:
             raise MailError(f"Account does not grant {grant}")
         return entry

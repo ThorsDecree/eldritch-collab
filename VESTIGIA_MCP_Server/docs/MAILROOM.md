@@ -19,7 +19,9 @@ Set `VESTIGIA_MCP_MAIL_CONFIG_FILE` to an operator-owned JSON file outside the r
       "provider": "gmail",
       "mailbox_email": "resident@example.com",
       "address": "resident@example.com",
-      "token_env": "VESTIGIA_MCP_MAIL_GMAIL_ACCESS_TOKEN",
+      "refresh_token_env": "VESTIGIA_MCP_MAIL_GMAIL_REFRESH_TOKEN",
+      "client_id_env": "VESTIGIA_MCP_MAIL_GMAIL_CLIENT_ID",
+      "client_secret_env": "VESTIGIA_MCP_MAIL_GMAIL_CLIENT_SECRET",
       "grants": ["read", "draft"]
     },
     "my-imap": {
@@ -37,7 +39,7 @@ Set `VESTIGIA_MCP_MAIL_CONFIG_FILE` to an operator-owned JSON file outside the r
 }
 ```
 
-`read`, `draft`, `flags`, and `send` are separate deployment grants. `flags` is required to mark read/unread. `send` enables an outward action. Gmail uses an externally obtained OAuth access token in the named environment variable; this draft has **no OAuth login, refresh, or token storage flow**. Use provider-authorized scopes for the chosen actions, including Gmail modify for flags. The Gmail profile email must match `mailbox_email` before messages can be accessed or sent. The `address` value is the desired From header; aliases must be authorized by the provider. Generic IMAP/SMTP uses TLS from connection start, on configurable ports. STARTTLS, OAuth for IMAP/SMTP, and provider-specific auth flows are not implemented.
+`read`, `draft`, `flags`, and `send` are separate deployment grants. `flags` is required to mark read/unread. `send` enables an outward action. Gmail accepts either a short-lived `token_env` for a smoke test, or all three `refresh_token_env`, `client_id_env`, and `client_secret_env` names. With the refresh-token form, the connector obtains an access token from Google's token endpoint and refreshes it when it expires or Gmail returns 401; secret values remain in the host environment and the access token is held only in memory. Interactive OAuth consent setup, refresh-token issuance, and refresh-token storage are still external responsibilities. Use provider-authorized scopes for the chosen actions, including Gmail modify for flags. The Gmail profile email must match `mailbox_email` before messages can be accessed or sent. The `address` value is the desired From header; aliases must be authorized by the provider. Generic IMAP/SMTP uses TLS from connection start, on configurable ports. STARTTLS, OAuth for IMAP/SMTP, and provider-specific auth flows are not implemented.
 
 To use Mailroom from Runtime, enable its existing dedicated MCP deployment and use the private-turn `mcp.tools` and `mcp.call` doorway to discover and call `mail.*`. The dedicated deployment file must contain an absolute `VESTIGIA_MCP_MAIL_CONFIG_FILE` and credential entries whose names begin `VESTIGIA_MCP_`; the stdio child deliberately does not inherit arbitrary Runtime environment variables. Protect that file as a secret because those entries contain credential values. This path is supported by the existing generic doorway; it has not yet been tested end to end with Runtime and a live mailbox.
 
@@ -54,4 +56,4 @@ The service cannot guarantee stable results if providers change messages or orde
 
 ## Validation and limits
 
-Automated tests use fake providers and mocked Gmail/IMAP interactions. They do not establish Gmail OAuth interoperability, SMTP delivery, provider-specific folder behavior, access isolation among MCP clients, or recovery across all real server failures. Test each provider with a dedicated mailbox, then test permissions, paging, reply threading, flag changes, failure/restart, and actual send/receive before production use.
+Automated tests use fake providers and mocked Gmail/IMAP interactions. They do not establish live Google OAuth refresh, SMTP delivery, provider-specific folder behavior, access isolation among MCP clients, or recovery across all real server failures. Test each provider with a dedicated mailbox, then test permissions, paging, reply threading, flag changes, failure/restart, and actual send/receive before production use.
