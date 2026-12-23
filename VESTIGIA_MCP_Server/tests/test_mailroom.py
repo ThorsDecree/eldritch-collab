@@ -159,6 +159,9 @@ def test_shared_mailbox_grants_and_local_state_are_resident_scoped(setup_mail, t
     assert [item["id"] for item in palim.drafts("liora")] == [palim_draft["id"]]
     with pytest.raises(MailError, match="Draft unavailable"):
         service.inspect_draft("liora", palim_draft["id"])
+    with pytest.raises(MailError, match="Account unavailable"):
+        palim.send("liora", palim_draft["id"], palim_draft["revision"])
+    assert fake.sent == []
 
 
 def test_unauthorized_mailbox_is_denied_before_provider_lookup(setup_mail, monkeypatch):
