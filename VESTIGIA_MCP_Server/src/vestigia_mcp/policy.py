@@ -25,6 +25,15 @@ class Capability:
 
 
 DEFAULT_CAPABILITIES: tuple[Capability, ...] = (
+    Capability("mail.accounts", EffectClass.PERCEIVE, Decision.ALLOW, "List configured mail accounts and grants."),
+    Capability("mail.folders", EffectClass.PERCEIVE, Decision.ALLOW, "List mailbox folders or labels."),
+    Capability("mail.browse", EffectClass.PERCEIVE, Decision.ALLOW, "Browse and search mail."),
+    Capability("mail.read", EffectClass.PERCEIVE, Decision.ALLOW, "Read one bounded mail message page."),
+    Capability("mail.thread", EffectClass.PERCEIVE, Decision.ALLOW, "Browse a provider-supported email thread."),
+    Capability("mail.flags", EffectClass.ACT, Decision.ALLOW, "Update the read status of a message."),
+    Capability("mail.bookmarks", EffectClass.PREPARE, Decision.ALLOW, "Save or list mail bookmarks."),
+    Capability("mail.draft", EffectClass.PREPARE, Decision.ALLOW, "Create or inspect a local mail draft."),
+    Capability("mail.send", EffectClass.ACT, Decision.ALLOW, "Submit one explicitly selected draft revision."),
     Capability(
         "archive.status",
         EffectClass.PERCEIVE,
@@ -515,3 +524,4 @@ class PolicyEngine:
                 f"Capability requires {capability.default.value}: {name}"
             )
         return capability
+

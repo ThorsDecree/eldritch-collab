@@ -33,6 +33,8 @@ from .gramophone import GramophoneService
 from .identity import system_identity as build_system_identity
 from .lanternslide import LanternslideService
 from .mounts import MountRegistry
+from .mail.providers import MailError
+from .mail.service import Mailroom
 from .policy import DEFAULT_CAPABILITIES, PolicyDenied, PolicyEngine
 from .porchlight import build_snapshot
 from .porchlight_share import PorchlightShareRequest, PorchlightShareService
@@ -60,6 +62,8 @@ LOCAL_WRITE_ANNOTATIONS = ToolAnnotations(
     open_world_hint=False,
     idempotent_hint=False,
 )
+MAIL_READ_ANNOTATIONS = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True, idempotent_hint=True)
+MAIL_WRITE_ANNOTATIONS = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True, idempotent_hint=False)
 CANONICAL_WRITE_ANNOTATIONS = ToolAnnotations(
     read_only_hint=False,
     destructive_hint=True,
@@ -111,6 +115,7 @@ def create_server(
             for capability in DEFAULT_CAPABILITIES
             if (settings.gametable_enabled or not capability.name.startswith("game."))
             and (settings.activity_map_enabled or capability.name != "house.activity_map")
+            and (settings.mail_config_file is not None or not capability.name.startswith("mail."))
         )
     )
     ledger = AuditLedger(settings.state_dir, settings.deployment_id)
@@ -157,6 +162,7 @@ def create_server(
     )
     sense_registry = SenseOrganRegistry()
     receipt_garden = ReceiptGarden(settings.state_dir, settings.deployment_id)
+    mailroom = Mailroom(settings.state_dir / "mailroom", settings.mail_config_file) if settings.mail_config_file else None
     gametable = (
         GameTableStore(
             settings.gametable_state_dir or settings.state_dir / "gametable",
@@ -257,6 +263,7 @@ def create_server(
             DaemonBridgeError,
             HouseMechanicClientError,
             GameTableError,
+            MailError,
         ) as exc:
             event = ledger.record(
                 capability,
@@ -285,6 +292,68 @@ def create_server(
         )
         receipt_garden.record_audit_event(event)
         return result
+
+    def mail_service() -> Mailroom:
+        if mailroom is None:
+            raise MailError("Mailroom is disabled; configure VESTIGIA_MCP_MAIL_CONFIG_FILE")
+        return mailroom
+
+    if mailroom is not None:
+        @server.tool(name="mail.accounts", title="List mailboxes", annotations=READ_ONLY_ANNOTATIONS)
+        def mail_accounts() -> dict[str, object]:
+            return guarded("mail.accounts", {}, lambda: {"accounts": mail_service().accounts()})
+
+        @server.tool(name="mail.folders", title="List mailbox folders", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_folders(account: str) -> dict[str, object]:
+            return guarded("mail.folders", {"account": account}, lambda: {"folders": mail_service().folders(account)})
+
+        @server.tool(name="mail.browse", title="Browse or search a mailbox", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_browse(account: str, folder: str = "", query: str = "", limit: int = 10, cursor: str | None = None) -> dict[str, object]:
+            """Browse headers. Pass next_cursor unchanged with the same filters; opening does not mark read."""
+            args = {"account": account, "folder": folder, "query": query, "limit": limit, "cursor": cursor}
+            return guarded("mail.browse", args, lambda: mail_service().browse(account, folder, query, limit, cursor))
+
+        @server.tool(name="mail.read", title="Read a bounded message page", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_read(account: str, token: str, page_chars: int = 6000) -> dict[str, object]:
+            """Use an open_token from mail.browse or a next_cursor from this tool."""
+            args = {"account": account, "token": token, "page_chars": page_chars}
+            return guarded("mail.read", args, lambda: mail_service().open(account, token, page_chars=page_chars))
+
+        @server.tool(name="mail.thread", title="Browse a message thread", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_thread(account: str, token: str, offset: int = 0, limit: int = 10) -> dict[str, object]:
+            """Browse a Gmail thread from a message open_token; generic IMAP threading is not yet supported."""
+            args = {"account": account, "token": token, "offset": offset, "limit": limit}
+            return guarded("mail.thread", args, lambda: mail_service().thread(account, token, offset, limit))
+
+        @server.tool(name="mail.flags", title="Mark mail read or unread", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_flags(account: str, token: str, unread: bool) -> dict[str, object]:
+            return guarded("mail.flags", {"account": account, "token": token, "unread": unread},
+                           lambda: mail_service().flag(account, token, unread))
+
+        @server.tool(name="mail.bookmarks", title="Save or list return points", annotations=LOCAL_WRITE_ANNOTATIONS)
+        def mail_bookmarks(account: str, token: str | None = None, name: str = "") -> dict[str, object]:
+            args = {"account": account, "token": token, "name": name}
+            return guarded("mail.bookmarks", args, lambda: mail_service().bookmark(account, token, name) if token else {"bookmarks": mail_service().bookmarks(account)})
+
+        @server.tool(name="mail.draft", title="Create or inspect a local draft", annotations=LOCAL_WRITE_ANNOTATIONS)
+        def mail_draft(account: str, to: str = "", subject: str = "", text: str = "", cc: str = "", reply_token: str | None = None, draft_id: str | None = None, revision: str | None = None, list_drafts: bool = False) -> dict[str, object]:
+            """Create, inspect, list, or revise a local draft. Editing requires the current revision and full replacement fields."""
+            args = {"account": account, "to": to, "subject": subject, "text": text, "cc": cc, "reply_token": reply_token, "draft_id": draft_id, "revision": revision, "list_drafts": list_drafts}
+            def operation() -> dict[str, object]:
+                if list_drafts:
+                    return {"drafts": mail_service().drafts(account)}
+                if draft_id and revision:
+                    return mail_service().edit_draft(account, draft_id, revision, to, subject, text, cc)
+                if draft_id:
+                    return mail_service().inspect_draft(account, draft_id)
+                return mail_service().draft(account, to, subject, text, cc, reply_token)
+            return guarded("mail.draft", args, operation)
+
+        @server.tool(name="mail.send", title="Submit an explicitly selected draft", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_send(account: str, draft_id: str, revision: str) -> dict[str, object]:
+            """Send only with the configured send grant and the exact reviewed draft revision. An unknown outcome is never retried automatically."""
+            args = {"account": account, "draft_id": draft_id, "revision": revision}
+            return guarded("mail.send", args, lambda: mail_service().send(account, draft_id, revision))
 
     def browse_policy_scope(capability_name: str) -> str:
         capability = policy.capability(capability_name)
@@ -3070,3 +3139,4 @@ mcp = create_server(_default_settings, activity_metrics=process_metrics)
 
 if __name__ == "__main__":
     mcp.run()
+

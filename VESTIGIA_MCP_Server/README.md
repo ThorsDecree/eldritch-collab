@@ -1,5 +1,7 @@
 # VESTIGIA MCP Server
 
+Experimental opt-in email tools and setup are described in [Mailroom](docs/MAILROOM.md). Mailbox access is deployment-scoped; review the documented isolation and sending limits before use.
+
 A local-first, consent-gated capability broker for VESTIGIA deployments.
 
 The server is not intended to make a model "omnipotent on the desktop." It creates a narrow,
@@ -769,3 +771,4 @@ epochs, approval challenges, and promotion/release orchestration across multiple
 Local execution should extend Runtime's existing Workshop/script shelf rather than introduce a
 raw MCP shell. Staged filesystem patches and bounded execution profiles belong behind that same
 Runtime authority/evidence model.
+
