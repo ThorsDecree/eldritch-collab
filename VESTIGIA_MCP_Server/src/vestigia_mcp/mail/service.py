@@ -194,7 +194,9 @@ class Mailroom:
     def authorization_policy(self, account: str) -> dict:
         cfg = self.account(account, "draft")
         policy = self._send_policy(cfg, account_name=account)
-        response = {"account": account, "principal_id": self.principal_id, "mode": policy["mode"]}
+        response = {"account": account, "principal_id": self.principal_id, "mode": policy["mode"],
+                    "send_granted": "send" in self._resident_grants(cfg),
+                    "next_action": self._send_policy_next_action(cfg, account)}
         if policy["mode"] == "external_approval":
             response["approver_principal_ids"] = policy["approver_principal_ids"]
         if policy["mode"] == "scoped_standing":
@@ -479,6 +481,69 @@ class Mailroom:
                 or any("\n" in value or "\r" in value for value in (to, cc, bcc, subject))):
             raise MailError("Invalid draft fields")
 
+    def _send_policy_next_action(self, cfg: dict, account: str) -> str:
+        """Describe the resident's next safe step without broadening their grants."""
+        grants = set(self._resident_grants(cfg))
+        if "send" not in grants:
+            return "This resident can save and review drafts, but does not have a send grant for this mailbox."
+        try:
+            policy = self._send_policy(cfg, account_name=account)
+        except MailError:
+            return "The active send policy could not be read; ask the mailbox operator to review its configuration."
+        mode = policy["mode"]
+        if mode == "draft_only":
+            return "This mailbox is draft-only; review or edit the draft, and ask the operator if sending should be enabled."
+        if mode == "external_approval":
+            return "Review every recipient and the message, then call mail.authorize; a listed approver must review and approve this exact revision before its owner can call mail.send."
+        if mode == "scoped_standing":
+            grant_id = policy["standing_grant_id"]
+            with self.lock:
+                revoked = self.db.execute(
+                    "SELECT 1 FROM standing_grant_revocations WHERE account=? AND principal_id=? AND grant_id=?",
+                    (account, self.principal_id, grant_id),
+                ).fetchone()
+            if revoked:
+                return "This scoped standing grant was revoked; ask the operator to configure a new grant before authorizing a send."
+            if datetime.fromisoformat(policy["standing_grant"]["expires_at"]) <= datetime.now(timezone.utc):
+                return "This scoped standing grant has expired; ask the operator to configure a new grant before authorizing a send."
+            return "Review every recipient against the scoped grant, then call mail.authorize to create a one-use authorization; the standing grant never sends by itself."
+        return "Review every recipient and the message, then call mail.authorize for this exact revision; call mail.send only with the returned authorization ID."
+
+    def _latest_authorization(self, account: str, draft_id: str) -> dict | None:
+        with self.lock:
+            row = self.db.execute(
+                "SELECT id,status,expires_at,scope,approved_by FROM send_authorizations "
+                "WHERE account=? AND draft_id=? AND principal_id=? ORDER BY rowid DESC LIMIT 1",
+                (account, draft_id, self.principal_id),
+            ).fetchone()
+        if not row:
+            return None
+        status = row[1]
+        if status in {"authorized", "pending_approval"} and row[2] <= datetime.now(timezone.utc).isoformat():
+            status = "expired"
+        return {"id": row[0], "status": status, "expires_at": row[2],
+                "scope": row[3], "approved_by": row[4]}
+
+    def _draft_next_action(self, cfg: dict, status: str, authorization: dict | None = None,
+                           account: str = "") -> str:
+        if status in {"sending", "unknown"}:
+            return "Call mail.reconcile to check provider Sent. Do not call mail.send again or create a replacement while the outcome is uncertain."
+        if status in {"accepted_by_provider", "sent"}:
+            return "The provider accepted this submission. Optionally call mail.reconcile to check Sent; do not resend, and remember that recipient delivery is not verified."
+        if status == "observed_in_sent":
+            return "A copy was observed in provider Sent. No resend is needed; recipient delivery is still not verified."
+        if status != "draft":
+            return "Inspect the receipt and authorization history before taking another action."
+        if authorization:
+            auth_status = authorization.get("status")
+            if auth_status == "pending_approval":
+                return "This exact revision is awaiting external approval. Check mail.authorizations for its state; send only after approval changes it to authorized."
+            if auth_status == "authorized":
+                return "Review the current draft, then call mail.send with this revision and the active authorization ID."
+            if auth_status in {"expired", "revoked", "invalidated", "superseded", "rejected"}:
+                return "Review the current draft and request a fresh authorization before sending."
+        return self._send_policy_next_action(cfg, account)
+
     def _send_envelope(self, account: str, draft_id: str, revision: str, draft: dict,
                        *, scope: str = "send_once", principal_id: str | None = None) -> tuple[str, dict]:
         attachments = draft.get("attachments", [])
@@ -536,7 +601,8 @@ class Mailroom:
         with self.lock, self.db:
             self.db.execute("INSERT INTO drafts(id, account, data, digest, status, principal_id) VALUES (?, ?, ?, ?, 'draft', ?)",
                             (draft_id, account, json.dumps(draft), revision, self.principal_id))
-        return {"id": draft_id, "revision": revision, "status": "draft", "draft": draft}
+        return {"id": draft_id, "revision": revision, "status": "draft", "draft": draft,
+                "next_action": self._draft_next_action(cfg, "draft", account=account)}
 
     def inspect_draft(self, account: str, draft_id: str) -> dict:
         cfg = self.account(account, "draft")
@@ -548,17 +614,34 @@ class Mailroom:
         draft = json.loads(row[0])
         if draft.get("config_digest") != self._route_digest(cfg):
             raise MailError("Mailbox authorization changed; draft route is stale")
+        authorization = self._latest_authorization(account, draft_id)
         return {"id": draft_id, "draft": draft, "revision": row[1], "status": row[2],
-                "receipt": json.loads(row[3]) if row[3] else None}
+                "receipt": json.loads(row[3]) if row[3] else None,
+                "authorization": authorization,
+                "next_action": self._draft_next_action(cfg, row[2], authorization, account)}
 
     def drafts(self, account: str) -> list:
         cfg = self.account(account, "draft")
         with self.lock:
-            rows = self.db.execute("SELECT id,data,digest,status FROM drafts WHERE account=? AND principal_id=? ORDER BY rowid DESC LIMIT 100",
+            rows = self.db.execute("SELECT id,data,digest,status,receipt FROM drafts WHERE account=? AND principal_id=? ORDER BY rowid DESC LIMIT 100",
                                    (account, self.principal_id)).fetchall()
         current = self._route_digest(cfg)
-        return [{"id": row[0], "revision": row[2], "status": row[3]} for row in rows
-                if json.loads(row[1]).get("config_digest") == current]
+        visible = []
+        for row in rows:
+            draft = json.loads(row[1])
+            if draft.get("config_digest") != current:
+                continue
+            authorization = self._latest_authorization(account, row[0])
+            receipt = json.loads(row[4]) if row[4] else None
+            visible.append({
+                "id": row[0], "revision": row[2], "status": row[3],
+                "to": draft.get("to", ""), "cc": draft.get("cc", ""),
+                "subject": draft.get("subject", ""), "has_bcc": bool(draft.get("bcc")),
+                "receipt_status": receipt.get("status") if receipt else None,
+                "authorization": authorization,
+                "next_action": self._draft_next_action(cfg, row[3], authorization, account),
+            })
+        return visible
 
     def edit_draft(self, account: str, draft_id: str, revision: str, to: str, subject: str, text: str, cc: str = "", bcc: str = "") -> dict:
         cfg = self.account(account, "draft")
@@ -579,7 +662,10 @@ class Mailroom:
                             (json.dumps(draft), new_revision, draft_id, account, self.principal_id))
             self.db.execute("UPDATE send_authorizations SET status='invalidated' WHERE account=? AND draft_id=? AND principal_id=? AND status IN ('authorized','pending_approval')",
                             (account, draft_id, self.principal_id))
-        return {"id": draft_id, "revision": new_revision, "status": "draft", "draft": draft}
+        authorization = self._latest_authorization(account, draft_id)
+        return {"id": draft_id, "revision": new_revision, "status": "draft", "draft": draft,
+                "authorization": authorization,
+                "next_action": self._draft_next_action(cfg, "draft", authorization, account)}
 
     def _create_authorization(self, account: str, draft_id: str, revision: str, draft: dict, *,
                               scope: str, status: str, expires_at: str,
@@ -666,6 +752,11 @@ class Mailroom:
                 account, draft_id, revision, draft, scope=scope, status=status,
                 expires_at=expiry.isoformat(), standing_grant_id=standing_grant_id,
             )
+        authorization["next_action"] = (
+            "Wait for a listed approver to review this exact draft; check mail.authorizations for the decision, then send only after it is authorized."
+            if status == "pending_approval"
+            else "Review the exact recipient list and message, then call mail.send with this authorization ID and the same draft revision."
+        )
         return authorization
 
     def approval_queue(self, account: str) -> list:
@@ -749,7 +840,8 @@ class Mailroom:
         if changed != 1:
             raise MailError("Approval request changed before approval was recorded")
         return {"authorization_id": authorization_id, "status": "authorized",
-                "approved_by": self.principal_id, "envelope_sha256": review["envelope_sha256"]}
+                "approved_by": self.principal_id, "envelope_sha256": review["envelope_sha256"],
+                "next_action": "The draft owner can now submit this unchanged revision with mail.send and this authorization ID."}
 
     def reject_authorization(self, account: str, authorization_id: str) -> dict:
         self.review_authorization(account, authorization_id)
@@ -761,7 +853,8 @@ class Mailroom:
             ).rowcount
         if changed != 1:
             raise MailError("Approval request changed before rejection was recorded")
-        return {"authorization_id": authorization_id, "status": "rejected", "rejected_by": self.principal_id}
+        return {"authorization_id": authorization_id, "status": "rejected", "rejected_by": self.principal_id,
+                "next_action": "The draft owner may revise the draft and request approval for the new revision."}
 
     def authorizations(self, account: str, draft_id: str | None = None) -> list:
         self.account(account, "send")
@@ -848,11 +941,17 @@ class Mailroom:
             error_type = type(exc).__name__
         requested_at = datetime.now(timezone.utc).isoformat()
         reconciliation_id = uuid.uuid4().hex
+        next_action = {
+            "observed_in_sent": "Do not resend. A copy was found in provider Sent, but recipient delivery is not verified.",
+            "not_observed": "Do not resend solely because no Sent copy was found. Check the provider UI later or confirm with the recipient before composing a new message.",
+            "unsupported": "This provider cannot perform the Sent lookup. Check its mail UI manually; do not resend based only on this result.",
+            "search_failed": "The Sent lookup failed. Retry reconciliation later or check the provider UI; do not send the message again.",
+        }[outcome]
         details = {
             "evidence": evidence,
             "recipient_delivery": "not_verified",
             "error_type": error_type,
-            "next_action": "do not resend automatically; a Sent-folder result does not verify recipient delivery",
+            "next_action": next_action,
         }
         record = {
             "id": reconciliation_id,
@@ -975,5 +1074,6 @@ class Mailroom:
         with self.lock, self.db:
             self.db.execute("UPDATE drafts SET status='accepted_by_provider',receipt=? WHERE id=? AND account=? AND principal_id=?",
                             (json.dumps(receipt), draft_id, account, self.principal_id))
-        return {"id": draft_id, "revision": revision, "receipt": receipt}
+        return {"id": draft_id, "revision": revision, "receipt": receipt,
+                "next_action": "The provider accepted this submission. Optionally call mail.reconcile to check Sent; do not resend, and remember that recipient delivery is not verified."}
 
