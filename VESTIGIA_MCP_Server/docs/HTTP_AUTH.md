@@ -41,7 +41,7 @@ The server does not infer identity from an email address, display name, prompt, 
 3. Create one `principals` entry per allowed external subject. Record the provider's stable
    subject (`sub`) and map it to a stable lowercase resident ID. Grant only the capability names
    this resident needs. Avoid `mail.*` unless the resident is meant to have every mail action;
-   that group includes `mail.flags`, `mail.authorize`, and `mail.send`.
+   that group includes `mail.flags`, `mail.authorize`, `mail.send`, and the external-approval tools.
 4. Store the introspection client secret in the host's secret store and expose it to the MCP
    process under the environment name named by `introspection_client_secret_env`. Keep the JSON
    file and deployment environment file readable only by the operator/service account.
@@ -128,8 +128,19 @@ audited with the mapped principal ID. No unauthenticated HTTP fallback is provid
   port. The proxy must not rewrite the externally configured resource URL or Host unexpectedly.
 - Mailbox resident grants remain necessary even when an HTTP principal has `mail.*` capabilities.
   Keep the mailbox `send` grant and the HTTP `mail.authorize`/`mail.send` capabilities off until
-  the mailbox owner has authorized that resident to send. A one-use authorization is a separate
-  tool step tied to one draft revision; it does not provide a second human approval channel.
+  the mailbox owner has authorized that resident to send. The account's `resident_send_policies`
+  separately selects `draft_only`, `resident_authorization`, `external_approval`, or
+  `scoped_standing`. The default `resident_authorization` is a resident's own one-use step; it
+  does not provide a second human approval channel.
+- For `external_approval`, the owner needs mailbox `draft` and `send`; an approver needs mailbox
+  `approve` and only the HTTP `mail.approval_queue`, `mail.authorization_review`, and chosen
+  approve/reject capability. The owner still submits the approved draft. Review exposes the full
+  draft, including Bcc. `approve` is an MCP mailbox grant and does not require a provider send
+  scope.
+- A `scoped_standing` grant remains bounded by configured exact recipients or domains, expiry,
+  and rolling send count. It issues a one-use authorization for each send, rather than sending
+  directly. `mail.standing_grant_revoke` revokes the standing grant and unused authorizations.
+
 - This slice does not provide a hardened production deployment bundle or validate every OAuth
   provider's introspection response dialect. Test the selected provider's active, expired,
   revoked, wrong-audience, wrong-scope, and unmapped-subject cases before connecting live mail.

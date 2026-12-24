@@ -25,7 +25,7 @@ from .providers import Gmail, ImapSmtp, MailError
 
 _RESIDENT = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
 _ACCOUNT = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
-_GRANTS = frozenset({"read", "draft", "flags", "send"})
+_GRANTS = frozenset({"read", "draft", "flags", "send", "approve"})
 _GOOGLE_READ = "https://www.googleapis.com/auth/gmail.readonly"
 _GOOGLE_MODIFY = "https://www.googleapis.com/auth/gmail.modify"
 _GOOGLE_SEND = "https://www.googleapis.com/auth/gmail.send"
@@ -428,7 +428,7 @@ def grant_account(args, path: Path) -> None:
     resident = _valid_resident(args.resident_id)
     requested = {item.strip() for item in args.permissions.split(",") if item.strip()}
     if not requested or not requested.issubset(_GRANTS):
-        raise MailError("Permissions must be a comma-separated subset of read,draft,flags,send")
+        raise MailError("Permissions must be a comma-separated subset of read,draft,flags,send,approve")
     document = _read_config(path)
     entry = document["accounts"].get(account)
     if not isinstance(entry, dict):
@@ -436,7 +436,7 @@ def grant_account(args, path: Path) -> None:
     configured_provider_permissions = entry.get("provider_permissions")
     if configured_provider_permissions is not None:
         provider_permissions = set(configured_provider_permissions)
-        missing = requested - provider_permissions - {"draft"}
+        missing = requested - provider_permissions - {"draft", "approve"}
         if missing:
             raise MailError("Provider did not authorize requested permissions: " + ", ".join(sorted(missing)))
     if not _confirm(f"Grant {','.join(sorted(requested))} on {account} to resident {resident}?", assume_yes=args.yes):
@@ -577,7 +577,7 @@ def _parser() -> argparse.ArgumentParser:
     grant = commands.add_parser("grant", help="Grant a resident explicit account permissions")
     grant.add_argument("account")
     grant.add_argument("--resident-id", required=True)
-    grant.add_argument("--permissions", required=True, help="Comma-separated read,draft,flags,send")
+    grant.add_argument("--permissions", required=True, help="Comma-separated read,draft,flags,send,approve")
     grant.add_argument("--yes", action="store_true")
     revoke = commands.add_parser("revoke", help="Remove a resident grant or all local account credentials")
     revoke.add_argument("account")
@@ -615,4 +615,5 @@ def main(argv: list[str] | None = None) -> None:
             doctor(config_path, vault)
     except (MailError, ValueError) as exc:
         parser.error(str(exc))
+
 

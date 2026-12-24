@@ -36,6 +36,11 @@ class FakeProvider:
             raise OSError("lost acknowledgement")
         return {"id": "accepted"}
 
+    def find_sent_by_message_id(self, message_id):
+        match = next((item for item in self.sent if item.get("message_id") == message_id), None)
+        return {"supported": True, "observed": match is not None,
+                "provider_message_id": "accepted" if match else None}
+
 
 @pytest.fixture
 def setup_mail(tmp_path):
@@ -119,6 +124,106 @@ def test_ambiguous_send_is_not_retried(setup_mail):
     assert service.inspect_draft("liora", draft["id"])["status"] == "unknown"
     with pytest.raises(MailError):
         service.send("liora", draft["id"], draft["revision"], authorization["id"])
+    assert len(fake.sent) == 1
+
+
+def test_draft_only_policy_has_no_send_authorization(setup_mail):
+    service, _, config = setup_mail
+    values = json.loads(config.read_text())
+    values["accounts"]["liora"]["resident_send_policies"] = {
+        "liora-gutterstar": {"mode": "draft_only"},
+    }
+    config.write_text(json.dumps(values))
+    draft = service.draft("liora", "friend@example.com", "Hi", "Hello")
+
+    assert service.authorization_policy("liora")["mode"] == "draft_only"
+    with pytest.raises(MailError, match="drafts only"):
+        service.authorize_send("liora", draft["id"], draft["revision"])
+
+
+def test_scoped_standing_grant_is_one_use_bounded_rate_limited_and_revocable(setup_mail):
+    service, fake, config = setup_mail
+    values = json.loads(config.read_text())
+    values["accounts"]["liora"]["resident_send_policies"] = {
+        "liora-gutterstar": {"mode": "scoped_standing", "standing_grant": {
+            "expires_at": "2099-01-01T00:00:00Z",
+            "allowed_recipients": ["friend@example.com"],
+            "allowed_domains": ["example.org"],
+            "max_sends": 1,
+            "window_seconds": 3600,
+        }},
+    }
+    config.write_text(json.dumps(values))
+    policy = service.authorization_policy("liora")
+    assert policy["mode"] == "scoped_standing"
+    assert policy["standing_grant"]["revoked"] is False
+
+    first = service.draft("liora", "friend@example.com", "Hi", "Hello")
+    authorization = service.authorize_send("liora", first["id"], first["revision"])
+    assert authorization["scope"] == "standing_once"
+    service.send("liora", first["id"], first["revision"], authorization["id"])
+
+    outside = service.draft("liora", "stranger@example.net", "Hi", "Hello")
+    with pytest.raises(MailError, match="outside the scoped standing grant"):
+        service.authorize_send("liora", outside["id"], outside["revision"])
+    limited = service.draft("liora", "friend@example.com", "Again", "Hello")
+    with pytest.raises(MailError, match="rate limit"):
+        service.authorize_send("liora", limited["id"], limited["revision"])
+    assert len(fake.sent) == 1
+
+
+def test_revoked_standing_authorization_cannot_send(setup_mail):
+    service, fake, config = setup_mail
+    values = json.loads(config.read_text())
+    values["accounts"]["liora"]["resident_send_policies"] = {
+        "liora-gutterstar": {"mode": "scoped_standing", "standing_grant": {
+            "expires_at": "2099-01-01T00:00:00Z",
+            "allowed_recipients": ["friend@example.com"],
+            "max_sends": 5,
+            "window_seconds": 3600,
+        }},
+    }
+    config.write_text(json.dumps(values))
+    draft = service.draft("liora", "friend@example.com", "Hi", "Hello")
+    authorization = service.authorize_send("liora", draft["id"], draft["revision"])
+    revoked = service.revoke_standing_grant("liora")
+
+    assert revoked["status"] == "revoked"
+    assert service.authorization_policy("liora")["standing_grant"]["revoked"] is True
+    with pytest.raises(MailError, match="revoked"):
+        service.send("liora", draft["id"], draft["revision"], authorization["id"])
+    assert fake.sent == []
+
+
+def test_external_approval_is_separate_and_binds_exact_draft(setup_mail):
+    service, fake, config = setup_mail
+    values = json.loads(config.read_text())
+    values["accounts"]["liora"]["resident_grants"]["palim"] = ["approve"]
+    values["accounts"]["liora"]["resident_send_policies"] = {
+        "liora-gutterstar": {"mode": "external_approval", "approver_principal_ids": ["palim"]},
+    }
+    config.write_text(json.dumps(values))
+    approver = service.bind_principal("palim")
+    draft = service.draft("liora", "friend@example.com", "Hi", "Hello")
+
+    pending = service.authorize_send("liora", draft["id"], draft["revision"])
+    assert pending["status"] == "pending_approval"
+    queue = approver.approval_queue("liora")
+    assert [item["id"] for item in queue] == [pending["id"]]
+    review = approver.review_authorization("liora", pending["id"])
+    assert review["draft"]["text"] == "Hello"
+    assert review["envelope_sha256"] == pending["envelope_sha256"]
+    approved = approver.approve_authorization("liora", pending["id"])
+    assert approved["approved_by"] == "palim"
+    service.send("liora", draft["id"], draft["revision"], pending["id"])
+    assert service.authorizations("liora", draft["id"])[0]["approved_by"] == "palim"
+    assert len(fake.sent) == 1
+
+    rejected_draft = service.draft("liora", "friend@example.com", "No", "Do not send")
+    rejected = service.authorize_send("liora", rejected_draft["id"], rejected_draft["revision"])
+    assert approver.reject_authorization("liora", rejected["id"])["status"] == "rejected"
+    with pytest.raises(MailError, match="rejected"):
+        service.send("liora", rejected_draft["id"], rejected_draft["revision"], rejected["id"])
     assert len(fake.sent) == 1
 
 
@@ -216,7 +321,7 @@ def test_mcp_tools_wire_browse_read_draft_and_permissions(tmp_path, monkeypatch)
     async def exercise():
         async with Client(server) as client:
             listed = await client.list_tools()
-            assert {"mail.accounts", "mail.folders", "mail.browse", "mail.read", "mail.draft", "mail.authorize", "mail.authorizations", "mail.authorization_revoke", "mail.send"}.issubset({tool.name for tool in listed.tools})
+            assert {"mail.accounts", "mail.folders", "mail.browse", "mail.read", "mail.draft", "mail.authorize", "mail.authorizations", "mail.authorization_revoke", "mail.authorization_policy", "mail.standing_grant_revoke", "mail.approval_queue", "mail.authorization_review", "mail.authorization_approve", "mail.authorization_reject", "mail.send"}.issubset({tool.name for tool in listed.tools})
             browse_contract = next(tool.model_dump(by_alias=True, exclude_none=True)
                                    for tool in listed.tools if tool.name == "mail.browse")
             assert "principal_id" not in browse_contract["inputSchema"]["properties"]

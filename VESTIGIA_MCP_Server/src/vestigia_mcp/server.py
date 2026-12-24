@@ -429,7 +429,7 @@ def create_server(
 
         @server.tool(name="mail.authorize", title="Authorize one exact draft send", annotations=MAIL_WRITE_ANNOTATIONS)
         def mail_authorize(account: str, draft_id: str, revision: str, expires_in_seconds: int = 900) -> dict[str, object]:
-            """Authorize exactly one send of this revision and its To/Cc/Bcc, subject, body hash, and attachment set. Authorization expires after at most one hour and is invalidated by editing."""
+            """Apply the configured resident send policy to one exact draft revision. It may authorize, queue for external approval, or enforce a scoped standing grant."""
             args = {"account": account, "draft_id": draft_id, "revision": revision, "expires_in_seconds": expires_in_seconds}
             return mail_guarded("mail.authorize", args,
                                 lambda: mail_service().authorize_send(account, draft_id, revision, expires_in_seconds))
@@ -446,11 +446,46 @@ def create_server(
             return mail_guarded("mail.authorization_revoke", args,
                                 lambda: mail_service().revoke_authorization(account, authorization_id))
 
+        @server.tool(name="mail.authorization_policy", title="Inspect send authorization policy", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_authorization_policy(account: str) -> dict[str, object]:
+            return mail_guarded("mail.authorization_policy", {"account": account},
+                                lambda: mail_service().authorization_policy(account))
+
+        @server.tool(name="mail.standing_grant_revoke", title="Revoke scoped standing send grant", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_standing_grant_revoke(account: str) -> dict[str, object]:
+            return mail_guarded("mail.standing_grant_revoke", {"account": account},
+                                lambda: mail_service().revoke_standing_grant(account))
+
+        @server.tool(name="mail.approval_queue", title="List mail approvals awaiting review", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_approval_queue(account: str) -> dict[str, object]:
+            return mail_guarded("mail.approval_queue", {"account": account},
+                                lambda: {"approvals": mail_service().approval_queue(account)})
+
+        @server.tool(name="mail.authorization_review", title="Review exact draft before approval", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_authorization_review(account: str, authorization_id: str) -> dict[str, object]:
+            args = {"account": account, "authorization_id": authorization_id}
+            return mail_guarded("mail.authorization_review", args,
+                                lambda: mail_service().review_authorization(account, authorization_id))
+
+        @server.tool(name="mail.authorization_approve", title="Approve one exact draft send", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_authorization_approve(account: str, authorization_id: str) -> dict[str, object]:
+            args = {"account": account, "authorization_id": authorization_id}
+            return mail_guarded("mail.authorization_approve", args,
+                                lambda: mail_service().approve_authorization(account, authorization_id))
+
+        @server.tool(name="mail.authorization_reject", title="Reject one exact draft send", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_authorization_reject(account: str, authorization_id: str) -> dict[str, object]:
+            args = {"account": account, "authorization_id": authorization_id}
+            return mail_guarded("mail.authorization_reject", args,
+                                lambda: mail_service().reject_authorization(account, authorization_id))
+
         @server.tool(name="mail.send", title="Submit an explicitly selected draft", annotations=MAIL_WRITE_ANNOTATIONS)
         def mail_send(account: str, draft_id: str, revision: str, authorization_id: str) -> dict[str, object]:
             """Submit only with the matching short-lived one-use authorization. An unknown provider outcome consumes authorization and is never retried automatically."""
             args = {"account": account, "draft_id": draft_id, "revision": revision, "authorization_id": authorization_id}
             return mail_guarded("mail.send", args, lambda: mail_service().send(account, draft_id, revision, authorization_id))
+
+
 
     if http_auth_config is not None:
         @server.tool(name="auth.identity", title="Inspect authenticated identity", annotations=READ_ONLY_ANNOTATIONS)

@@ -239,6 +239,20 @@ def test_grant_command_keeps_legacy_environment_accounts_supported(tmp_path):
     assert stored["resident_grants"]["alice"] == ["draft", "read", "send"]
 
 
+def test_approve_mailbox_grant_does_not_require_provider_send_scope(tmp_path):
+    path = tmp_path / "accounts.json"
+    path.write_text(json.dumps({"accounts": {"shared": {
+        "provider": "gmail", "address": "resident@example.com", "mailbox_email": "resident@example.com",
+        "token_env": "MAIL_TOKEN", "owner_resident_id": "alice", "resident_grants": {},
+        "provider_permissions": ["read"],
+    }}}))
+
+    admin.grant_account(Namespace(account="shared", resident_id="palim", permissions="approve", yes=True), path)
+
+    stored = json.loads(path.read_text())["accounts"]["shared"]
+    assert stored["resident_grants"]["palim"] == ["approve"]
+
+
 class _FakeMail:
     def folders(self):
         return []

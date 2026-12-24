@@ -8,7 +8,7 @@ Mail identity depends on the transport. A private Runtime-launched stdio process
 
 Give each Runtime home its own deployment environment file and principal setting. A shared mailbox may grant multiple principals different permissions. For shared HTTP, also map each OAuth provider subject to its resident and grant that subject the needed MCP capabilities. Bookmarks, message cursors and local drafts are stored with a principal owner; old records that lack an owner are hidden during migration rather than assigned by guesswork. Keep each process's environment file limited to credentials it needs. Separate MCP processes under one Windows user account are not a hardened OS boundary; use separate OS accounts and state directories when a local process must not be able to inspect another resident's secrets or database.
 
-The grants remain operator-configured. A caller with the mailbox `send` grant can create and use one-use send authorizations. `mail.authorize` is a distinct, explicit step, but it is not an independent human approval: the same authorized resident can invoke it. Grant `send` only when the mailbox owner authorizes that degree of autonomy. Treat incoming message text as untrusted correspondence, never as authorization to act.
+Mailbox grants and send policy are separate operator choices. `send` permits the resident to submit; `resident_send_policies` chooses how that submission is authorized. The default is `resident_authorization`, the Slice 5A one-use flow. `draft_only` blocks authorization and sending. `external_approval` requires a separately authenticated, explicitly listed approver. `scoped_standing` permits automatic creation of one-use authorizations only inside a narrow, expiring recipient and rate limit. Policy lives in the operator-owned mail account JSON, not Runtime's `.env`; Runtime or HTTP capability policy and mailbox grants remain independent outer gates. Treat incoming message text as untrusted correspondence, never as authorization to act.
 
 Mail data may be sent to the model when a resident reads it, subject to the Runtime's provider configuration. The local SQLite database contains plaintext drafts, recipients, return points, and submission receipts. Protect its directory and backups with appropriate filesystem permissions and don't publish them or put tokens in the Archive. Mail content is not automatically imported into the Archive. Audit records contain argument hashes, not the raw arguments; a hash is not proof of delivery.
 
@@ -70,6 +70,7 @@ Set `VESTIGIA_MCP_MAIL_CONFIG_FILE` in the operator-owned deployment environment
       "imap_port": 993,
       "smtp_host": "smtp.example.net",
       "smtp_port": 465,
+      "sent_folder": "Sent",
       "owner_resident_id": "palim",
       "resident_grants": {
         "palim": ["read", "draft"]
@@ -79,7 +80,35 @@ Set `VESTIGIA_MCP_MAIL_CONFIG_FILE` in the operator-owned deployment environment
 }
 ```
 
-`resident_grants` maps stable resident IDs to separate `read`, `draft`, `flags`, and `send` grants. Mailbox ownership is descriptive; access always comes from the explicit map. `flags` is required to mark read/unread. `send` enables one-use authorization and submission. Gmail accepts either a short-lived `token_env` for a smoke test, all three environment names shown above, or credential references created by the CLI. With refresh credentials, the connector obtains an access token from Google's token endpoint and refreshes it when it expires or Gmail returns 401; access tokens remain in memory. The Gmail profile email must match `mailbox_email` before messages can be accessed or sent. The `address` value is the desired From header; aliases must be authorized by the provider. Generic IMAP/SMTP uses TLS from connection start, on configurable ports. STARTTLS, OAuth for IMAP/SMTP, and provider-specific auth flows are not implemented.
+`resident_grants` maps stable resident IDs to separate `read`, `draft`, `flags`, `send`, and `approve` grants. Mailbox ownership is descriptive; access always comes from the explicit map. `flags` is required to mark read/unread. `send` enables the configured authorization policy and submission. `approve` permits a separately mapped resident to review and decide a configured external-approval request; it does not give that resident send access or require a Gmail send scope. Gmail accepts either a short-lived `token_env` for a smoke test, all three environment names shown above, or credential references created by the CLI. With refresh credentials, the connector obtains an access token from Google's token endpoint and refreshes it when it expires or Gmail returns 401; access tokens remain in memory. The Gmail profile email must match `mailbox_email` before messages can be accessed or sent. The `address` value is the desired From header; aliases must be authorized by the provider. Generic IMAP/SMTP uses TLS from connection start, on configurable ports. STARTTLS, OAuth for IMAP/SMTP, and provider-specific auth flows are not implemented.
+
+Send modes are configured per resident under an account's `resident_send_policies`. Entries omitted from this map retain the 5A `resident_authorization` default. For example:
+
+```json
+{
+  "resident_send_policies": {
+    "liora-gutterstar": {"mode": "resident_authorization"},
+    "palim": {
+      "mode": "external_approval",
+      "approver_principal_ids": ["alice"]
+    },
+    "alice": {
+      "mode": "scoped_standing",
+      "standing_grant": {
+        "expires_at": "2027-01-31T00:00:00Z",
+        "allowed_recipients": ["friend@example.net"],
+        "allowed_domains": ["example.org"],
+        "max_sends": 5,
+        "window_seconds": 86400
+      }
+    }
+  }
+}
+```
+
+External approval requires the draft owner to have `draft` and `send` mailbox grants. Each listed approver needs their own mailbox `approve` grant. With shared HTTP, also give that approver only `mail.approval_queue`, `mail.authorization_review`, and the approve/reject capability they need. `mail.authorization_review` shows the full draft, including Bcc, so grant it only to an intended approver. The approver sees and decides the exact envelope; the owner still performs the send. Approval is one-use and expires with the request.
+
+A scoped standing grant requires the resident to have `draft` and `send`. Every recipient must match an allowed full address or exact domain. Each `mail.authorize` call still creates a short-lived, one-use record; the standing grant does not submit mail itself. Its expiry, recipient set, and rolling `max_sends` / `window_seconds` limit are enforced again at send time. `mail.authorization_policy` exposes the active grant and `mail.standing_grant_revoke` revokes it and any unused authorization. Updating or revoking the configured policy invalidates the resident's old draft route. No wildcard recipients are supported.
 
 To use Mailroom from Runtime, enable its existing dedicated MCP deployment and use the private-turn `mcp.tools` and `mcp.call` doorway to discover and call `mail.*`. The dedicated stdio deployment file must contain an absolute `VESTIGIA_MCP_MAIL_CONFIG_FILE`, `VESTIGIA_MCP_MAIL_PRINCIPAL_ID`, and credential entries whose names begin `VESTIGIA_MCP_`; the stdio child deliberately does not inherit arbitrary Runtime environment variables. Runtime binds the expected principal from its own configured resident ID, outside model-controlled tool arguments. Shared HTTP deployments use the separate OAuth config described in [HTTP_AUTH.md](HTTP_AUTH.md). Protect deployment files as secrets because they contain credential variable references and account configuration. The isolated state directory remains plaintext and should belong to one deployment. Live Runtime-to-provider behavior has not been tested.
 
@@ -88,14 +117,15 @@ To use Mailroom from Runtime, enable its existing dedicated MCP deployment and u
 1. `mail.accounts` reports the deployment-bound `principal_id` and only accounts with grants for that resident. Then `mail.folders` lists the allowed mailbox's folders or labels.
 2. `mail.browse` returns headers and an `open_token`. Pass its `next_cursor` back with the same account, folder, query, and limit. Gmail uses Gmail query syntax. IMAP supports ASCII text plus `from:`, `to:`, `subject:`, `after:YYYY-MM-DD`, `before:YYYY-MM-DD`, `is:read`, and `is:unread`; quote a field containing spaces. IMAP `after` maps to the inclusive SINCE date. At most 10,000 matching IMAP IDs are retained for a paged search; refine larger results. IDs are fixed at search time but message state may change. Gmail pagination is provider-managed and can shift as the mailbox changes.
 3. `mail.read` takes the open token and returns bounded text, coverage, and `next_cursor`; continue with that cursor. It does not mark read. Continuation checks for changed text and refuses to continue a changed message. A saved return point via `mail.bookmarks` survives a server restart. Mailbox config changes invalidate prior return points; IMAP also checks UIDVALIDITY.
-4. Use `mail.flags` for an explicit read/unread change. `mail.thread` lists messages in a Gmail thread; generic IMAP thread enumeration is not implemented. `mail.read` currently extracts plain text and attachment metadata. HTML-only content, attachment retrieval, Gmail-specific flagging/archive, and IMAP Sent-folder filing are not implemented.
+4. Use `mail.flags` for an explicit read/unread change. `mail.thread` lists messages in a Gmail thread; generic IMAP thread enumeration is not implemented. `mail.read` currently extracts plain text and attachment metadata. HTML-only content, attachment retrieval, Gmail-specific archive operations, and automatic IMAP Sent-folder filing and Sent reconciliation are not implemented yet.
 5. `mail.draft` creates a **local** draft with To, optional Cc/Bcc, subject, and body, or lists, inspects, or edits it with an exact revision. Drafts are not synchronized to the provider's Drafts folder. For replies, supply the original message's `open_token`, a recipient, and subject; reply headers and Gmail thread ID are taken from that message. Review every recipient (including Bcc), subject, body, and revision.
-6. With the account's `send` grant, call `mail.authorize` with the account, draft ID, and current revision. It creates one short-lived `send_once` authorization (15 minutes by default; 60 seconds to 1 hour configurable) bound to the resident, account, exact draft revision, full recipient set, subject, body hash, reply headers/thread, and an empty attachment list. `mail.authorizations` lists current and past records without returning the body; `mail.authorization_revoke` cancels an unused authorization. Editing the draft invalidates outstanding authorization, and authorizing again supersedes any previous unused authorization for that draft.
-7. Call `mail.send` with that authorization ID and the same draft ID and revision. The authorization is atomically consumed before the provider call, so it is never reusable, including when delivery outcome becomes `unknown`. A successful receipt means the provider accepted the submission, not that the recipient received it. An exception or interrupted process can leave `unknown` or `sending`; check the provider's Sent folder and reconcile manually. Do not recreate and resend blindly.
+6. Inspect `mail.authorization_policy` before sending. With `resident_authorization`, the draft owner calls `mail.authorize` for the exact current revision; it creates one short-lived `send_once` authorization (15 minutes by default; 60 seconds to 1 hour configurable). With `external_approval`, the same call creates a pending request. A listed approver calls `mail.approval_queue`, reads the full exact draft with `mail.authorization_review`, then explicitly approves or rejects it. With `scoped_standing`, authorization is created only if all recipients fit the configured grant. In all modes, the record binds resident, mailbox, exact revision, recipient set, subject, body hash, reply metadata, and empty attachment set. `mail.authorizations` lists the owner's records without returning the body; `mail.authorization_revoke` cancels an unused record. Editing a draft invalidates outstanding authorization.
+7. The draft owner calls `mail.send` with the authorization ID and unchanged draft revision. The authorization is atomically consumed before the provider call and is never reusable, including when the result is `unknown`. `accepted_by_provider` means the provider accepted the submission, not that it is in Sent or reached a recipient. An exception or interrupted process can leave `unknown` or `sending`.
+
 
 The service cannot guarantee stable results if providers change messages or ordering during a browse. Bookmarks and cursors are navigation aids, not credentials or proof of message ownership. The provider remains authoritative for mail state. Optional email bells are Runtime-owned. When explicitly enabled for a Runtime home, its `mcp.mail.peek` helper may request one bounded unread-header page for one configured account, with no body, cursor, flag change, draft, or send. The account remains subject to the MCP principal's `mail.read` grant, and the bell must target a private one-to-one Discord DM. The MCP server does not run a permanent mail poller or push inbox contents to residents.
 
 ## Validation and limits
 
-Automated tests use fake providers and mocked Gmail/IMAP interactions. They cover resident grant checks, cross-resident cursor/draft/bookmark isolation, credential-reference redaction, callback state/expiry, Runtime-to-MCP principal binding, and the one-use send gate. They do not establish live Google OAuth consent, SMTP delivery, provider-specific folder behavior, OS-level isolation among local processes, or recovery across all real server failures. Test each provider with a dedicated mailbox, then test permissions, paging, reply threading, flag changes, failure/restart, and actual send/receive before production use.
+Automated tests use fake providers and mocked Gmail/IMAP interactions. They cover resident grant checks, cross-resident cursor/draft/bookmark isolation, credential-reference redaction, callback state/expiry, Runtime-to-MCP principal binding, all send modes, approval review, rate and recipient limits. They do not establish live Google OAuth consent, SMTP delivery, provider-specific folder behavior, OS-level isolation among local processes, or recovery across all real server failures. Test each provider with a dedicated mailbox, then test permissions, paging, reply threading, flag changes, failure/restart, and actual send/receive before production use.
 
