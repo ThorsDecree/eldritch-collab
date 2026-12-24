@@ -64,6 +64,14 @@ def test_gmail_sent_reconciliation_verifies_message_id_header():
     assert calls[1][2] == {"format": "metadata", "metadataHeaders": "Message-ID"}
 
 
+def test_gmail_sent_reconciliation_fails_closed_on_truncated_search():
+    provider = Gmail({"token_env": "MAIL_TOKEN_TEST", "mailbox_email": "resident@example.com"})
+    provider.request = lambda *_args, **_kwargs: {"messages": [{"id": "g1"}], "nextPageToken": "more"}
+
+    with pytest.raises(MailError, match="too many"):
+        provider.find_sent_by_message_id("<stable@example.com>")
+
+
 class FakeImap:
     def __init__(self, validity=b"123"):
         self.validity = validity
@@ -120,6 +128,21 @@ def test_imap_sent_reconciliation_requires_configured_folder_and_reads_headers_o
     assert result["observed"] is True
     assert result["sent_folder"] == "Sent"
     assert ("fetch", "42", "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])") in imap.requests
+
+
+def test_imap_sent_reconciliation_fails_closed_on_too_many_candidates():
+    class ManyCandidates(FakeImap):
+        def uid(self, *args):
+            self.requests.append(args)
+            if args[0] == "search":
+                return "OK", [b" ".join(str(uid).encode() for uid in range(21))]
+            raise AssertionError("candidate lookup should stop at the bound")
+
+    provider = ImapSmtp({"sent_folder": "Sent"})
+    imap = ManyCandidates()
+    with patch.object(provider, "connect", return_value=imap):
+        with pytest.raises(MailError, match="too many"):
+            provider.find_sent_by_message_id("<stable@example.com>")
 
 
 def test_smtp_uses_envelope_addresses_and_message_id(monkeypatch):

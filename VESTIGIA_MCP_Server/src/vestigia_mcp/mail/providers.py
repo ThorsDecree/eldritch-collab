@@ -268,14 +268,18 @@ class Gmail:
             "q": f"in:sent rfc822msgid:{message_id}",
             "maxResults": "20",
         })
-        candidates = result.get("messages", []) if isinstance(result, dict) else []
+        if not isinstance(result, dict):
+            raise MailError("Gmail returned an invalid Sent search result")
+        candidates = result.get("messages", [])
         if not isinstance(candidates, list):
             raise MailError("Gmail returned an invalid Sent search result")
+        if result.get("nextPageToken"):
+            raise MailError("Gmail Sent search returned too many Message-ID candidates")
         checked = 0
         for candidate in candidates[:20]:
             provider_id = candidate.get("id") if isinstance(candidate, dict) else None
             if not isinstance(provider_id, str) or not provider_id:
-                continue
+                raise MailError("Gmail returned an invalid Sent message reference")
             detail = self.request(
                 "GET", "/messages/" + urllib.parse.quote(provider_id, safe=""),
                 {"format": "metadata", "metadataHeaders": "Message-ID"},
@@ -283,10 +287,13 @@ class Gmail:
             payload = detail.get("payload", {}) if isinstance(detail, dict) else {}
             headers = payload.get("headers", []) if isinstance(payload, dict) else []
             if not isinstance(headers, list):
-                continue
+                raise MailError("Gmail returned invalid Message-ID metadata")
             checked += 1
-            observed = next((item.get("value", "") for item in headers
-                             if isinstance(item, dict) and str(item.get("name", "")).casefold() == "message-id"), "")
+            message_id_headers = [item.get("value", "") for item in headers
+                                  if isinstance(item, dict) and str(item.get("name", "")).casefold() == "message-id"]
+            if not message_id_headers:
+                raise MailError("Gmail omitted Message-ID metadata during Sent reconciliation")
+            observed = message_id_headers[0]
             if isinstance(observed, str) and observed.strip().casefold() == message_id.strip().casefold():
                 return {"supported": True, "observed": True, "provider_message_id": provider_id,
                         "search": "Gmail Sent header match", "candidates_checked": checked}
@@ -451,15 +458,17 @@ class ImapSmtp:
             if status != "OK":
                 raise MailError("IMAP Sent search failed")
             raw_ids = (data[0] if data and data[0] else b"").split()
-            if len(raw_ids) > 100:
+            if len(raw_ids) > 20:
                 raise MailError("IMAP Sent search returned too many Message-ID candidates")
             checked = 0
             for uid in raw_ids[:20]:
                 status, body = c.uid("fetch", uid.decode("ascii"), "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
                 if status != "OK" or not body or not isinstance(body[0], tuple):
-                    continue
+                    raise MailError("IMAP could not verify a Sent Message-ID candidate")
                 checked += 1
                 observed = parse_message(body[0][1]).get("message_id", "").strip()
+                if not observed:
+                    raise MailError("IMAP omitted Message-ID metadata during Sent reconciliation")
                 if observed.casefold() == message_id.strip().casefold():
                     return {"supported": True, "observed": True, "sent_folder": sent_folder,
                             "uidvalidity": validity, "uid": uid.decode("ascii"),
