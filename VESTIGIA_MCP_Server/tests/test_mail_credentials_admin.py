@@ -195,6 +195,7 @@ def test_grant_revoke_regrant_invalidates_old_cursor_and_draft(tmp_path):
     browse = service.browse("shared")
     old_cursor = browse["items"][0]["open_token"]
     draft = service.draft("shared", "friend@example.com", "hello", "body")
+    authorization = service.authorize_send("shared", draft["id"], draft["revision"])
     args = Namespace(account="shared", resident_id="alice", yes=True)
 
     admin.revoke_account(Namespace(**vars(args), credentials=False), path, CredentialVault(tmp_path / "creds", "test"))
@@ -203,7 +204,7 @@ def test_grant_revoke_regrant_invalidates_old_cursor_and_draft(tmp_path):
     with pytest.raises(MailError, match="configuration changed"):
         service.open("shared", old_cursor)
     with pytest.raises(MailError, match="configuration changed"):
-        service.send("shared", draft["id"], draft["revision"])
+        service.send("shared", draft["id"], draft["revision"], authorization["id"])
     with pytest.raises(MailError, match="draft route is stale"):
         service.inspect_draft("shared", draft["id"])
     assert service.drafts("shared") == []
