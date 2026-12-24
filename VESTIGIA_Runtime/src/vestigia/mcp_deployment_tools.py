@@ -170,8 +170,10 @@ def register_deployment_tools(house: Any) -> None:
         headers = []
         truncated = False
         for item in data["items"][:10]:
-            if not isinstance(item, dict):
-                continue
+            if not isinstance(item, dict) or item.get("unavailable"):
+                raise McpToolRejected(
+                    "The unread page contains an unavailable message; verify it in a private mailbox turn"
+                )
             header: dict[str, Any] = {}
             for key, maximum in (("from", 500), ("subject", 500), ("date", 80)):
                 value = item.get(key)
@@ -180,8 +182,9 @@ def register_deployment_tools(house: Any) -> None:
                     truncated = truncated or len(value) > maximum
             if isinstance(item.get("unread"), bool):
                 header["unread"] = item["unread"]
-            if header:
-                headers.append(header)
+            if not header:
+                raise McpToolRejected("The unread page contains a message without readable headers")
+            headers.append(header)
         return {
             "account": mail_bell_account,
             "folder": "INBOX",
