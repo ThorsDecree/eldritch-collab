@@ -148,6 +148,19 @@ def test_reconciliation_records_sent_observation_without_claiming_delivery(setup
     assert len(fake.sent) == 0
 
 
+def test_reconciliation_accepts_legacy_sent_status(setup_mail):
+    service, _, _ = setup_mail
+    draft = service.draft("liora", "friend@example.com", "Hi", "Hello")
+    authorization = service.authorize_send("liora", draft["id"], draft["revision"])
+    service.send("liora", draft["id"], draft["revision"], authorization["id"])
+    with service.lock, service.db:
+        service.db.execute("UPDATE drafts SET status='sent' WHERE id=?", (draft["id"],))
+
+    result = service.reconcile("liora", draft["id"])
+
+    assert result["outcome"] == "observed_in_sent"
+
+
 def test_draft_only_policy_has_no_send_authorization(setup_mail):
     service, _, config = setup_mail
     values = json.loads(config.read_text())

@@ -89,7 +89,6 @@ class Mailroom:
         self.db.execute("CREATE INDEX IF NOT EXISTS mail_drafts_owner ON drafts(account, principal_id)")
         self.db.execute("CREATE INDEX IF NOT EXISTS mail_authorizations_owner ON send_authorizations(account, principal_id, draft_id)")
         self.db.execute("CREATE INDEX IF NOT EXISTS mail_reconciliations_owner ON delivery_reconciliations(account, principal_id, draft_id)")
-        self.db.execute("UPDATE drafts SET status='accepted_by_provider' WHERE status='sent'")
         # A draft left in 'sending' after a crash must be inspected, never retried.
 
     def bind_principal(self, principal_id: str) -> "Mailroom":
@@ -821,7 +820,7 @@ class Mailroom:
         draft = json.loads(row[0])
         if draft.get("config_digest") != self._route_digest(cfg):
             raise MailError("Mailbox configuration changed; create a new draft")
-        if row[2] not in {"sending", "unknown", "accepted_by_provider", "observed_in_sent"}:
+        if row[2] not in {"sending", "unknown", "sent", "accepted_by_provider", "observed_in_sent"}:
             raise MailError("Only a submitted or uncertain draft can be reconciled")
         message_id = draft.get("message_id")
         if not isinstance(message_id, str) or not message_id or "\n" in message_id or "\r" in message_id:
