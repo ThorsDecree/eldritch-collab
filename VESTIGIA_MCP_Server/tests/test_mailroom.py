@@ -248,6 +248,23 @@ def test_external_approval_is_separate_and_binds_exact_draft(setup_mail):
     assert len(fake.sent) == 1
 
 
+def test_external_approval_requires_owner_send_grant_before_queueing(setup_mail):
+    service, _, config = setup_mail
+    values = json.loads(config.read_text())
+    values["accounts"]["liora"]["resident_grants"]["liora-gutterstar"] = ["read", "draft"]
+    values["accounts"]["liora"]["resident_grants"]["palim"] = ["approve"]
+    values["accounts"]["liora"]["resident_send_policies"] = {
+        "liora-gutterstar": {"mode": "external_approval", "approver_principal_ids": ["palim"]},
+    }
+    config.write_text(json.dumps(values))
+    approver = service.bind_principal("palim")
+    draft = service.draft("liora", "friend@example.com", "Hi", "Hello")
+
+    with pytest.raises(MailError, match="Account unavailable"):
+        service.authorize_send("liora", draft["id"], draft["revision"])
+    assert approver.approval_queue("liora") == []
+
+
 def test_config_change_invalidates_navigation_and_draft(setup_mail):
     service, _, config = setup_mail
     token = service.browse("liora")["items"][0]["open_token"]

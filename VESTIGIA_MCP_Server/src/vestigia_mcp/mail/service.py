@@ -607,6 +607,8 @@ class Mailroom:
         policy = self._send_policy(draft_cfg, account_name=account)
         if policy["mode"] == "draft_only":
             raise MailError("This mailbox is configured for drafts only")
+        cfg = self.account(account, "send")
+        policy = self._send_policy(cfg, account_name=account)
         if isinstance(expires_in_seconds, bool) or not isinstance(expires_in_seconds, int) or not 60 <= expires_in_seconds <= 3600:
             raise MailError("Authorization expiry must be between 60 and 3600 seconds")
         now = datetime.now(timezone.utc)
@@ -618,8 +620,6 @@ class Mailroom:
             scope = "external_approval"
             status = "pending_approval"
         else:
-            cfg = self.account(account, "send")
-            policy = self._send_policy(cfg, account_name=account)
             if policy["mode"] == "scoped_standing":
                 standing = policy["standing_grant"]
                 standing_expiry = datetime.fromisoformat(standing["expires_at"])
@@ -643,7 +643,7 @@ class Mailroom:
             if not row or row[1] != revision or row[2] != "draft":
                 raise MailError("Draft revision is stale or submission was already attempted")
             draft = json.loads(row[0])
-            expected_route = self._route_digest(draft_cfg if policy["mode"] == "external_approval" else cfg)
+            expected_route = self._route_digest(cfg)
             if draft.get("config_digest") != expected_route:
                 raise MailError("Mailbox configuration changed; create a new draft")
             envelope_digest, summary = self._send_envelope(account, draft_id, revision, draft, scope=scope)
