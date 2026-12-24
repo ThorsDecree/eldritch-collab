@@ -127,6 +127,27 @@ def test_ambiguous_send_is_not_retried(setup_mail):
     assert len(fake.sent) == 1
 
 
+def test_reconciliation_records_sent_observation_without_claiming_delivery(setup_mail):
+    service, fake, _ = setup_mail
+    draft = service.draft("liora", "friend@example.com", "Hi", "Hello")
+    authorization = service.authorize_send("liora", draft["id"], draft["revision"])
+    fake.fail = True
+    with pytest.raises(MailError, match="unknown"):
+        service.send("liora", draft["id"], draft["revision"], authorization["id"])
+
+    observed = service.reconcile("liora", draft["id"])
+    assert observed["outcome"] == "observed_in_sent"
+    assert observed["recipient_delivery"] == "not_verified"
+    assert service.inspect_draft("liora", draft["id"])["status"] == "observed_in_sent"
+    assert len(fake.sent) == 1
+
+    fake.sent.clear()
+    absent = service.reconcile("liora", draft["id"])
+    assert absent["outcome"] == "not_observed"
+    assert len(absent["history"]) == 2
+    assert len(fake.sent) == 0
+
+
 def test_draft_only_policy_has_no_send_authorization(setup_mail):
     service, _, config = setup_mail
     values = json.loads(config.read_text())
@@ -321,7 +342,7 @@ def test_mcp_tools_wire_browse_read_draft_and_permissions(tmp_path, monkeypatch)
     async def exercise():
         async with Client(server) as client:
             listed = await client.list_tools()
-            assert {"mail.accounts", "mail.folders", "mail.browse", "mail.read", "mail.draft", "mail.authorize", "mail.authorizations", "mail.authorization_revoke", "mail.authorization_policy", "mail.standing_grant_revoke", "mail.approval_queue", "mail.authorization_review", "mail.authorization_approve", "mail.authorization_reject", "mail.send"}.issubset({tool.name for tool in listed.tools})
+            assert {"mail.accounts", "mail.folders", "mail.browse", "mail.read", "mail.draft", "mail.authorize", "mail.authorizations", "mail.authorization_revoke", "mail.authorization_policy", "mail.standing_grant_revoke", "mail.approval_queue", "mail.authorization_review", "mail.authorization_approve", "mail.authorization_reject", "mail.send", "mail.reconcile"}.issubset({tool.name for tool in listed.tools})
             browse_contract = next(tool.model_dump(by_alias=True, exclude_none=True)
                                    for tool in listed.tools if tool.name == "mail.browse")
             assert "principal_id" not in browse_contract["inputSchema"]["properties"]

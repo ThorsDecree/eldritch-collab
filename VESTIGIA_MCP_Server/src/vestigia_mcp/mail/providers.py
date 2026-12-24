@@ -260,6 +260,39 @@ class Gmail:
             body["threadId"] = draft["thread_id"]
         return self.request("POST", "/messages/send", body=body)
 
+    def find_sent_by_message_id(self, message_id: str) -> dict:
+        """Search Gmail Sent and verify the exact Message-ID header without reading bodies."""
+        if not isinstance(message_id, str) or not message_id or any(ord(ch) < 32 for ch in message_id):
+            raise MailError("Message-ID is invalid for reconciliation")
+        result = self.request("GET", "/messages", {
+            "q": f"in:sent rfc822msgid:{message_id}",
+            "maxResults": "20",
+        })
+        candidates = result.get("messages", []) if isinstance(result, dict) else []
+        if not isinstance(candidates, list):
+            raise MailError("Gmail returned an invalid Sent search result")
+        checked = 0
+        for candidate in candidates[:20]:
+            provider_id = candidate.get("id") if isinstance(candidate, dict) else None
+            if not isinstance(provider_id, str) or not provider_id:
+                continue
+            detail = self.request(
+                "GET", "/messages/" + urllib.parse.quote(provider_id, safe=""),
+                {"format": "metadata", "metadataHeaders": "Message-ID"},
+            )
+            payload = detail.get("payload", {}) if isinstance(detail, dict) else {}
+            headers = payload.get("headers", []) if isinstance(payload, dict) else []
+            if not isinstance(headers, list):
+                continue
+            checked += 1
+            observed = next((item.get("value", "") for item in headers
+                             if isinstance(item, dict) and str(item.get("name", "")).casefold() == "message-id"), "")
+            if isinstance(observed, str) and observed.strip().casefold() == message_id.strip().casefold():
+                return {"supported": True, "observed": True, "provider_message_id": provider_id,
+                        "search": "Gmail Sent header match", "candidates_checked": checked}
+        return {"supported": True, "observed": False, "search": "Gmail Sent header search",
+                "candidates_checked": checked}
+
 
 class ImapSmtp:
     def __init__(self, config: dict, *, credential_vault=None, credential_values: dict[str, str] | None = None):
@@ -402,4 +435,36 @@ class ImapSmtp:
             if refused:
                 raise MailError("SMTP refused one or more recipients; delivery may be partial")
         return {"message_id": draft["message_id"]}
+
+    def find_sent_by_message_id(self, message_id: str) -> dict:
+        """Search one explicitly configured Sent folder; never infer mailbox folder names."""
+        sent_folder = self.config.get("sent_folder")
+        if not isinstance(sent_folder, str) or not sent_folder.strip():
+            return {"supported": False, "observed": None, "reason": "sent_folder_not_configured"}
+        if (not isinstance(message_id, str) or not message_id or len(message_id) > 998
+                or any(ord(ch) < 32 or ch in {'"', "\\"} for ch in message_id)):
+            raise MailError("Message-ID is invalid for reconciliation")
+        quoted_id = '"' + message_id + '"'
+        with self.connect() as c:
+            validity = self.select(c, sent_folder)
+            status, data = c.uid("search", None, "HEADER", "Message-ID", quoted_id)
+            if status != "OK":
+                raise MailError("IMAP Sent search failed")
+            raw_ids = (data[0] if data and data[0] else b"").split()
+            if len(raw_ids) > 100:
+                raise MailError("IMAP Sent search returned too many Message-ID candidates")
+            checked = 0
+            for uid in raw_ids[:20]:
+                status, body = c.uid("fetch", uid.decode("ascii"), "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+                if status != "OK" or not body or not isinstance(body[0], tuple):
+                    continue
+                checked += 1
+                observed = parse_message(body[0][1]).get("message_id", "").strip()
+                if observed.casefold() == message_id.strip().casefold():
+                    return {"supported": True, "observed": True, "sent_folder": sent_folder,
+                            "uidvalidity": validity, "uid": uid.decode("ascii"),
+                            "search": "IMAP Sent header match", "candidates_checked": checked}
+        return {"supported": True, "observed": False, "sent_folder": sent_folder,
+                "uidvalidity": validity, "search": "IMAP Sent header search",
+                "candidates_checked": checked}
 

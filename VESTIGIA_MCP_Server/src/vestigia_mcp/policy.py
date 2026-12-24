@@ -44,6 +44,7 @@ DEFAULT_CAPABILITIES: tuple[Capability, ...] = (
     Capability("mail.authorization_approve", EffectClass.ACT, Decision.ALLOW, "Approve one exact-draft send request as a separately authorized resident."),
     Capability("mail.authorization_reject", EffectClass.ACT, Decision.ALLOW, "Reject one exact-draft send request as a separately authorized resident."),
     Capability("mail.send", EffectClass.ACT, Decision.ALLOW, "Submit one explicitly selected draft revision."),
+    Capability("mail.reconcile", EffectClass.PREPARE, Decision.ALLOW, "Record a read-only provider Sent lookup without retrying a submission."),
     Capability(
         "archive.status",
         EffectClass.PERCEIVE,

@@ -485,7 +485,11 @@ def create_server(
             args = {"account": account, "draft_id": draft_id, "revision": revision, "authorization_id": authorization_id}
             return mail_guarded("mail.send", args, lambda: mail_service().send(account, draft_id, revision, authorization_id))
 
-
+        @server.tool(name="mail.reconcile", title="Check provider Sent for one submission", annotations=LOCAL_WRITE_ANNOTATIONS)
+        def mail_reconcile(account: str, draft_id: str) -> dict[str, object]:
+            """Record a read-only Sent-folder lookup. This never retries and cannot verify recipient delivery."""
+            args = {"account": account, "draft_id": draft_id}
+            return mail_guarded("mail.reconcile", args, lambda: mail_service().reconcile(account, draft_id))
 
     if http_auth_config is not None:
         @server.tool(name="auth.identity", title="Inspect authenticated identity", annotations=READ_ONLY_ANNOTATIONS)

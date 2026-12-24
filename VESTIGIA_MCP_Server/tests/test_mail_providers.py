@@ -44,6 +44,26 @@ def test_gmail_wrong_identity_is_denied_before_mail_access(monkeypatch):
         assert call.call_count == 1
 
 
+def test_gmail_sent_reconciliation_verifies_message_id_header():
+    provider = Gmail({"token_env": "MAIL_TOKEN_TEST", "mailbox_email": "resident@example.com"})
+    calls = []
+
+    def request(method, path, query=None, body=None):
+        calls.append((method, path, query, body))
+        if path == "/messages":
+            return {"messages": [{"id": "provider-1"}]}
+        return {"payload": {"headers": [{"name": "Message-ID", "value": "<stable@example.com>"}]}}
+
+    provider.request = request
+    result = provider.find_sent_by_message_id("<stable@example.com>")
+
+    assert result["supported"] is True
+    assert result["observed"] is True
+    assert result["provider_message_id"] == "provider-1"
+    assert calls[0][2]["q"] == "in:sent rfc822msgid:<stable@example.com>"
+    assert calls[1][2] == {"format": "metadata", "metadataHeaders": "Message-ID"}
+
+
 class FakeImap:
     def __init__(self, validity=b"123"):
         self.validity = validity
@@ -78,6 +98,28 @@ def test_imap_peek_and_uidvalidity_guard():
         with pytest.raises(MailError, match="UIDVALIDITY changed"):
             transport.read("INBOX", {"id": "42", "uidvalidity": "123"})
     assert not any(item[0] == "fetch" for item in changed.requests)
+
+
+def test_imap_sent_reconciliation_requires_configured_folder_and_reads_headers_only():
+    transport = ImapSmtp({})
+    assert transport.find_sent_by_message_id("<stable@example.com>")["supported"] is False
+
+    class SentImap(FakeImap):
+        def uid(self, *args):
+            self.requests.append(args)
+            if args[0] == "search":
+                return "OK", [b"42"]
+            return "OK", [(b"headers", b"Message-ID: <stable@example.com>\r\n\r\n")]
+
+    transport = ImapSmtp({"sent_folder": "Sent"})
+    imap = SentImap()
+    with patch.object(transport, "connect", return_value=imap):
+        result = transport.find_sent_by_message_id("<stable@example.com>")
+
+    assert result["supported"] is True
+    assert result["observed"] is True
+    assert result["sent_folder"] == "Sent"
+    assert ("fetch", "42", "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])") in imap.requests
 
 
 def test_smtp_uses_envelope_addresses_and_message_id(monkeypatch):

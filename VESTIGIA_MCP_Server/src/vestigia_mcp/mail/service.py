@@ -68,6 +68,11 @@ class Mailroom:
             account TEXT NOT NULL, principal_id TEXT NOT NULL, grant_id TEXT NOT NULL,
             revoked_at TEXT NOT NULL, PRIMARY KEY(account, principal_id, grant_id)
         );
+        CREATE TABLE IF NOT EXISTS delivery_reconciliations (
+            id TEXT PRIMARY KEY, account TEXT NOT NULL, draft_id TEXT NOT NULL,
+            principal_id TEXT NOT NULL, requested_at TEXT NOT NULL,
+            outcome TEXT NOT NULL, evidence TEXT NOT NULL
+        );
         """)
         # Old unowned records cannot be safely assigned to a resident. The empty migration
         # owner keeps them hidden from every principal instead of guessing who owns them.
@@ -83,6 +88,8 @@ class Mailroom:
         self.db.execute("CREATE INDEX IF NOT EXISTS mail_bookmarks_owner ON bookmarks(account, principal_id)")
         self.db.execute("CREATE INDEX IF NOT EXISTS mail_drafts_owner ON drafts(account, principal_id)")
         self.db.execute("CREATE INDEX IF NOT EXISTS mail_authorizations_owner ON send_authorizations(account, principal_id, draft_id)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS mail_reconciliations_owner ON delivery_reconciliations(account, principal_id, draft_id)")
+        self.db.execute("UPDATE drafts SET status='accepted_by_provider' WHERE status='sent'")
         # A draft left in 'sending' after a crash must be inspected, never retried.
 
     def bind_principal(self, principal_id: str) -> "Mailroom":
@@ -801,6 +808,84 @@ class Mailroom:
                 status = row[0]
         return {"id": authorization_id, "status": status, "revoked_at": now if status == "revoked" else None}
 
+    def reconcile(self, account: str, draft_id: str) -> dict:
+        """Record one read-only provider Sent lookup; this method never resubmits mail."""
+        cfg = self.account(account, "draft")
+        with self.lock:
+            row = self.db.execute(
+                "SELECT data,digest,status,receipt FROM drafts WHERE id=? AND account=? AND principal_id=?",
+                (draft_id, account, self.principal_id),
+            ).fetchone()
+        if not row:
+            raise MailError("Draft unavailable")
+        draft = json.loads(row[0])
+        if draft.get("config_digest") != self._route_digest(cfg):
+            raise MailError("Mailbox configuration changed; create a new draft")
+        if row[2] not in {"sending", "unknown", "accepted_by_provider", "observed_in_sent"}:
+            raise MailError("Only a submitted or uncertain draft can be reconciled")
+        message_id = draft.get("message_id")
+        if not isinstance(message_id, str) or not message_id or "\n" in message_id or "\r" in message_id:
+            raise MailError("Draft has no usable Message-ID for reconciliation")
+        provider = self._provider(account, cfg)
+        error_type = None
+        try:
+            finder = getattr(provider, "find_sent_by_message_id", None)
+            evidence = finder(message_id) if callable(finder) else {
+                "supported": False, "observed": None, "reason": "provider_search_unavailable",
+            }
+            if not isinstance(evidence, dict) or not isinstance(evidence.get("supported"), bool):
+                raise MailError("Provider returned an invalid reconciliation result")
+            if not evidence["supported"]:
+                outcome = "unsupported"
+            elif evidence.get("observed") is True:
+                outcome = "observed_in_sent"
+            elif evidence.get("observed") is False:
+                outcome = "not_observed"
+            else:
+                raise MailError("Provider returned an invalid Sent observation")
+        except Exception as exc:
+            outcome = "search_failed"
+            evidence = {"supported": True, "observed": None}
+            error_type = type(exc).__name__
+        requested_at = datetime.now(timezone.utc).isoformat()
+        reconciliation_id = uuid.uuid4().hex
+        details = {
+            "evidence": evidence,
+            "recipient_delivery": "not_verified",
+            "error_type": error_type,
+            "next_action": "do not resend automatically; a Sent-folder result does not verify recipient delivery",
+        }
+        record = {
+            "id": reconciliation_id,
+            "account": account,
+            "draft_id": draft_id,
+            "principal_id": self.principal_id,
+            "requested_at": requested_at,
+            "outcome": outcome,
+            "message_id": message_id,
+            **details,
+        }
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT INTO delivery_reconciliations(id,account,draft_id,principal_id,requested_at,outcome,evidence) VALUES (?,?,?,?,?,?,?)",
+                (reconciliation_id, account, draft_id, self.principal_id, requested_at, outcome,
+                 json.dumps(details)),
+            )
+            receipt = json.loads(row[3]) if row[3] else {"status": row[2]}
+            receipt["latest_reconciliation"] = record
+            new_status = "observed_in_sent" if outcome == "observed_in_sent" else row[2]
+            self.db.execute(
+                "UPDATE drafts SET status=?,receipt=? WHERE id=? AND account=? AND principal_id=?",
+                (new_status, json.dumps(receipt), draft_id, account, self.principal_id),
+            )
+            history_rows = self.db.execute(
+                "SELECT id,requested_at,outcome,evidence FROM delivery_reconciliations WHERE account=? AND draft_id=? AND principal_id=? ORDER BY rowid DESC LIMIT 100",
+                (account, draft_id, self.principal_id),
+            ).fetchall()
+        history = [{"id": item[0], "requested_at": item[1], "outcome": item[2], **json.loads(item[3])}
+                   for item in history_rows]
+        return {**record, "history": history}
+
     def send(self, account: str, draft_id: str, revision: str, authorization_id: str) -> dict:
         cfg = self.account(account, "send")
         policy = self._send_policy(cfg, account_name=account)
@@ -877,15 +962,19 @@ class Mailroom:
         try:
             result = self._provider(account, cfg).send(draft)
         except Exception as exc:
+            receipt = {"status": "unknown", "at": datetime.now(timezone.utc).isoformat(),
+                       "actor_principal_id": self.principal_id, "authorization_id": authorization_id,
+                       "envelope_sha256": authorization[1], "message_id": draft.get("message_id"),
+                       "error_type": type(exc).__name__}
             with self.lock, self.db:
-                self.db.execute("UPDATE drafts SET status='unknown' WHERE id=? AND account=? AND principal_id=?",
-                                (draft_id, account, self.principal_id))
+                self.db.execute("UPDATE drafts SET status='unknown',receipt=? WHERE id=? AND account=? AND principal_id=?",
+                                (json.dumps(receipt), draft_id, account, self.principal_id))
             raise MailError("Delivery outcome is unknown; check Sent before taking any further action") from exc
         receipt = {"status": "accepted_by_provider", "at": datetime.now(timezone.utc).isoformat(),
                    "actor_principal_id": self.principal_id, "authorization_id": authorization_id,
                    "envelope_sha256": authorization[1], "provider_result": result}
         with self.lock, self.db:
-            self.db.execute("UPDATE drafts SET status='sent',receipt=? WHERE id=? AND account=? AND principal_id=?",
+            self.db.execute("UPDATE drafts SET status='accepted_by_provider',receipt=? WHERE id=? AND account=? AND principal_id=?",
                             (json.dumps(receipt), draft_id, account, self.principal_id))
         return {"id": draft_id, "revision": revision, "receipt": receipt}
 

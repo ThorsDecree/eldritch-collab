@@ -140,7 +140,9 @@ audited with the mapped principal ID. No unauthenticated HTTP fallback is provid
 - A `scoped_standing` grant remains bounded by configured exact recipients or domains, expiry,
   and rolling send count. It issues a one-use authorization for each send, rather than sending
   directly. `mail.standing_grant_revoke` revokes the standing grant and unused authorizations.
-
+- `mail.reconcile` performs a read-only Sent-folder lookup and stores its evidence. A result in
+  Sent does not prove recipient delivery, and a missing result does not prove non-submission. It
+  never retries a send; generic IMAP/SMTP needs an explicit `sent_folder` setting.
 - This slice does not provide a hardened production deployment bundle or validate every OAuth
   provider's introspection response dialect. Test the selected provider's active, expired,
   revoked, wrong-audience, wrong-scope, and unmapped-subject cases before connecting live mail.
