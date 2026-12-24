@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from vestigia_mcp.mail.providers import MailError, parse_message, compose
+from vestigia_mcp.mail.providers import MailError, parse_message, compose, addresses
 from vestigia_mcp.mail.service import Mailroom
 
 
@@ -190,6 +190,10 @@ def test_message_headers_and_body():
     assert message["message_id"] == "<child@example.com>"
     assert message["bcc"] == "hidden@example.com"
     assert message["text"].strip() == "hello"
+    assert addresses({"to": "two@example.com", "cc": "", "bcc": ""}) == ["two@example.com"]
+    assert addresses({"to": "two@example.com", "cc": "copy@example.com", "bcc": "hidden@example.com"}) == [
+        "two@example.com", "copy@example.com", "hidden@example.com"
+    ]
 
 
 def test_mcp_tools_wire_browse_read_draft_and_permissions(tmp_path, monkeypatch):

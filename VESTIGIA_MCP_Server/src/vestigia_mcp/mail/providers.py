@@ -68,9 +68,11 @@ def compose(draft: dict, *, include_bcc_header: bool = True) -> bytes:
 
 
 def addresses(draft: dict) -> list[str]:
-    return [address for _, address in getaddresses([
-        draft.get("to", ""), draft.get("cc", ""), draft.get("bcc", "")
-    ]) if address]
+    fields = [
+        value for value in (draft.get("to", ""), draft.get("cc", ""), draft.get("bcc", ""))
+        if isinstance(value, str) and value.strip()
+    ]
+    return [address for _, address in getaddresses(fields) if address]
 
 
 def imap_search(query: str) -> list[str]:
