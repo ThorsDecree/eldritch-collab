@@ -41,6 +41,27 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual((self.root / "homes/resident/private.txt").read_bytes(), b"private\n")
         self.assertEqual(json.loads((backup / "manifest.json").read_text())["status"], "applied")
 
+    def test_force_plan_replaces_managed_edits_and_preserves_local_files(self):
+        managed = self.write("src/app.py", b"local edit\n")
+        custom = self.write("src/custom.py", b"keep me\n")
+        self.write("pyproject.toml", self.project)
+        target = {"src/app.py": b"upstream\n", "pyproject.toml": self.project}
+
+        plan = updater.build_force_plan(self.root, target)
+        backup = updater.apply_plan(self.root, plan, Path(self.temp.name) / "force-backup")
+
+        self.assertEqual(managed.read_bytes(), b"upstream\n")
+        self.assertEqual(custom.read_bytes(), b"keep me\n")
+        self.assertEqual((backup / "files/src/app.py").read_bytes(), b"local edit\n")
+
+    def test_force_plan_stops_for_dependency_changes(self):
+        self.write("src/app.py", b"local edit\n")
+        self.write("pyproject.toml", self.project)
+        changed_project = b'[project]\nname="fixture"\ndependencies=["new-package"]\n'
+        with self.assertRaisesRegex(updater.UpdateError, "Force update blocked"):
+            updater.build_force_plan(
+                self.root, {"src/app.py": b"upstream\n", "pyproject.toml": changed_project})
+
     def test_modified_file_aborts_entire_plan(self):
         self.write("src/a.py", b"user edit")
         base = {"src/a.py": b"old", "pyproject.toml": self.project}

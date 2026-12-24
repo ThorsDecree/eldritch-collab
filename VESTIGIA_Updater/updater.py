@@ -364,6 +364,24 @@ def build_plan(root, base, target):
     return actions
 
 
+def build_force_plan(root, target):
+    """Replace upstream-managed files and retain local-only files."""
+    current_project = local_bytes(root, "pyproject.toml")
+    if dependencies(current_project) != dependencies(target.get("pyproject.toml")):
+        raise UpdateError("Force update blocked: Python dependencies differ; review the environment first")
+    for dep in ("requirements.txt", "requirements-discord.txt", "uv.lock"):
+        current = local_bytes(root, dep)
+        if not same(current, target.get(dep)):
+            raise UpdateError(f"Force update blocked: {dep} differs; review the environment first")
+
+    actions = []
+    for rel, new in sorted(target.items()):
+        current = local_bytes(root, rel)
+        if not same(current, new):
+            actions.append({"path": rel, "before": current, "after": new})
+    return actions
+
+
 def sha(data):
     return None if data is None else hashlib.sha256(data).hexdigest()
 
@@ -528,9 +546,22 @@ def install_voice_transport_dependencies(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="preview only; don't update or start")
+    parser.add_argument("--force", action="store_true",
+                        help="replace upstream-managed files when the installed source baseline is unknown")
+    parser.add_argument("--instance", action="append", metavar="ID",
+                        help="limit this run to an instance ID; may be repeated")
     args = parser.parse_args()
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
-    instances = config["instances"]
+    all_instances = config["instances"]
+    known_ids = {instance["id"] for instance in all_instances}
+    requested_ids = set(args.instance or [])
+    unknown_ids = requested_ids - known_ids
+    if unknown_ids:
+        raise UpdateError("Unknown instance ID(s): " + ", ".join(sorted(unknown_ids)))
+    instances = [instance for instance in all_instances
+                 if not requested_ids or instance["id"] in requested_ids]
+    if not instances:
+        raise UpdateError("No instances selected")
     if any(not re.fullmatch(r"[a-z0-9-]+", x["id"]) for x in instances):
         raise UpdateError("Invalid instance ID in configuration")
     roots = [Path(x["root"]).absolute() for x in instances]
@@ -555,29 +586,34 @@ def main():
                 raise UpdateError(f"Unfinished prior update; inspect backup {pending}")
             if str(root) in active:
                 raise UpdateError("An associated process appears to be running")
-            check_import(root, component)
-            candidate_bases = find_bases(repo, latest, component, root)
-            selected_base = None
-            plan = None
-            last_plan_error = None
-            for candidate_base in candidate_bases:
-                for rev in (candidate_base, latest):
-                    if (rev, component) not in versions:
-                        versions[(rev, component)] = contents(repo, rev, component)
-                try:
-                    candidate_plan = build_plan(
-                        root, versions[(candidate_base, component)], versions[(latest, component)])
-                except UpdateError as exc:
-                    last_plan_error = exc
-                    continue
-                selected_base, plan = candidate_base, candidate_plan
-                break
-            if selected_base is None:
-                if last_plan_error:
-                    raise last_plan_error
-                raise UpdateError("No conflict-free upstream baseline; manual review needed")
-            base_rev = selected_base
-            print(f"  {label}: baseline {base_rev[:12]}, {len(plan)} file changes")
+            if (latest, component) not in versions:
+                versions[(latest, component)] = contents(repo, latest, component)
+            if args.force:
+                plan = build_force_plan(root, versions[(latest, component)])
+                print(f"  {label}: FORCE plan, {len(plan)} upstream-managed file changes")
+                print("    Existing upstream-managed files may be replaced; each is backed up.")
+            else:
+                check_import(root, component)
+                candidate_bases = find_bases(repo, latest, component, root)
+                selected_base = None
+                plan = None
+                last_plan_error = None
+                for candidate_base in candidate_bases:
+                    if (candidate_base, component) not in versions:
+                        versions[(candidate_base, component)] = contents(repo, candidate_base, component)
+                    try:
+                        candidate_plan = build_plan(
+                            root, versions[(candidate_base, component)], versions[(latest, component)])
+                    except UpdateError as exc:
+                        last_plan_error = exc
+                        continue
+                    selected_base, plan = candidate_base, candidate_plan
+                    break
+                if selected_base is None:
+                    if last_plan_error:
+                        raise last_plan_error
+                    raise UpdateError("No conflict-free upstream baseline; manual review needed")
+                print(f"  {label}: baseline {selected_base[:12]}, {len(plan)} file changes")
             for item in plan:
                 print("    " + item["path"])
             plans.append((instance, root, plan, None))
@@ -587,9 +623,10 @@ def main():
     if args.check:
         print("Preview only; no installation or launcher was changed.")
         return 0 if all(p[2] is not None for p in plans) else 1
-    print("\nThis updates only tracked software files and keeps per-instance backups.")
+    print("\nThis updates only upstream-managed software files and keeps per-instance backups.")
     print("Close any running instances first; process detection is best-effort.")
-    if input("Type UPDATE to apply the safe plans and start their launchers: ").strip() != "UPDATE":
+    confirmation = "FORCE UPDATE" if args.force else "UPDATE"
+    if input(f"Type {confirmation} to apply the plans and start their launchers: ").strip() != confirmation:
         print("Cancelled; nothing was updated or started.")
         return 1
     active = running_roots(roots)
@@ -631,7 +668,10 @@ def main():
         if str(root) in active:
             statuses[instance["launch_group"]] = False
     incomplete = False
+    selected_groups = {instance["launch_group"] for instance in instances}
     for launcher in config["launchers"]:
+        if launcher["group"] not in selected_groups:
+            continue
         group, path = launcher["group"], launcher.get("path")
         if not statuses.get(group):
             print(f"  {launcher['label']}: not started; update check did not pass")
