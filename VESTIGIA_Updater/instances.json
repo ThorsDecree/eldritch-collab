@@ -1,0 +1,20 @@
+{
+  "repository": "https://github.com/ThorsDecree/eldritch-collab.git",
+  "branch": "main",
+  "instances": [
+    {
+      "id": "resident-runtime",
+      "label": "Resident Runtime",
+      "component": "VESTIGIA_Runtime",
+      "root": "C:\\VESTIGIA\\Residents\\Resident\\VESTIGIA_Runtime",
+      "launch_group": "resident-runtime"
+    }
+  ],
+  "launchers": [
+    {
+      "group": "resident-runtime",
+      "label": "Resident Runtime",
+      "path": "C:\\VESTIGIA-Updater\\Start-Resident-Runtime.cmd"
+    }
+  ]
+}
