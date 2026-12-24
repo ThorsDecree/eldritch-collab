@@ -41,7 +41,7 @@ The server does not infer identity from an email address, display name, prompt, 
 3. Create one `principals` entry per allowed external subject. Record the provider's stable
    subject (`sub`) and map it to a stable lowercase resident ID. Grant only the capability names
    this resident needs. Avoid `mail.*` unless the resident is meant to have every mail action;
-   that group includes `mail.flags` and `mail.send`.
+   that group includes `mail.flags`, `mail.authorize`, and `mail.send`.
 4. Store the introspection client secret in the host's secret store and expose it to the MCP
    process under the environment name named by `introspection_client_secret_env`. Keep the JSON
    file and deployment environment file readable only by the operator/service account.
@@ -91,8 +91,8 @@ Example `http-auth.json` (illustrative IDs only; capability choices are operator
 }
 ```
 
-The example is read-only for provider mail state: it does not grant `mail.flags`, `mail.draft`, or
-`mail.send`. The config file contains no token or client secret. Changing the subject mapping or
+The example is read-only for provider mail state: it does not grant `mail.flags`, `mail.draft`,
+`mail.authorize`, or `mail.send`. The config file contains no token or client secret. Changing the subject mapping or
 capability list takes effect after the MCP process is restarted.
 
 ## Private Runtime and shared HTTP paths
@@ -127,7 +127,9 @@ audited with the mapped principal ID. No unauthenticated HTTP fallback is provid
   boundary and must enforce TLS, forward authorization safely, and avoid exposing the backend
   port. The proxy must not rewrite the externally configured resource URL or Host unexpectedly.
 - Mailbox resident grants remain necessary even when an HTTP principal has `mail.*` capabilities.
-  Keep `send` and provider flag changes off until the mailbox owner has authorized them.
+  Keep the mailbox `send` grant and the HTTP `mail.authorize`/`mail.send` capabilities off until
+  the mailbox owner has authorized that resident to send. A one-use authorization is a separate
+  tool step tied to one draft revision; it does not provide a second human approval channel.
 - This slice does not provide a hardened production deployment bundle or validate every OAuth
   provider's introspection response dialect. Test the selected provider's active, expired,
   revoked, wrong-audience, wrong-scope, and unmapped-subject cases before connecting live mail.

@@ -34,6 +34,9 @@ DEFAULT_CAPABILITIES: tuple[Capability, ...] = (
     Capability("mail.flags", EffectClass.ACT, Decision.ALLOW, "Update the read status of a message."),
     Capability("mail.bookmarks", EffectClass.PREPARE, Decision.ALLOW, "Save or list mail bookmarks."),
     Capability("mail.draft", EffectClass.PREPARE, Decision.ALLOW, "Create or inspect a local mail draft."),
+    Capability("mail.authorize", EffectClass.ACT, Decision.ALLOW, "Create a short-lived one-use authorization for the exact current draft envelope."),
+    Capability("mail.authorizations", EffectClass.PERCEIVE, Decision.ALLOW, "Inspect one-use send authorizations for an allowed mailbox."),
+    Capability("mail.authorization_revoke", EffectClass.ACT, Decision.ALLOW, "Revoke an unused one-use send authorization."),
     Capability("mail.send", EffectClass.ACT, Decision.ALLOW, "Submit one explicitly selected draft revision."),
     Capability(
         "archive.status",

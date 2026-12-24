@@ -48,24 +48,29 @@ def parse_message(raw: bytes) -> dict:
             except (LookupError, UnicodeError):
                 parts.append((part.get_payload(decode=True) or b"").decode("utf-8", errors="replace"))
     return {"from": str(msg.get("From", "")), "to": str(msg.get("To", "")),
-            "cc": str(msg.get("Cc", "")), "subject": str(msg.get("Subject", "")),
+            "cc": str(msg.get("Cc", "")), "bcc": str(msg.get("Bcc", "")),
+            "subject": str(msg.get("Subject", "")),
             "date": str(msg.get("Date", "")), "message_id": str(msg.get("Message-ID", "")),
             "references": str(msg.get("References", "")), "in_reply_to": str(msg.get("In-Reply-To", "")),
             "text": "\n".join(parts), "attachments": attachments}
 
 
-def compose(draft: dict) -> bytes:
+def compose(draft: dict, *, include_bcc_header: bool = True) -> bytes:
     msg = EmailMessage(policy=policy.SMTP)
     for key, header in (("from", "From"), ("to", "To"), ("cc", "Cc"), ("subject", "Subject"),
                         ("in_reply_to", "In-Reply-To"), ("references", "References"), ("message_id", "Message-ID")):
         if draft.get(key):
             msg[header] = draft[key]
+    if include_bcc_header and draft.get("bcc"):
+        msg["Bcc"] = draft["bcc"]
     msg.set_content(draft["text"])
     return msg.as_bytes()
 
 
 def addresses(draft: dict) -> list[str]:
-    return [address for _, address in getaddresses([draft.get("to", ""), draft.get("cc", "")]) if address]
+    return [address for _, address in getaddresses([
+        draft.get("to", ""), draft.get("cc", ""), draft.get("bcc", "")
+    ]) if address]
 
 
 def imap_search(query: str) -> list[str]:
@@ -390,7 +395,8 @@ class ImapSmtp:
             sender = getaddresses([draft["from"]])
             if len(sender) != 1 or not sender[0][1]:
                 raise MailError("Configured sender address is invalid")
-            refused = c.sendmail(sender[0][1], addresses(draft), compose(draft))
+            # Bcc recipients belong in the SMTP envelope, never in the delivered headers.
+            refused = c.sendmail(sender[0][1], addresses(draft), compose(draft, include_bcc_header=False))
             if refused:
                 raise MailError("SMTP refused one or more recipients; delivery may be partial")
         return {"message_id": draft["message_id"]}

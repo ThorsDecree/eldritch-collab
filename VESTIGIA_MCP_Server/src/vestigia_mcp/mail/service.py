@@ -56,6 +56,13 @@ class Mailroom:
         CREATE TABLE IF NOT EXISTS cursors (id TEXT PRIMARY KEY, state TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS bookmarks (id TEXT PRIMARY KEY, account TEXT NOT NULL, state TEXT NOT NULL, principal_id TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, account TEXT NOT NULL, data TEXT NOT NULL, digest TEXT NOT NULL, status TEXT NOT NULL, receipt TEXT, principal_id TEXT NOT NULL DEFAULT '');
+        CREATE TABLE IF NOT EXISTS send_authorizations (
+            id TEXT PRIMARY KEY, account TEXT NOT NULL, draft_id TEXT NOT NULL,
+            principal_id TEXT NOT NULL, revision TEXT NOT NULL, envelope_digest TEXT NOT NULL,
+            summary TEXT NOT NULL, scope TEXT NOT NULL, status TEXT NOT NULL,
+            created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+            revoked_at TEXT, consumed_at TEXT
+        );
         """)
         # Old unowned records cannot be safely assigned to a resident. The empty migration
         # owner keeps them hidden from every principal instead of guessing who owns them.
@@ -65,6 +72,7 @@ class Mailroom:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN principal_id TEXT NOT NULL DEFAULT ''")
         self.db.execute("CREATE INDEX IF NOT EXISTS mail_bookmarks_owner ON bookmarks(account, principal_id)")
         self.db.execute("CREATE INDEX IF NOT EXISTS mail_drafts_owner ON drafts(account, principal_id)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS mail_authorizations_owner ON send_authorizations(account, principal_id, draft_id)")
         # A draft left in 'sending' after a crash must be inspected, never retried.
 
     def bind_principal(self, principal_id: str) -> "Mailroom":
@@ -347,11 +355,51 @@ class Mailroom:
             visible.append({"id": item[0], **bookmark})
         return visible
 
-    def draft(self, account: str, to: str, subject: str, text: str, cc: str = "", reply_token: str | None = None) -> dict:
-        cfg = self.account(account, "draft")
-        if not to or not subject or len(text) > 100_000 or any("\n" in v or "\r" in v for v in (to, cc, subject)):
+    @staticmethod
+    def _validate_draft_fields(to: str, cc: str, bcc: str, subject: str, text: str) -> None:
+        if any(not isinstance(value, str) for value in (to, cc, bcc, subject, text)):
             raise MailError("Invalid draft fields")
-        draft = {"from": cfg["address"], "to": to, "cc": cc, "subject": subject, "text": text,
+        if (not to or not subject or len(text) > 100_000
+                or any("\n" in value or "\r" in value for value in (to, cc, bcc, subject))):
+            raise MailError("Invalid draft fields")
+
+    def _send_envelope(self, account: str, draft_id: str, revision: str, draft: dict) -> tuple[str, dict]:
+        attachments = draft.get("attachments", [])
+        if not isinstance(attachments, list) or attachments:
+            raise MailError("Attachments are not supported by this mailroom")
+        recipients = addresses(draft)
+        if not recipients:
+            raise MailError("Draft requires at least one recipient")
+        body_digest = hashlib.sha256(draft.get("text", "").encode("utf-8")).hexdigest()
+        summary = {
+            "scope": "send_once",
+            "principal_id": self.principal_id,
+            "account": account,
+            "draft_id": draft_id,
+            "revision": revision,
+            "recipients": recipients,
+            "to": draft.get("to", ""),
+            "cc": draft.get("cc", ""),
+            "bcc": draft.get("bcc", ""),
+            "subject": draft.get("subject", ""),
+            "body_sha256": body_digest,
+            "attachments": [],
+        }
+        material = {
+            **summary,
+            "from": draft.get("from", ""),
+            "message_id": draft.get("message_id", ""),
+            "in_reply_to": draft.get("in_reply_to", ""),
+            "references": draft.get("references", ""),
+            "thread_id": draft.get("thread_id", ""),
+            "config_digest": draft.get("config_digest", ""),
+        }
+        return digest(material), summary
+
+    def draft(self, account: str, to: str, subject: str, text: str, cc: str = "", reply_token: str | None = None, bcc: str = "") -> dict:
+        cfg = self.account(account, "draft")
+        self._validate_draft_fields(to, cc, bcc, subject, text)
+        draft = {"from": cfg["address"], "to": to, "cc": cc, "bcc": bcc, "subject": subject, "text": text,
                  "message_id": make_msgid(), "config_digest": self._route_digest(cfg)}
         if not addresses(draft):
             raise MailError("Draft requires at least one recipient")
@@ -395,10 +443,9 @@ class Mailroom:
         return [{"id": row[0], "revision": row[2], "status": row[3]} for row in rows
                 if json.loads(row[1]).get("config_digest") == current]
 
-    def edit_draft(self, account: str, draft_id: str, revision: str, to: str, subject: str, text: str, cc: str = "") -> dict:
+    def edit_draft(self, account: str, draft_id: str, revision: str, to: str, subject: str, text: str, cc: str = "", bcc: str = "") -> dict:
         cfg = self.account(account, "draft")
-        if not to or not subject or len(text) > 100_000 or any("\n" in v or "\r" in v for v in (to, cc, subject)):
-            raise MailError("Invalid draft fields")
+        self._validate_draft_fields(to, cc, bcc, subject, text)
         with self.lock, self.db:
             row = self.db.execute("SELECT data,digest,status FROM drafts WHERE id=? AND account=? AND principal_id=?",
                                   (draft_id, account, self.principal_id)).fetchone()
@@ -407,35 +454,138 @@ class Mailroom:
             draft = json.loads(row[0])
             if draft["config_digest"] != self._route_digest(cfg):
                 raise MailError("Mailbox configuration changed; create a new draft")
-            draft.update(to=to, subject=subject, text=text, cc=cc)
+            draft.update(to=to, subject=subject, text=text, cc=cc, bcc=bcc)
             if not addresses(draft):
                 raise MailError("Draft requires at least one recipient")
             new_revision = digest(draft)
             self.db.execute("UPDATE drafts SET data=?,digest=? WHERE id=? AND account=? AND principal_id=?",
                             (json.dumps(draft), new_revision, draft_id, account, self.principal_id))
+            self.db.execute("UPDATE send_authorizations SET status='invalidated' WHERE account=? AND draft_id=? AND principal_id=? AND status='authorized'",
+                            (account, draft_id, self.principal_id))
         return {"id": draft_id, "revision": new_revision, "status": "draft", "draft": draft}
 
-    def send(self, account: str, draft_id: str, revision: str) -> dict:
+    def authorize_send(self, account: str, draft_id: str, revision: str, expires_in_seconds: int = 900) -> dict:
         cfg = self.account(account, "send")
+        if isinstance(expires_in_seconds, bool) or not isinstance(expires_in_seconds, int) or not 60 <= expires_in_seconds <= 3600:
+            raise MailError("Authorization expiry must be between 60 and 3600 seconds")
+        now = datetime.now(timezone.utc)
+        expires = now.timestamp() + expires_in_seconds
+        with self.lock, self.db:
+            row = self.db.execute("SELECT data,digest,status FROM drafts WHERE id=? AND account=? AND principal_id=?",
+                                  (draft_id, account, self.principal_id)).fetchone()
+            if not row or row[1] != revision or row[2] != "draft":
+                raise MailError("Draft revision is stale or submission was already attempted")
+            draft = json.loads(row[0])
+            if draft.get("config_digest") != self._route_digest(cfg):
+                raise MailError("Mailbox configuration changed; create a new draft")
+            envelope_digest, summary = self._send_envelope(account, draft_id, revision, draft)
+            # Only one current authorization is useful for a draft. Re-authorization
+            # replaces a previous unused authorization instead of leaving parallel keys.
+            self.db.execute("UPDATE send_authorizations SET status='superseded' WHERE account=? AND draft_id=? AND principal_id=? AND status='authorized'",
+                            (account, draft_id, self.principal_id))
+            authorization_id = uuid.uuid4().hex
+            created_at = now.isoformat()
+            expires_at = datetime.fromtimestamp(expires, timezone.utc).isoformat()
+            self.db.execute(
+                "INSERT INTO send_authorizations(id,account,draft_id,principal_id,revision,envelope_digest,summary,scope,status,created_at,expires_at) "
+                "VALUES (?,?,?,?,?,?,?,?, 'authorized',?,?)",
+                (authorization_id, account, draft_id, self.principal_id, revision, envelope_digest,
+                 json.dumps(summary), "send_once", created_at, expires_at),
+            )
+        return {"id": authorization_id, **summary, "envelope_sha256": envelope_digest,
+                "created_at": created_at, "expires_at": expires_at, "status": "authorized"}
+
+    def authorizations(self, account: str, draft_id: str | None = None) -> list:
+        self.account(account, "send")
+        now = datetime.now(timezone.utc)
+        with self.lock, self.db:
+            self.db.execute("UPDATE send_authorizations SET status='expired' WHERE account=? AND principal_id=? AND status='authorized' AND expires_at<=?",
+                            (account, self.principal_id, now.isoformat()))
+            if draft_id:
+                rows = self.db.execute(
+                    "SELECT id,draft_id,revision,envelope_digest,summary,scope,status,created_at,expires_at,revoked_at,consumed_at "
+                    "FROM send_authorizations WHERE account=? AND principal_id=? AND draft_id=? ORDER BY rowid DESC LIMIT 100",
+                    (account, self.principal_id, draft_id),
+                ).fetchall()
+            else:
+                rows = self.db.execute(
+                    "SELECT id,draft_id,revision,envelope_digest,summary,scope,status,created_at,expires_at,revoked_at,consumed_at "
+                    "FROM send_authorizations WHERE account=? AND principal_id=? ORDER BY rowid DESC LIMIT 100",
+                    (account, self.principal_id),
+                ).fetchall()
+        return [{"id": row[0], "draft_id": row[1], "revision": row[2],
+                 "envelope_sha256": row[3], **json.loads(row[4]), "scope": row[5],
+                 "status": row[6], "created_at": row[7], "expires_at": row[8],
+                 "revoked_at": row[9], "consumed_at": row[10]} for row in rows]
+
+    def revoke_authorization(self, account: str, authorization_id: str) -> dict:
+        self.account(account, "send")
+        now = datetime.now(timezone.utc).isoformat()
+        with self.lock, self.db:
+            row = self.db.execute(
+                "SELECT status FROM send_authorizations WHERE id=? AND account=? AND principal_id=?",
+                (authorization_id, account, self.principal_id),
+            ).fetchone()
+            if row is None:
+                raise MailError("Authorization unavailable")
+            if row[0] == "authorized":
+                self.db.execute(
+                    "UPDATE send_authorizations SET status='revoked',revoked_at=? WHERE id=? AND account=? AND principal_id=? AND status='authorized'",
+                    (now, authorization_id, account, self.principal_id),
+                )
+                status = "revoked"
+            else:
+                status = row[0]
+        return {"id": authorization_id, "status": status, "revoked_at": now if status == "revoked" else None}
+
+    def send(self, account: str, draft_id: str, revision: str, authorization_id: str) -> dict:
+        cfg = self.account(account, "send")
+        now = datetime.now(timezone.utc).isoformat()
         with self.lock, self.db:
             row = self.db.execute("SELECT data,digest,status,receipt FROM drafts WHERE id=? AND account=? AND principal_id=?",
                                   (draft_id, account, self.principal_id)).fetchone()
             if not row or row[1] != revision or row[2] != "draft":
                 raise MailError("Draft revision is stale or submission was already attempted")
-            if json.loads(row[0])["config_digest"] != self._route_digest(cfg):
+            draft = json.loads(row[0])
+            if draft.get("config_digest") != self._route_digest(cfg):
                 raise MailError("Mailbox configuration changed; create a new draft")
+            authorization = self.db.execute(
+                "SELECT revision,envelope_digest,scope,status,expires_at FROM send_authorizations "
+                "WHERE id=? AND account=? AND draft_id=? AND principal_id=?",
+                (authorization_id, account, draft_id, self.principal_id),
+            ).fetchone()
+            if not authorization:
+                raise MailError("A current one-use send authorization is required")
+            if authorization[3] != "authorized":
+                raise MailError(f"Send authorization is {authorization[3]}")
+            if authorization[4] <= now:
+                raise MailError("Send authorization expired; review and authorize the draft again")
+            if authorization[0] != revision or authorization[2] != "send_once":
+                raise MailError("Send authorization does not match this draft revision")
+            envelope_digest, _summary = self._send_envelope(account, draft_id, revision, draft)
+            if authorization[1] != envelope_digest:
+                raise MailError("Send authorization does not match the current message envelope")
+            consumed = self.db.execute(
+                "UPDATE send_authorizations SET status='consumed',consumed_at=? WHERE id=? AND account=? AND principal_id=? AND status='authorized'",
+                (now, authorization_id, account, self.principal_id),
+            ).rowcount
+            if consumed != 1:
+                raise MailError("Send authorization was already used")
             changed = self.db.execute("UPDATE drafts SET status='sending' WHERE id=? AND account=? AND principal_id=? AND digest=? AND status='draft'",
                                       (draft_id, account, self.principal_id, revision)).rowcount
             if changed != 1:
                 raise MailError("Draft submission was already attempted")
+            self.db.execute("UPDATE send_authorizations SET status='invalidated' WHERE account=? AND draft_id=? AND principal_id=? AND status='authorized'",
+                            (account, draft_id, self.principal_id))
         try:
-            result = self._provider(account, cfg).send(json.loads(row[0]))
+            result = self._provider(account, cfg).send(draft)
         except Exception as exc:
             with self.lock, self.db:
                 self.db.execute("UPDATE drafts SET status='unknown' WHERE id=? AND account=?", (draft_id, account))
             raise MailError("Delivery outcome is unknown; check Sent before taking any further action") from exc
         receipt = {"status": "accepted_by_provider", "at": datetime.now(timezone.utc).isoformat(),
-                   "actor_principal_id": self.principal_id, "provider_result": result}
+                   "actor_principal_id": self.principal_id, "authorization_id": authorization_id,
+                   "envelope_sha256": authorization[1], "provider_result": result}
         with self.lock, self.db:
             self.db.execute("UPDATE drafts SET status='sent',receipt=? WHERE id=? AND account=? AND principal_id=?",
                             (json.dumps(receipt), draft_id, account, self.principal_id))

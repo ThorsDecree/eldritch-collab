@@ -96,25 +96,29 @@ def test_flags_and_grants(setup_mail):
 def test_draft_revision_and_single_send(setup_mail):
     service, fake, _ = setup_mail
     draft = service.draft("liora", "friend@example.com", "Hi", "Hello")
+    original_authorization = service.authorize_send("liora", draft["id"], draft["revision"])
     edited = service.edit_draft("liora", draft["id"], draft["revision"], "friend@example.com", "Hi", "Changed")
     with pytest.raises(MailError):
-        service.send("liora", draft["id"], draft["revision"])
-    result = service.send("liora", draft["id"], edited["revision"])
+        service.send("liora", draft["id"], draft["revision"], original_authorization["id"])
+    assert service.authorizations("liora", draft["id"])[0]["status"] == "invalidated"
+    authorization = service.authorize_send("liora", draft["id"], edited["revision"])
+    result = service.send("liora", draft["id"], edited["revision"], authorization["id"])
     assert result["receipt"]["status"] == "accepted_by_provider"
     with pytest.raises(MailError):
-        service.send("liora", draft["id"], edited["revision"])
+        service.send("liora", draft["id"], edited["revision"], authorization["id"])
     assert len(fake.sent) == 1
 
 
 def test_ambiguous_send_is_not_retried(setup_mail):
     service, fake, _ = setup_mail
     draft = service.draft("liora", "friend@example.com", "Hi", "Hello")
+    authorization = service.authorize_send("liora", draft["id"], draft["revision"])
     fake.fail = True
     with pytest.raises(MailError, match="unknown"):
-        service.send("liora", draft["id"], draft["revision"])
+        service.send("liora", draft["id"], draft["revision"], authorization["id"])
     assert service.inspect_draft("liora", draft["id"])["status"] == "unknown"
     with pytest.raises(MailError):
-        service.send("liora", draft["id"], draft["revision"])
+        service.send("liora", draft["id"], draft["revision"], authorization["id"])
     assert len(fake.sent) == 1
 
 
@@ -122,13 +126,14 @@ def test_config_change_invalidates_navigation_and_draft(setup_mail):
     service, _, config = setup_mail
     token = service.browse("liora")["items"][0]["open_token"]
     draft = service.draft("liora", "friend@example.com", "Hi", "Hello")
+    authorization = service.authorize_send("liora", draft["id"], draft["revision"])
     data = json.loads(config.read_text())
     data["accounts"]["liora"]["address"] = "different@example.com"
     config.write_text(json.dumps(data))
     with pytest.raises(MailError, match="configuration changed"):
         service.open("liora", token)
     with pytest.raises(MailError, match="configuration changed"):
-        service.send("liora", draft["id"], draft["revision"])
+        service.send("liora", draft["id"], draft["revision"], authorization["id"])
 
 
 def test_shared_mailbox_grants_and_local_state_are_resident_scoped(setup_mail, tmp_path):
@@ -162,7 +167,7 @@ def test_shared_mailbox_grants_and_local_state_are_resident_scoped(setup_mail, t
     with pytest.raises(MailError, match="Draft unavailable"):
         service.inspect_draft("liora", palim_draft["id"])
     with pytest.raises(MailError, match="Account unavailable"):
-        palim.send("liora", palim_draft["id"], palim_draft["revision"])
+        palim.send("liora", palim_draft["id"], palim_draft["revision"], "missing")
     assert fake.sent == []
 
 
@@ -178,11 +183,12 @@ def test_unauthorized_mailbox_is_denied_before_provider_lookup(setup_mail, monke
 
 
 def test_message_headers_and_body():
-    raw = compose({"from": "one@example.com", "to": "two@example.com", "subject": "Hi", "text": "hello",
+    raw = compose({"from": "one@example.com", "to": "two@example.com", "bcc": "hidden@example.com", "subject": "Hi", "text": "hello",
                    "in_reply_to": "<parent@example.com>", "references": "<parent@example.com>", "message_id": "<child@example.com>"})
     message = parse_message(raw)
     assert message["in_reply_to"] == "<parent@example.com>"
     assert message["message_id"] == "<child@example.com>"
+    assert message["bcc"] == "hidden@example.com"
     assert message["text"].strip() == "hello"
 
 
@@ -206,7 +212,7 @@ def test_mcp_tools_wire_browse_read_draft_and_permissions(tmp_path, monkeypatch)
     async def exercise():
         async with Client(server) as client:
             listed = await client.list_tools()
-            assert {"mail.accounts", "mail.folders", "mail.browse", "mail.read", "mail.draft", "mail.send"}.issubset({tool.name for tool in listed.tools})
+            assert {"mail.accounts", "mail.folders", "mail.browse", "mail.read", "mail.draft", "mail.authorize", "mail.authorizations", "mail.authorization_revoke", "mail.send"}.issubset({tool.name for tool in listed.tools})
             browse_contract = next(tool.model_dump(by_alias=True, exclude_none=True)
                                    for tool in listed.tools if tool.name == "mail.browse")
             assert "principal_id" not in browse_contract["inputSchema"]["properties"]
@@ -219,7 +225,7 @@ def test_mcp_tools_wire_browse_read_draft_and_permissions(tmp_path, monkeypatch)
             read = await client.call_tool("mail.read", {"account": "test", "token": token, "page_chars": 5})
             assert read.structured_content["text"] == "hello"
             draft = await client.call_tool("mail.draft", {"account": "test", "to": "friend@example.com", "subject": "Hi", "text": "Hello"})
-            send = await client.call_tool("mail.send", {"account": "test", "draft_id": draft.structured_content["id"], "revision": draft.structured_content["revision"]})
+            send = await client.call_tool("mail.send", {"account": "test", "draft_id": draft.structured_content["id"], "revision": draft.structured_content["revision"], "authorization_id": "missing"})
             assert send.is_error
             assert fake.sent == []
     asyncio.run(exercise())
@@ -239,9 +245,10 @@ def test_two_service_instances_submit_only_once(setup_mail, tmp_path):
     service, fake, config = setup_mail
     second = Mailroom(tmp_path / "state", config, principal_id="liora-gutterstar", provider_factory=lambda cfg: fake)
     draft = service.draft("liora", "friend@example.com", "Hi", "Hello")
-    service.send("liora", draft["id"], draft["revision"])
+    authorization = service.authorize_send("liora", draft["id"], draft["revision"])
+    service.send("liora", draft["id"], draft["revision"], authorization["id"])
     with pytest.raises(MailError, match="already attempted"):
-        second.send("liora", draft["id"], draft["revision"])
+        second.send("liora", draft["id"], draft["revision"], authorization["id"])
     assert len(fake.sent) == 1
 
 
@@ -249,9 +256,10 @@ def test_racing_submissions_only_one_transport_call(setup_mail, tmp_path):
     service, fake, config = setup_mail
     second = Mailroom(tmp_path / "state", config, principal_id="liora-gutterstar", provider_factory=lambda cfg: fake)
     draft = service.draft("liora", "friend@example.com", "Hi", "Hello")
+    authorization = service.authorize_send("liora", draft["id"], draft["revision"])
     def submit(room):
         try:
-            return room.send("liora", draft["id"], draft["revision"])["receipt"]["status"]
+            return room.send("liora", draft["id"], draft["revision"], authorization["id"])["receipt"]["status"]
         except MailError:
             return "rejected"
     with ThreadPoolExecutor(max_workers=2) as pool:

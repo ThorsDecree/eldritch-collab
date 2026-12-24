@@ -414,24 +414,43 @@ def create_server(
             return mail_guarded("mail.bookmarks", args, lambda: mail_service().bookmark(account, token, name) if token else {"bookmarks": mail_service().bookmarks(account)})
 
         @server.tool(name="mail.draft", title="Create or inspect a local draft", annotations=LOCAL_WRITE_ANNOTATIONS)
-        def mail_draft(account: str, to: str = "", subject: str = "", text: str = "", cc: str = "", reply_token: str | None = None, draft_id: str | None = None, revision: str | None = None, list_drafts: bool = False) -> dict[str, object]:
+        def mail_draft(account: str, to: str = "", subject: str = "", text: str = "", cc: str = "", reply_token: str | None = None, draft_id: str | None = None, revision: str | None = None, list_drafts: bool = False, bcc: str = "") -> dict[str, object]:
             """Create, inspect, list, or revise a local draft. Editing requires the current revision and full replacement fields."""
-            args = {"account": account, "to": to, "subject": subject, "text": text, "cc": cc, "reply_token": reply_token, "draft_id": draft_id, "revision": revision, "list_drafts": list_drafts}
+            args = {"account": account, "to": to, "subject": subject, "text": text, "cc": cc, "bcc": bcc, "reply_token": reply_token, "draft_id": draft_id, "revision": revision, "list_drafts": list_drafts}
             def operation() -> dict[str, object]:
                 if list_drafts:
                     return {"drafts": mail_service().drafts(account)}
                 if draft_id and revision:
-                    return mail_service().edit_draft(account, draft_id, revision, to, subject, text, cc)
+                    return mail_service().edit_draft(account, draft_id, revision, to, subject, text, cc, bcc)
                 if draft_id:
                     return mail_service().inspect_draft(account, draft_id)
-                return mail_service().draft(account, to, subject, text, cc, reply_token)
+                return mail_service().draft(account, to, subject, text, cc, reply_token, bcc)
             return mail_guarded("mail.draft", args, operation)
 
+        @server.tool(name="mail.authorize", title="Authorize one exact draft send", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_authorize(account: str, draft_id: str, revision: str, expires_in_seconds: int = 900) -> dict[str, object]:
+            """Authorize exactly one send of this revision and its To/Cc/Bcc, subject, body hash, and attachment set. Authorization expires after at most one hour and is invalidated by editing."""
+            args = {"account": account, "draft_id": draft_id, "revision": revision, "expires_in_seconds": expires_in_seconds}
+            return mail_guarded("mail.authorize", args,
+                                lambda: mail_service().authorize_send(account, draft_id, revision, expires_in_seconds))
+
+        @server.tool(name="mail.authorizations", title="Inspect one-use send authorizations", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_authorizations(account: str, draft_id: str | None = None) -> dict[str, object]:
+            args = {"account": account, "draft_id": draft_id}
+            return mail_guarded("mail.authorizations", args,
+                                lambda: {"authorizations": mail_service().authorizations(account, draft_id)})
+
+        @server.tool(name="mail.authorization_revoke", title="Revoke a one-use send authorization", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_authorization_revoke(account: str, authorization_id: str) -> dict[str, object]:
+            args = {"account": account, "authorization_id": authorization_id}
+            return mail_guarded("mail.authorization_revoke", args,
+                                lambda: mail_service().revoke_authorization(account, authorization_id))
+
         @server.tool(name="mail.send", title="Submit an explicitly selected draft", annotations=MAIL_WRITE_ANNOTATIONS)
-        def mail_send(account: str, draft_id: str, revision: str) -> dict[str, object]:
-            """Send only with the configured send grant and the exact reviewed draft revision. An unknown outcome is never retried automatically."""
-            args = {"account": account, "draft_id": draft_id, "revision": revision}
-            return mail_guarded("mail.send", args, lambda: mail_service().send(account, draft_id, revision))
+        def mail_send(account: str, draft_id: str, revision: str, authorization_id: str) -> dict[str, object]:
+            """Submit only with the matching short-lived one-use authorization. An unknown provider outcome consumes authorization and is never retried automatically."""
+            args = {"account": account, "draft_id": draft_id, "revision": revision, "authorization_id": authorization_id}
+            return mail_guarded("mail.send", args, lambda: mail_service().send(account, draft_id, revision, authorization_id))
 
     if http_auth_config is not None:
         @server.tool(name="auth.identity", title="Inspect authenticated identity", annotations=READ_ONLY_ANNOTATIONS)
