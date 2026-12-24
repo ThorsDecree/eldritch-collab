@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -40,14 +41,16 @@ def test_file_vault_is_explicit_private_and_round_trips(tmp_path):
 
     assert vault.get(reference) == "not-for-config"
     assert reference.startswith("file://home-a/liora/g1/password")
-    assert path.stat().st_mode & 0o777 == 0o600
-    assert path.parent.stat().st_mode & 0o777 == 0o700
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert path.parent.stat().st_mode & 0o777 == 0o700
     assert "not-for-config" not in json.dumps({"credential_refs": {"password": reference}})
 
     vault.delete(reference)
     assert not vault.exists(reference)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows ACLs do not use POSIX chmod permission bits")
 def test_file_vault_rejects_broadened_permissions(tmp_path):
     path = tmp_path / "credentials.json"
     path.write_text(json.dumps({"file://home/a/g1/password": "secret"}))
