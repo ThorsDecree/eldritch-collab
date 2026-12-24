@@ -98,6 +98,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "write_prefixes": [],
             "deployment_env_file": "",
             "gramophone_bells_enabled": False,
+            "mail_bells_enabled": False,
+            "mail_bell_account": "",
         },
     },
     "bridge_consult": {
@@ -340,6 +342,8 @@ ENV_MAP: dict[str, tuple[str, Callable[[str], Any]]] = {
     "VESTIGIA_CONTEXT_MCP_WRITE_PREFIXES": ("context_sources.mcp_archive.write_prefixes", parse_csv),
     "VESTIGIA_CONTEXT_MCP_DEPLOYMENT_ENV_FILE": ("context_sources.mcp_archive.deployment_env_file", str),
     "VESTIGIA_GRAMOPHONE_BELLS_ENABLED": ("context_sources.mcp_archive.gramophone_bells_enabled", _as_bool),
+    "VESTIGIA_CONTEXT_MCP_MAIL_BELLS_ENABLED": ("context_sources.mcp_archive.mail_bells_enabled", _as_bool),
+    "VESTIGIA_CONTEXT_MCP_MAIL_BELL_ACCOUNT": ("context_sources.mcp_archive.mail_bell_account", str),
     "VESTIGIA_RETRIEVAL_LIMIT": ("retrieval.limit", _as_int),
     "VESTIGIA_TRANSCRIPT_TAIL_MESSAGES": ("retrieval.transcript_tail_messages", _as_int),
     "VESTIGIA_AUTO_EXTRACT_MEMORY": ("memory.auto_extract_conservative_candidates", _as_bool),

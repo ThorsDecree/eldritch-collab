@@ -138,6 +138,13 @@ Existing Runtime Archive retrieval uses its own read-only configuration.
 `mcp.call` dispatches that tool with an `arguments` object; the server enforces its own
 policy, path grants, revision checks and seat tokens. Both actions are available in
 local web and CLI conversations and allowlisted one-to-one Discord DMs.
+When the operator separately enables `VESTIGIA_CONTEXT_MCP_MAIL_BELLS_ENABLED` and sets
+`VESTIGIA_CONTEXT_MCP_MAIL_BELL_ACCOUNT`, Runtime also exposes `mcp.mail.peek`. That helper
+uses the fixed configured account to return at most ten unread INBOX headers, with no body,
+open token, continuation, flag change, draft, or send. Bell turns may use that helper only
+when the scheduled bell is addressed to a private one-to-one Discord DM; `mcp.tools` and
+general `mcp.call` remain blocked in bell turns. The MCP deployment still checks the
+resident's `mail.read` grant on every request. See [Bells](BELLS.md#optional-email-check-bells).
 The MCP manifest resources are also readable through the native `archive.read_text`
 tool at `manifest.md` with the corresponding `live` or `snapshot` source.
 
