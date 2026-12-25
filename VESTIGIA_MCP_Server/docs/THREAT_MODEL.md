@@ -90,6 +90,28 @@ explicit, and the selected ID is included in responses and audit argument hashes
 an independent HousePort; routing does not merge memory, identity, receipts, or authority across
 houses.
 
+### Mailbox resident grants
+
+Mailroom uses a fixed process principal on private Runtime stdio deployments and a verified
+request-scoped principal on shared Streamable HTTP deployments. Runtime supplies its configured
+resident ID as a fixed child argument for stdio; MCP checks it against the deployment profile
+before exposing the server. HTTP verifies bearer tokens through the configured OAuth provider's
+introspection endpoint, checks audience and scope, then maps the provider subject to a resident
+and an explicit capability ceiling. Mail tools accept no caller-supplied resident ID. Account
+discovery and every provider operation intersect the active principal with the server deployment
+policy and that mailbox's explicit resident grant map. Cursors, bookmarks, local drafts, and audit
+attribution are also principal-scoped.
+
+This prevents an ordinary tool caller or prompt-injected message from selecting another
+principal through tool arguments. The provider owns user authentication and token issuance; the
+operator owns subject mapping and capability grants. HTTP introspection failure is closed. The
+HTTP listener binds only to loopback and still depends on the TLS proxy/tunnel and secret store
+being configured correctly. This is not protection from an operator or local process that can
+edit deployment profiles, change the Runtime home, read the credential environment, or open the
+SQLite state directly. Separate processes under one OS account are not an OS security boundary;
+stronger local isolation requires separate OS accounts and state directories. Runtime's local
+policy does not automatically govern independent clients of the shared HTTP listener.
+
 ### GameTable privacy and state authority
 
 GameTable has its own MCP-owned SQLite state and event store. Public and seat-filtered projections
@@ -128,9 +150,11 @@ as status plus coarse detail, not full returned content.
 
 ### Network exposure
 
-The initial transport is stdio. Streamable HTTP should be treated as a new threat surface, not
-as a cosmetic launch flag. Before remote use: authentication, allowed hosts/origins, TLS or a
-trusted tunnel, request limits, and deployment-scoped grants.
+Streamable HTTP is opt-in and requires OAuth resource-server authentication, host/origin
+validation, and a loopback listener. Remote use still depends on a trusted TLS reverse proxy or
+tunnel, external OAuth provider configuration, and narrowly scoped per-subject capability grants.
+Provider-specific onboarding, proxy hardening and request rate limiting remain deployment
+responsibilities. Do not expose the backend port directly.
 
 ## Future social-write requirements
 
@@ -142,3 +166,4 @@ resident/deployment -> account -> platform -> draft -> approval -> execution -> 
 
 The same content being drafted and being publicly posted are different events with different
 authorities.
+

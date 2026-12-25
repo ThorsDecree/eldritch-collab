@@ -25,6 +25,26 @@ class Capability:
 
 
 DEFAULT_CAPABILITIES: tuple[Capability, ...] = (
+    Capability("auth.identity", EffectClass.PERCEIVE, Decision.ALLOW, "Inspect the authenticated principal bound to this request."),
+    Capability("mail.accounts", EffectClass.PERCEIVE, Decision.ALLOW, "List configured mail accounts and grants."),
+    Capability("mail.folders", EffectClass.PERCEIVE, Decision.ALLOW, "List mailbox folders or labels."),
+    Capability("mail.browse", EffectClass.PERCEIVE, Decision.ALLOW, "Browse and search mail."),
+    Capability("mail.read", EffectClass.PERCEIVE, Decision.ALLOW, "Read one bounded mail message page."),
+    Capability("mail.thread", EffectClass.PERCEIVE, Decision.ALLOW, "Browse a provider-supported email thread."),
+    Capability("mail.flags", EffectClass.ACT, Decision.ALLOW, "Update the read status of a message."),
+    Capability("mail.bookmarks", EffectClass.PREPARE, Decision.ALLOW, "Save or list mail bookmarks."),
+    Capability("mail.draft", EffectClass.PREPARE, Decision.ALLOW, "Create or inspect a local mail draft."),
+    Capability("mail.authorize", EffectClass.ACT, Decision.ALLOW, "Create a one-use authorization under the resident's configured mail policy."),
+    Capability("mail.authorizations", EffectClass.PERCEIVE, Decision.ALLOW, "Inspect one-use send authorizations for an allowed mailbox."),
+    Capability("mail.authorization_revoke", EffectClass.ACT, Decision.ALLOW, "Revoke an unused one-use send authorization."),
+    Capability("mail.authorization_policy", EffectClass.PERCEIVE, Decision.ALLOW, "Inspect the resident's active send authorization mode and limits."),
+    Capability("mail.standing_grant_revoke", EffectClass.ACT, Decision.ALLOW, "Revoke this resident's scoped standing mail grant."),
+    Capability("mail.approval_queue", EffectClass.PERCEIVE, Decision.ALLOW, "List exact-draft send requests awaiting this resident's approval."),
+    Capability("mail.authorization_review", EffectClass.PERCEIVE, Decision.ALLOW, "Inspect the full exact draft before making an approval decision."),
+    Capability("mail.authorization_approve", EffectClass.ACT, Decision.ALLOW, "Approve one exact-draft send request as a separately authorized resident."),
+    Capability("mail.authorization_reject", EffectClass.ACT, Decision.ALLOW, "Reject one exact-draft send request as a separately authorized resident."),
+    Capability("mail.send", EffectClass.ACT, Decision.ALLOW, "Submit one explicitly selected draft revision."),
+    Capability("mail.reconcile", EffectClass.PREPARE, Decision.ALLOW, "Record a read-only provider Sent lookup without retrying a submission."),
     Capability(
         "archive.status",
         EffectClass.PERCEIVE,
@@ -515,3 +535,4 @@ class PolicyEngine:
                 f"Capability requires {capability.default.value}: {name}"
             )
         return capability
+

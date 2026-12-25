@@ -4,6 +4,8 @@ import sys
 from contextlib import contextmanager
 from types import ModuleType, SimpleNamespace
 
+import pytest
+
 from vestigia_mcp import cli
 
 
@@ -61,3 +63,30 @@ def test_dashboard_cli_passes_server_gallery_to_sidecar(monkeypatch) -> None:
     cli.main()
 
     assert captured == {"metrics": metrics, "port": 0, "gallery": gallery}
+
+
+def test_streamable_http_cli_fails_closed_without_oauth_resource_server_config(monkeypatch) -> None:
+    monkeypatch.delenv("VESTIGIA_MCP_HTTP_AUTH_CONFIG_FILE", raising=False)
+    monkeypatch.setattr(sys, "argv", ["vestigia-mcp", "--transport", "streamable-http"])
+
+    with pytest.raises(SystemExit):
+        cli.main()
+
+
+def test_shared_http_mailroom_uses_request_identity_without_static_principal() -> None:
+    cli.validate_mail_principal({
+        "VESTIGIA_MCP_MAIL_CONFIG_FILE": "/private/mail.json",
+        "VESTIGIA_MCP_HTTP_AUTH_CONFIG_FILE": "/private/http-auth.json",
+    }, expected=None)
+
+
+def test_mail_admin_subcommand_routes_without_starting_server(monkeypatch) -> None:
+    captured = {}
+    monkeypatch.setattr(sys, "argv", ["vestigia-mcp", "mail", "accounts"])
+    monkeypatch.setattr("vestigia_mcp.mail.admin.main", lambda arguments: captured.setdefault("arguments", arguments))
+
+    cli.main()
+
+    assert captured == {"arguments": ["accounts"]}
+
+

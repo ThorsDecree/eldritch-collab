@@ -41,6 +41,7 @@ def load_deployment_env(path: Path) -> dict[str, str]:
         "VESTIGIA_MCP_PORCHLIGHT_BRIDGE_TOKEN_PATH",
         "VESTIGIA_MCP_DAEMON_BRIDGE_TOKEN_PATH",
         "VESTIGIA_MCP_HOUSE_MECHANIC_TOKEN_PATH",
+        "VESTIGIA_MCP_MAIL_CONFIG_FILE",
     ):
         value = environment.get(optional_path, "")
         if value and not Path(value).is_absolute():
@@ -200,6 +201,9 @@ class Settings:
     activity_map_enabled: bool = False
     gametable_enabled: bool = False
     gametable_state_dir: Path | None = None
+    mail_config_file: Path | None = None
+    mail_principal_id: str | None = None
+    http_auth_config_file: Path | None = None
     gramophone_prefix: str = "Music"
     lanternslide_source_prefix: str = "pics"
     lanternslide_source_prefixes: tuple[str, ...] | None = None
@@ -307,6 +311,9 @@ class Settings:
             activity_map_enabled=_bool_env("VESTIGIA_MCP_ACTIVITY_MAP_ENABLED"),
             gametable_enabled=_bool_env("VESTIGIA_MCP_GAMETABLE_ENABLED"),
             gametable_state_dir=_optional_path("VESTIGIA_MCP_GAMETABLE_STATE_DIR"),
+            mail_config_file=_optional_path("VESTIGIA_MCP_MAIL_CONFIG_FILE"),
+            mail_principal_id=os.getenv("VESTIGIA_MCP_MAIL_PRINCIPAL_ID", "").strip() or None,
+            http_auth_config_file=_optional_path("VESTIGIA_MCP_HTTP_AUTH_CONFIG_FILE"),
             gramophone_prefix=normalize_relative_path(os.getenv("VESTIGIA_MCP_GRAMOPHONE_PREFIX", "Music")),
             lanternslide_source_prefix=lanternslide_source_prefix,
             lanternslide_source_prefixes=(
@@ -327,3 +334,4 @@ class Settings:
                 "VESTIGIA_MCP_LANTERNSLIDE_CONTACT_SHEET_MAX_BYTES", 4_000_000
             ),
         )
+

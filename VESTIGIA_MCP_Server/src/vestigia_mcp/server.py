@@ -10,6 +10,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, TypeVar
 
 from mcp.server import MCPServer
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 
@@ -28,12 +30,20 @@ from .health import (
     registry_status as inspect_registry_status,
     source_clock,
 )
+from .http_auth import (
+    AuthenticatedPrincipal,
+    OAuthIntrospectionVerifier,
+    load_http_auth_config,
+    principal_from_access_token,
+)
 from .gametable import GameTableError, GameTableStore
 from .gramophone import GramophoneService
 from .identity import system_identity as build_system_identity
 from .lanternslide import LanternslideService
 from .mounts import MountRegistry
-from .policy import DEFAULT_CAPABILITIES, PolicyDenied, PolicyEngine
+from .mail.providers import MailError
+from .mail.service import Mailroom
+from .policy import DEFAULT_CAPABILITIES, Decision, PolicyDenied, PolicyEngine
 from .porchlight import build_snapshot
 from .porchlight_share import PorchlightShareRequest, PorchlightShareService
 from .runtime_registry import RuntimeRegistry
@@ -60,6 +70,8 @@ LOCAL_WRITE_ANNOTATIONS = ToolAnnotations(
     open_world_hint=False,
     idempotent_hint=False,
 )
+MAIL_READ_ANNOTATIONS = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True, idempotent_hint=True)
+MAIL_WRITE_ANNOTATIONS = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True, idempotent_hint=False)
 CANONICAL_WRITE_ANNOTATIONS = ToolAnnotations(
     read_only_hint=False,
     destructive_hint=True,
@@ -102,6 +114,11 @@ def create_server(
     activity_metrics: DashboardMetrics | None = None,
 ) -> MCPServer:
     settings = settings or Settings.from_env()
+    http_auth_config = (
+        load_http_auth_config(settings.http_auth_config_file)
+        if settings.http_auth_config_file is not None
+        else None
+    )
     if activity_metrics is None:
         activity_metrics = DashboardMetrics(settings.deployment_id)
     activity_metrics.bind(settings.deployment_id)
@@ -111,6 +128,8 @@ def create_server(
             for capability in DEFAULT_CAPABILITIES
             if (settings.gametable_enabled or not capability.name.startswith("game."))
             and (settings.activity_map_enabled or capability.name != "house.activity_map")
+            and (settings.mail_config_file is not None or not capability.name.startswith("mail."))
+            and (http_auth_config is not None or capability.name != "auth.identity")
         )
     )
     ledger = AuditLedger(settings.state_dir, settings.deployment_id)
@@ -157,6 +176,12 @@ def create_server(
     )
     sense_registry = SenseOrganRegistry()
     receipt_garden = ReceiptGarden(settings.state_dir, settings.deployment_id)
+    if settings.mail_config_file and not settings.mail_principal_id and http_auth_config is None:
+        raise ValueError("VESTIGIA_MCP_MAIL_PRINCIPAL_ID is required when Mailroom is enabled")
+    mailroom = (Mailroom(settings.state_dir / "mailroom", settings.mail_config_file,
+                         principal_id=settings.mail_principal_id,
+                         credential_namespace=settings.deployment_id)
+                if settings.mail_config_file else None)
     gametable = (
         GameTableStore(
             settings.gametable_state_dir or settings.state_dir / "gametable",
@@ -180,7 +205,19 @@ def create_server(
             "identity, receipts, and house.glance are descriptive evidence surfaces, not memory "
             "or canonical authority. Prefer diff_detail for one known Archive path and diff for "
             "whole-tree comparison. Text search is literal evidence retrieval, not semantic "
-            "similarity."
+                "similarity. Mailroom access is bound to an operator-configured resident "
+                "principal; tool arguments cannot switch residents."
+        ),
+        token_verifier=OAuthIntrospectionVerifier(http_auth_config) if http_auth_config else None,
+        auth=(
+            AuthSettings(
+                issuer_url=http_auth_config.issuer_url,
+                resource_server_url=http_auth_config.resource_server_url,
+                required_scopes=list(http_auth_config.required_scopes),
+                validate_token_resource=True,
+            )
+            if http_auth_config
+            else None
         ),
     )
     if settings.activity_map_enabled:
@@ -237,13 +274,43 @@ def create_server(
     def gramophone_service() -> GramophoneService:
         return GramophoneService(source_for("live"), settings.state_dir, settings.gramophone_prefix)
 
+    def require_external_principal_capability(
+        capability_name: str,
+        arguments: dict[str, Any],
+        *,
+        request_id: str | None = None,
+    ) -> str | None:
+        if http_auth_config is None:
+            return None
+        principal = principal_from_access_token(get_access_token())
+        if principal is None:
+            raise ToolError("Authenticated principal is unavailable for this request")
+        capability_record = policy.capability(capability_name)
+        if capability_record is not None and not principal.allows(capability_name):
+            event = ledger.record(
+                capability_record,
+                arguments,
+                "denied",
+                decision=Decision.DENY,
+                request_id=request_id,
+                actor_principal_id=principal.principal_id,
+                detail="principal_capability_denied",
+            )
+            receipt_garden.record_audit_event(event)
+            raise ToolError("Capability is not granted to this authenticated principal")
+        return principal.principal_id
+
     def guarded(
         capability_name: str,
         arguments: dict[str, Any],
         operation: Callable[[], T],
         *,
         request_id: str | None = None,
+        actor_principal_id: str | None = None,
     ) -> T:
+        actor_principal_id = require_external_principal_capability(
+            capability_name, arguments, request_id=request_id
+        ) or actor_principal_id
         try:
             capability = policy.require_allowed(capability_name)
         except PolicyDenied as exc:
@@ -257,12 +324,14 @@ def create_server(
             DaemonBridgeError,
             HouseMechanicClientError,
             GameTableError,
+            MailError,
         ) as exc:
             event = ledger.record(
                 capability,
                 arguments,
                 "error",
                 request_id=request_id,
+                actor_principal_id=actor_principal_id,
                 detail=type(exc).__name__,
             )
             receipt_garden.record_audit_event(event)
@@ -273,6 +342,7 @@ def create_server(
                 arguments,
                 "error",
                 request_id=request_id,
+                actor_principal_id=actor_principal_id,
                 detail="unexpected_exception",
             )
             receipt_garden.record_audit_event(event)
@@ -282,9 +352,161 @@ def create_server(
             arguments,
             "ok",
             request_id=request_id,
+            actor_principal_id=actor_principal_id,
         )
         receipt_garden.record_audit_event(event)
         return result
+
+    def mail_service() -> Mailroom:
+        if mailroom is None:
+            raise MailError("Mailroom is disabled; configure VESTIGIA_MCP_MAIL_CONFIG_FILE")
+        principal = (
+            principal_from_access_token(get_access_token())
+            if http_auth_config is not None
+            else None
+        )
+        principal_id = principal.principal_id if principal is not None else settings.mail_principal_id
+        if principal_id is None:
+            raise MailError("Authenticated resident principal is unavailable")
+        return mailroom.bind_principal(principal_id)
+
+    def mail_guarded(capability_name: str, arguments: dict[str, Any], operation: Callable[[], T]) -> T:
+        return guarded(capability_name, arguments, operation,
+                       actor_principal_id=settings.mail_principal_id)
+
+    if mailroom is not None:
+        @server.tool(name="mail.accounts", title="List mailboxes", annotations=READ_ONLY_ANNOTATIONS)
+        def mail_accounts() -> dict[str, object]:
+            return mail_guarded("mail.accounts", {},
+                                lambda: {"principal_id": mail_service().principal_id,
+                                         "accounts": mail_service().accounts()})
+
+        @server.tool(name="mail.folders", title="List mailbox folders", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_folders(account: str) -> dict[str, object]:
+            return mail_guarded("mail.folders", {"account": account}, lambda: {"folders": mail_service().folders(account)})
+
+        @server.tool(name="mail.browse", title="Browse or search a mailbox", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_browse(account: str, folder: str = "", query: str = "", limit: int = 10, cursor: str | None = None) -> dict[str, object]:
+            """Browse headers. Pass next_cursor unchanged with the same filters; opening does not mark read."""
+            args = {"account": account, "folder": folder, "query": query, "limit": limit, "cursor": cursor}
+            return mail_guarded("mail.browse", args, lambda: mail_service().browse(account, folder, query, limit, cursor))
+
+        @server.tool(name="mail.read", title="Read a bounded message page", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_read(account: str, token: str, page_chars: int = 6000) -> dict[str, object]:
+            """Use an open_token from mail.browse or a next_cursor from this tool."""
+            args = {"account": account, "token": token, "page_chars": page_chars}
+            return mail_guarded("mail.read", args, lambda: mail_service().open(account, token, page_chars=page_chars))
+
+        @server.tool(name="mail.thread", title="Browse a message thread", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_thread(account: str, token: str, offset: int = 0, limit: int = 10) -> dict[str, object]:
+            """Browse a Gmail thread from a message open_token; generic IMAP threading is not yet supported."""
+            args = {"account": account, "token": token, "offset": offset, "limit": limit}
+            return mail_guarded("mail.thread", args, lambda: mail_service().thread(account, token, offset, limit))
+
+        @server.tool(name="mail.flags", title="Mark mail read or unread", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_flags(account: str, token: str, unread: bool) -> dict[str, object]:
+            return mail_guarded("mail.flags", {"account": account, "token": token, "unread": unread},
+                           lambda: mail_service().flag(account, token, unread))
+
+        @server.tool(name="mail.bookmarks", title="Save or list return points", annotations=LOCAL_WRITE_ANNOTATIONS)
+        def mail_bookmarks(account: str, token: str | None = None, name: str = "") -> dict[str, object]:
+            args = {"account": account, "token": token, "name": name}
+            return mail_guarded("mail.bookmarks", args, lambda: mail_service().bookmark(account, token, name) if token else {"bookmarks": mail_service().bookmarks(account)})
+
+        @server.tool(name="mail.draft", title="Create or inspect a local draft", annotations=LOCAL_WRITE_ANNOTATIONS)
+        def mail_draft(account: str, to: str = "", subject: str = "", text: str = "", cc: str = "", reply_token: str | None = None, draft_id: str | None = None, revision: str | None = None, list_drafts: bool = False, bcc: str = "") -> dict[str, object]:
+            """Create, inspect, list, or revise a local draft. List with list_drafts=true; inspect with draft_id; edit with draft_id, its current revision, and full replacement fields. Responses include an authorization-aware next_action. Drafts stay local until mail.send succeeds."""
+            args = {"account": account, "to": to, "subject": subject, "text": text, "cc": cc, "bcc": bcc, "reply_token": reply_token, "draft_id": draft_id, "revision": revision, "list_drafts": list_drafts}
+            def operation() -> dict[str, object]:
+                if list_drafts:
+                    return {"drafts": mail_service().drafts(account)}
+                if draft_id and revision:
+                    return mail_service().edit_draft(account, draft_id, revision, to, subject, text, cc, bcc)
+                if draft_id:
+                    return mail_service().inspect_draft(account, draft_id)
+                return mail_service().draft(account, to, subject, text, cc, reply_token, bcc)
+            return mail_guarded("mail.draft", args, operation)
+
+        @server.tool(name="mail.authorize", title="Authorize one exact draft send", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_authorize(account: str, draft_id: str, revision: str, expires_in_seconds: int = 900) -> dict[str, object]:
+            """Apply the resident's configured policy to one exact draft revision. Read the returned status and next_action: it may authorize one send or queue the draft for external approval. It never submits mail."""
+            args = {"account": account, "draft_id": draft_id, "revision": revision, "expires_in_seconds": expires_in_seconds}
+            return mail_guarded("mail.authorize", args,
+                                lambda: mail_service().authorize_send(account, draft_id, revision, expires_in_seconds))
+
+        @server.tool(name="mail.authorizations", title="Inspect one-use send authorizations", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_authorizations(account: str, draft_id: str | None = None) -> dict[str, object]:
+            args = {"account": account, "draft_id": draft_id}
+            return mail_guarded("mail.authorizations", args,
+                                lambda: {"authorizations": mail_service().authorizations(account, draft_id)})
+
+        @server.tool(name="mail.authorization_revoke", title="Revoke a one-use send authorization", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_authorization_revoke(account: str, authorization_id: str) -> dict[str, object]:
+            args = {"account": account, "authorization_id": authorization_id}
+            return mail_guarded("mail.authorization_revoke", args,
+                                lambda: mail_service().revoke_authorization(account, authorization_id))
+
+        @server.tool(name="mail.authorization_policy", title="Inspect send authorization policy", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_authorization_policy(account: str) -> dict[str, object]:
+            """Show the active send mode, whether this resident has a mailbox send grant, and the matching next step."""
+            return mail_guarded("mail.authorization_policy", {"account": account},
+                                lambda: mail_service().authorization_policy(account))
+
+        @server.tool(name="mail.standing_grant_revoke", title="Revoke scoped standing send grant", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_standing_grant_revoke(account: str) -> dict[str, object]:
+            return mail_guarded("mail.standing_grant_revoke", {"account": account},
+                                lambda: mail_service().revoke_standing_grant(account))
+
+        @server.tool(name="mail.approval_queue", title="List mail approvals awaiting review", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_approval_queue(account: str) -> dict[str, object]:
+            return mail_guarded("mail.approval_queue", {"account": account},
+                                lambda: {"approvals": mail_service().approval_queue(account)})
+
+        @server.tool(name="mail.authorization_review", title="Review exact draft before approval", annotations=MAIL_READ_ANNOTATIONS)
+        def mail_authorization_review(account: str, authorization_id: str) -> dict[str, object]:
+            args = {"account": account, "authorization_id": authorization_id}
+            return mail_guarded("mail.authorization_review", args,
+                                lambda: mail_service().review_authorization(account, authorization_id))
+
+        @server.tool(name="mail.authorization_approve", title="Approve one exact draft send", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_authorization_approve(account: str, authorization_id: str) -> dict[str, object]:
+            args = {"account": account, "authorization_id": authorization_id}
+            return mail_guarded("mail.authorization_approve", args,
+                                lambda: mail_service().approve_authorization(account, authorization_id))
+
+        @server.tool(name="mail.authorization_reject", title="Reject one exact draft send", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_authorization_reject(account: str, authorization_id: str) -> dict[str, object]:
+            args = {"account": account, "authorization_id": authorization_id}
+            return mail_guarded("mail.authorization_reject", args,
+                                lambda: mail_service().reject_authorization(account, authorization_id))
+
+        @server.tool(name="mail.send", title="Submit an explicitly selected draft", annotations=MAIL_WRITE_ANNOTATIONS)
+        def mail_send(account: str, draft_id: str, revision: str, authorization_id: str) -> dict[str, object]:
+            """Submit only with the matching short-lived one-use authorization. An unknown provider outcome consumes authorization; use mail.reconcile and never retry this submission automatically."""
+            args = {"account": account, "draft_id": draft_id, "revision": revision, "authorization_id": authorization_id}
+            return mail_guarded("mail.send", args, lambda: mail_service().send(account, draft_id, revision, authorization_id))
+
+        @server.tool(name="mail.reconcile", title="Check provider Sent for one submission", annotations=LOCAL_WRITE_ANNOTATIONS)
+        def mail_reconcile(account: str, draft_id: str) -> dict[str, object]:
+            """Record a read-only Sent-folder lookup and return outcome-specific recovery guidance. This never retries or verifies recipient delivery."""
+            args = {"account": account, "draft_id": draft_id}
+            return mail_guarded("mail.reconcile", args, lambda: mail_service().reconcile(account, draft_id))
+
+    if http_auth_config is not None:
+        @server.tool(name="auth.identity", title="Inspect authenticated identity", annotations=READ_ONLY_ANNOTATIONS)
+        def auth_identity() -> dict[str, object]:
+            """Show the stable VESTIGIA principal and capability ceiling for this connection."""
+            principal = principal_from_access_token(get_access_token())
+            if principal is None:
+                raise ToolError("Authenticated principal is unavailable for this request")
+            return guarded(
+                "auth.identity",
+                {},
+                lambda: {
+                    "principal_id": principal.principal_id,
+                    "capabilities": sorted(principal.capabilities),
+                },
+            )
 
     def browse_policy_scope(capability_name: str) -> str:
         capability = policy.capability(capability_name)
@@ -3036,6 +3258,9 @@ def create_server(
 
     def manifest_resource(source_name: str) -> str:
         try:
+            actor_principal_id = require_external_principal_capability(
+                "archive.read_text", {"source": source_name, "path": "manifest.md", "via": "resource"}
+            )
             capability = policy.require_allowed("archive.read_text")
             content = source_for(source_name).read_text(
                 "manifest.md",
@@ -3045,9 +3270,10 @@ def create_server(
                 capability,
                 {"source": source_name, "path": "manifest.md", "via": "resource"},
                 "ok",
+                actor_principal_id=actor_principal_id,
             )
             return content
-        except (PolicyDenied, ArchiveError) as exc:
+        except (PolicyDenied, ArchiveError, ToolError) as exc:
             raise ResourceError(str(exc)) from exc
 
     @server.resource("vestigia://archive/live/manifest")
@@ -3070,3 +3296,5 @@ mcp = create_server(_default_settings, activity_metrics=process_metrics)
 
 if __name__ == "__main__":
     mcp.run()
+
+

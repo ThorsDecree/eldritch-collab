@@ -69,6 +69,23 @@ def test_discovery_and_calls_require_a_private_turn(deployment, monkeypatch):
     assert "mcp.call" not in house.registry.forgeable_names()
 
 
+def test_mcp_child_receives_the_runtime_resident_as_a_non_model_binding(deployment, monkeypatch):
+    house, _ = deployment
+    captured = {}
+
+    def list_tools(client):
+        captured["args"] = client.args
+        return []
+
+    monkeypatch.setattr(McpStdioClient, "list_tools", list_tools)
+    dispatch(house, "mcp.tools", prefix="mail.")
+
+    resident_id = house.config.get("resident.id")
+    assert "--expected-mail-principal-id" in captured["args"]
+    index = captured["args"].index("--expected-mail-principal-id")
+    assert captured["args"][index + 1] == resident_id
+
+
 def dispatch(house, action, **fields):
     return house.dispatch(
         {"action": action, **fields}, turn_id="synthetic-turn", context=PRIVATE_TURN,

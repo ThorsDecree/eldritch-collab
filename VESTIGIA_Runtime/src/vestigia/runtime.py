@@ -598,6 +598,10 @@ class CoreRuntime:
                         and message.metadata.get("channel_id")
                         else {}
                     ),
+                    "bell_private_dm": bool(
+                        message.interface == "bell"
+                        and message.metadata.get("bell_private_dm", False)
+                    ),
                     "is_group_dm": bool(message.metadata.get("is_group_dm", False)),
                     "voice_invitation": message.metadata.get("voice_invitation"),
                 },
@@ -1365,6 +1369,7 @@ class CoreRuntime:
                                 "interface": metadata.get("interface"),
                                 "invocation": metadata.get("invocation"),
                                 "delivery_target": metadata.get("delivery_target"),
+                                "bell_private_dm": bool(metadata.get("bell_private_dm", False)),
                                 "is_group_dm": bool(metadata.get("is_group_dm", False)),
                                 "participant_id": metadata.get("participant_id"),
                                 "resident_id": metadata.get("resident_id"),

@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from vestigia_mcp.config import Settings
+from vestigia_mcp.cli import validate_mail_principal
 
 
 def test_media_ceiling_and_runtime_write_grants_are_explicit_env(monkeypatch) -> None:
@@ -47,6 +48,32 @@ def test_runtime_write_grants_default_to_empty(monkeypatch) -> None:
     assert settings.runtime_write_actions == ()
     assert settings.archive_write_prefixes == ()
     assert settings.gametable_enabled is False
+
+
+def test_mail_principal_is_required_and_must_match_trusted_runtime_binding() -> None:
+    validate_mail_principal({"VESTIGIA_MCP_LIVE_ARCHIVE_ROOT": "/archive"}, "liora-gutterstar")
+    profile = {
+        "VESTIGIA_MCP_MAIL_CONFIG_FILE": "/private/mail.json",
+        "VESTIGIA_MCP_MAIL_PRINCIPAL_ID": "liora-gutterstar",
+    }
+    validate_mail_principal(profile, "liora-gutterstar")
+    with pytest.raises(ValueError, match="missing VESTIGIA_MCP_MAIL_PRINCIPAL_ID"):
+        validate_mail_principal({"VESTIGIA_MCP_MAIL_CONFIG_FILE": "/private/mail.json"}, "liora-gutterstar")
+    with pytest.raises(ValueError, match="does not match"):
+        validate_mail_principal({**profile, "VESTIGIA_MCP_MAIL_PRINCIPAL_ID": "anima-vestigia"}, "liora-gutterstar")
+
+
+def test_mail_principal_setting_is_read_from_deployment_environment(monkeypatch) -> None:
+    monkeypatch.setenv("VESTIGIA_MCP_MAIL_PRINCIPAL_ID", "liora-gutterstar")
+    assert Settings.from_env().mail_principal_id == "liora-gutterstar"
+
+
+def test_http_auth_configuration_is_opt_in(monkeypatch) -> None:
+    monkeypatch.delenv("VESTIGIA_MCP_HTTP_AUTH_CONFIG_FILE", raising=False)
+    assert Settings.from_env().http_auth_config_file is None
+
+    monkeypatch.setenv("VESTIGIA_MCP_HTTP_AUTH_CONFIG_FILE", "/private/http-auth.json")
+    assert Settings.from_env().http_auth_config_file == Path("/private/http-auth.json")
 
 
 def test_porchlight_bridge_settings_are_bounded_and_explicit(monkeypatch) -> None:
@@ -210,3 +237,4 @@ def test_lanternslide_multiple_roots_are_configurable(monkeypatch):
     monkeypatch.setenv("VESTIGIA_MCP_LANTERNSLIDE_SOURCE_PREFIXES", "pics, PerchanceRenders, pics")
     settings = Settings.from_env()
     assert set(settings.lanternslide_source_prefixes) == {"pics", "PerchanceRenders"}
+

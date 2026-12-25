@@ -52,6 +52,7 @@ def test_receipt_garden_can_join_audit_event_without_arguments(tmp_path: Path) -
         {"path": "private.md", "content": "do not copy"},
         "ok",
         request_id="req-2",
+        actor_principal_id="liora-gutterstar",
     )
 
     garden.record_audit_event(event)
@@ -61,6 +62,7 @@ def test_receipt_garden_can_join_audit_event_without_arguments(tmp_path: Path) -
     trace = garden.trace("req-2")
     assert trace["receipts"][0]["request_id"] == "req-2"
     assert trace["receipts"][0]["safe_summary"]["arguments_sha256"] == event.arguments_sha256
+    assert trace["receipts"][0]["safe_summary"]["actor_principal_id"] == "liora-gutterstar"
 
 
 def test_receipt_garden_reopens_and_rejects_unbounded_records(tmp_path: Path) -> None:
@@ -87,3 +89,4 @@ def test_trace_filters_are_bounded(tmp_path: Path) -> None:
     garden = ReceiptGarden(tmp_path / "state", "deployment")
     with pytest.raises(ReceiptGardenError):
         garden.recent(limit=0)
+

@@ -412,6 +412,12 @@ def build_bell_runtime_message(
             "bell_purpose": bell.purpose,
             "bell_strength": bell.strength,
             "bell_retrieval": bell_service.retrieval_envelope(bell),
+            "bell_private_dm": bool(
+                bell.delivery_interface == "discord"
+                and isinstance(bell.delivery_target, dict)
+                and bell.delivery_target.get("kind") == "dm"
+                and bell.delivery_target.get("id")
+            ),
             "causal_influence": "unknown",
         },
     )

@@ -76,8 +76,17 @@ Tool registration is not authorization.
 
 A callable handler must still pass the live policy engine. Unknown capability names are denied.
 `VESTIGIA_MCP_RUNTIME_WRITE_ACTIONS` supplies the first deployment-specific named grant and is
-intersected with Runtime's live executable contract at final dispatch. Future Keyring work will
-refine grants by principal, resident, target, authority epoch, and effect class.
+intersected with Runtime's live executable contract at final dispatch. Private Runtime stdio
+Mailroom uses a fixed resident principal checked at child launch. Shared Streamable HTTP uses
+OAuth token introspection and maps each verified subject to a request-scoped resident and
+capability ceiling. That ceiling intersects with deployment policy and, for mail, per-mailbox
+resident grants. The Runtime-to-MCP child binding is checked outside model tool arguments. Broader
+principal, target, authority-epoch, and effect-class grants remain future Keyring work.
+
+Streamable HTTP is an optional OAuth resource server, not an authorization server. An external
+OAuth provider owns user login and token issuance; the MCP deployment owns the provider subject
+mapping and per-principal capabilities. The server listens on loopback and expects a trusted TLS
+proxy or tunnel for remote clients. See [Shared MCP HTTP authentication](HTTP_AUTH.md).
 
 `VESTIGIA_MCP_ARCHIVE_WRITE_PREFIXES` independently grants canonical text and directory targets. Promotion
 also requires a durable proposal digest and a still-matching captured base hash. Registering the
@@ -152,3 +161,4 @@ MCP-owned state belongs under `VESTIGIA_MCP_STATE_DIR`, outside Archive roots.
 The initial audit ledger is JSONL for legibility and easy inspection. It is a receipt log, not
 a cryptographic tamper-evident ledger. A future SQLite/event model can replace it without
 changing the adapter contract.
+
