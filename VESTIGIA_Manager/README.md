@@ -61,7 +61,7 @@ vestigia-manager install plan --root "C:\VESTIGIA" --suite "development-a4ab618"
 vestigia-manager catalog validate ".\suite-catalog.json"
 \`\`\`
 
-The bundled catalog is package data, so it remains available from an installed wheel with no network connection. Each suite records exact component versions, full immutable source pins, monorepo project paths, managed install paths, environment profiles, tested platform/Python pairs, and evidence. The current development suite is pinned to source commit \`a4ab6181202b2eafd97681674883da66ddced858\` and lists Runtime \`0.8.0.dev0\` with MCP Server \`0.10.0.dev0\`. It is not a stable channel recommendation.
+The bundled catalog is package data, so it remains available from an installed wheel with no network connection. Its contract is documented in [suite-catalog schema v0.1](../docs/operation-welcome-home/suite-catalog.v0.1.schema.json). Each suite records exact component versions, full immutable source pins, monorepo project paths, managed install paths, environment profiles, tested platform/Python pairs, and evidence. The current development suite is pinned to source commit \`a4ab6181202b2eafd97681674883da66ddced858\` and lists Runtime \`0.8.0.dev0\` with MCP Server \`0.10.0.dev0\`. It is not a stable channel recommendation.
 
 Catalog validation rejects unknown fields, unsafe relative paths, credential-bearing or non-HTTPS URLs, non-full Git commits, invalid versions, duplicate IDs, mismatched environment references, and compatibility evidence that does not match the pinned source. A custom catalog is read from the path explicitly supplied by the operator; catalog validation and planning never contact the network.
 
