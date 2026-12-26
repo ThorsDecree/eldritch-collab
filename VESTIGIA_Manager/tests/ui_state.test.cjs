@@ -32,6 +32,23 @@ test("plan inputs retain their values and invalidate prior findings", () => {
   assert.equal(WizardState.canExportPlan(state), false);
 });
 
+test("changing destination, suite, or threshold invalidates an accepted plan", () => {
+  for (const [field, value] of [
+    ["root", "D:\\\\VESTIGIA"],
+    ["suiteId", "another-suite"],
+    ["thresholdGiB", "8"]
+  ]) {
+    const state = WizardState.createWizardState();
+    WizardState.setInput(state, "root", "C:\\\\VESTIGIA");
+    WizardState.setInput(state, "suiteId", "dev-suite");
+    WizardState.setInput(state, "thresholdGiB", "4");
+    WizardState.acceptPlan(state, readyPlan(), WizardState.planKey(state));
+    WizardState.setInput(state, field, value);
+    assert.equal(state.plan, null, field);
+    assert.equal(WizardState.canExportPlan(state), false, field);
+  }
+});
+
 test("a delayed plan response cannot replace results for changed inputs", () => {
   const state = WizardState.createWizardState();
   WizardState.setInput(state, "root", "C:\\VESTIGIA");
