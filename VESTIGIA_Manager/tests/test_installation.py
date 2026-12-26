@@ -47,7 +47,7 @@ def _catalog() -> dict:
                     "project_path": "VESTIGIA_Runtime",
                     "install_path": "Runtime",
                     "environment_ids": ["runtime"],
-                    "extras": [],
+                    "extras": ["web-ui", "mcp-context"],
                     "install_method": "python-package",
                 },
                 {
