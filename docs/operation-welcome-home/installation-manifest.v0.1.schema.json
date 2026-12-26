@@ -1,0 +1,316 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:vestigia:installation-manifest:v0.1",
+  "title": "VESTIGIA Installation Manifest v0.1",
+  "description": "Proposed local description of managed VESTIGIA components, environments, homes, deployments and module selections. It is not an authority or credential store.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "installation_id",
+    "release_channel",
+    "components",
+    "environments",
+    "homes",
+    "deployments",
+    "runtime_instances",
+    "module_selections"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "vestigia.installation.v0.1"
+    },
+    "installation_id": {
+      "$ref": "#/$defs/id"
+    },
+    "release_channel": {
+      "enum": ["stable", "preview", "development"]
+    },
+    "components": {
+      "type": "array",
+      "minItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/component"
+      }
+    },
+    "environments": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "path", "component_ids"],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "path": {
+            "$ref": "#/$defs/managed_path"
+          },
+          "component_ids": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/id"
+            }
+          }
+        }
+      }
+    },
+    "homes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "path"],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "path": {
+            "$ref": "#/$defs/path_ref"
+          },
+          "expected_resident_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "deployments": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "component_id",
+          "environment_id",
+          "profile_ref",
+          "state_ref",
+          "enabled"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "kind": {
+            "enum": ["private-stdio", "standalone-stdio", "shared-http"]
+          },
+          "component_id": {
+            "$ref": "#/$defs/id"
+          },
+          "environment_id": {
+            "$ref": "#/$defs/id"
+          },
+          "profile_ref": {
+            "$ref": "#/$defs/path_ref"
+          },
+          "state_ref": {
+            "$ref": "#/$defs/path_ref"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "runtime_instances": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "environment_id",
+          "home_id",
+          "interface",
+          "start_on_login"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "environment_id": {
+            "$ref": "#/$defs/id"
+          },
+          "home_id": {
+            "$ref": "#/$defs/id"
+          },
+          "expected_resident_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mcp_deployment_id": {
+            "$ref": "#/$defs/id"
+          },
+          "interface": {
+            "enum": ["web", "discord", "cli"]
+          },
+          "start_on_login": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
+    },
+    "module_selections": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "deployment_id",
+          "host_component_id",
+          "delivery",
+          "selected"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "deployment_id": {
+            "$ref": "#/$defs/id"
+          },
+          "host_component_id": {
+            "$ref": "#/$defs/id"
+          },
+          "delivery": {
+            "enum": ["bundled", "separate"]
+          },
+          "component_id": {
+            "$ref": "#/$defs/id"
+          },
+          "selected": {
+            "type": "boolean"
+          },
+          "configuration_ref": {
+            "$ref": "#/$defs/path_ref"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+    },
+    "managed_path": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "path"],
+      "properties": {
+        "kind": {
+          "const": "managed"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "external_path": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "path"],
+      "properties": {
+        "kind": {
+          "const": "external"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "path_ref": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/managed_path"
+        },
+        {
+          "$ref": "#/$defs/external_path"
+        }
+      ]
+    },
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "version",
+        "source",
+        "install_path"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "enum": ["runtime", "mcp-server", "module"]
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "artifact_sha256"],
+              "properties": {
+                "kind": {
+                  "const": "release"
+                },
+                "artifact_sha256": {
+                  "type": "string",
+                  "pattern": "^[a-fA-F0-9]{64}$"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "repository", "commit"],
+              "properties": {
+                "kind": {
+                  "const": "git-commit"
+                },
+                "repository": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "commit": {
+                  "type": "string",
+                  "pattern": "^[a-fA-F0-9]{40,64}$"
+                }
+              }
+            }
+          ]
+        },
+        "install_path": {
+          "$ref": "#/$defs/managed_path"
+        }
+      }
+    }
+  }
+}
