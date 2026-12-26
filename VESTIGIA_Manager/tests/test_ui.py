@@ -29,10 +29,10 @@ def running_server():
         server.server_close()
 
 
-def request(server, method: str, path: str, headers: dict[str, str] | None = None):
+def request(server, method: str, path: str, headers: dict[str, str] | None = None, body: str | bytes | None = None):
     connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
     try:
-        connection.request(method, path, headers=headers or {})
+        connection.request(method, path, body=body, headers=headers or {})
         response = connection.getresponse()
         body = response.read()
         return response.status, dict(response.getheaders()), body
@@ -122,10 +122,66 @@ def test_layout_preview_does_not_create_selected_root(running_server, tmp_path) 
 
 
 def test_non_get_methods_are_rejected(running_server) -> None:
-    status, headers, body = request(running_server, "POST", "/api/status")
+    status, headers, body = request(running_server, "PUT", "/api/status")
     assert status == 405
-    assert headers["Allow"] == "GET"
+    assert headers["Allow"] == "GET, POST"
     assert json.loads(body)["error"] == "method_not_allowed"
+
+
+def test_confirmed_operation_routes_require_session_and_explicit_confirmation(running_server) -> None:
+    payload = json.dumps({"operation_id": "operation_test_0001", "plan": {}, "confirm": True})
+    headers = {"Content-Type": "application/json"}
+    status, _, body = request(running_server, "POST", "/api/operations/acquire", headers, payload)
+    assert status == 401
+    assert json.loads(body)["error"] == "session_required"
+
+    unconfirmed = json.dumps({"operation_id": "operation_test_0001", "plan": {}, "confirm": False})
+    status, _, body = request(
+        running_server,
+        "POST",
+        "/api/operations/acquire",
+        {**session_headers(running_server), **headers},
+        unconfirmed,
+    )
+    assert status == 400
+    assert json.loads(body)["error"] == "confirmation_required"
+
+
+def test_ui_forwards_acquisition_and_install_as_distinct_confirmed_actions(running_server) -> None:
+    calls = []
+    running_server.operations.start_acquisition = lambda operation_id, plan: (
+        calls.append(("acquire", operation_id, plan))
+        or {"operation_id": operation_id, "phase": "acquiring"}
+    )
+    running_server.operations.start_install = lambda operation_id, digest: (
+        calls.append(("install", operation_id, digest))
+        or {"operation_id": operation_id, "phase": "installing"}
+    )
+    headers = {**session_headers(running_server), "Content-Type": "application/json"}
+
+    status, _, body = request(
+        running_server,
+        "POST",
+        "/api/operations/acquire",
+        headers,
+        json.dumps({"operation_id": "operation_test_0001", "plan": {"reviewed": True}, "confirm": True}),
+    )
+    assert status == 202
+    assert json.loads(body)["phase"] == "acquiring"
+
+    status, _, body = request(
+        running_server,
+        "POST",
+        "/api/operations/install",
+        headers,
+        json.dumps({"operation_id": "operation_test_0001", "preview_digest": "a" * 64, "confirm": True}),
+    )
+    assert status == 202
+    assert json.loads(body)["phase"] == "installing"
+    assert calls == [
+        ("acquire", "operation_test_0001", {"reviewed": True}),
+        ("install", "operation_test_0001", "a" * 64),
+    ]
 
 
 def test_ui_cli_passes_port_and_browser_preference(monkeypatch) -> None:
