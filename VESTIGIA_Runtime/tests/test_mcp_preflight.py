@@ -84,7 +84,7 @@ def test_email_bells_require_profile_and_account(monkeypatch) -> None:
 
     codes = {item["code"] for item in report["issues"]}
     assert report["status"] == "error"
-    assert {"mail_bell_account_missing", "deployment_profile_required"} <= codes
+    assert {"mail_bell_account_invalid", "deployment_profile_required"} <= codes
 
 
 def test_relative_and_missing_profile_paths_are_reported(tmp_path: Path) -> None:
