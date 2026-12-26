@@ -255,22 +255,6 @@ class OperationRegistry:
 
         try:
             receipt = acquire_plan(plan, root, on_transaction_created=transaction_created)
-            transaction_path = receipt.get("transaction_path")
-            receipt_path = Path(transaction_path) / "acquisition.json" if isinstance(transaction_path, str) else None
-            with self._lock:
-                operation = self._operations[operation_id]
-                if receipt_path is not None:
-                    operation["receipt_path"] = receipt_path
-                operation["transaction_id"] = receipt.get("transaction_id")
-            if receipt.get("status") != "verified" or receipt_path is None:
-                raise AcquisitionError("source acquisition did not return a verified transaction")
-            preview = preview_install(receipt_path, root)
-            with self._lock:
-                operation = self._operations[operation_id]
-                operation["preview"] = preview
-                operation["preview_digest"] = _canonical_digest(preview)
-                operation["phase"] = "awaiting_install"
-                operation["message"] = "Pinned sources are verified. Review the install effects and confirm separately."
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
@@ -279,6 +263,40 @@ class OperationRegistry:
                 operation["phase"] = "acquisition_failed"
                 operation["error_code"] = "acquisition_failed"
                 operation["message"] = "Source acquisition stopped. Review the transaction receipt before taking another action."
+            return
+
+        transaction_path = receipt.get("transaction_path")
+        receipt_path = Path(transaction_path) / "acquisition.json" if isinstance(transaction_path, str) else None
+        with self._lock:
+            operation = self._operations[operation_id]
+            if receipt_path is not None:
+                operation["receipt_path"] = receipt_path
+            operation["transaction_id"] = receipt.get("transaction_id")
+        if receipt.get("status") != "verified" or receipt_path is None:
+            with self._lock:
+                operation = self._operations[operation_id]
+                operation["phase"] = "acquisition_failed"
+                operation["error_code"] = "acquisition_failed"
+                operation["message"] = "Source acquisition did not produce a verified receipt. Review the transaction before taking another action."
+            return
+
+        try:
+            preview = preview_install(receipt_path, root)
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            with self._lock:
+                operation = self._operations[operation_id]
+                operation["phase"] = "install_preview_unavailable"
+                operation["error_code"] = "install_preview_unavailable"
+                operation["message"] = "Pinned sources are verified, but a fresh install preview could not be prepared. Review the transaction before continuing."
+            return
+        with self._lock:
+            operation = self._operations[operation_id]
+            operation["preview"] = preview
+            operation["preview_digest"] = _canonical_digest(preview)
+            operation["phase"] = "awaiting_install"
+            operation["message"] = "Pinned sources are verified. Review the install effects and confirm separately."
 
     def _install_worker(self, operation_id: str) -> None:
         with self._lock:
