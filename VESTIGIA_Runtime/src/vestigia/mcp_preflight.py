@@ -260,6 +260,12 @@ def build_mcp_preflight(config: Any) -> dict[str, Any]:
 
     mail_config = environment.get("VESTIGIA_MCP_MAIL_CONFIG_FILE", "").strip()
     mail_principal = environment.get("VESTIGIA_MCP_MAIL_PRINCIPAL_ID", "").strip()
+    if bells_enabled and not mail_config:
+        issues.append(_issue(
+            "mail_bells_require_mailroom",
+            "Email bells are enabled, but this MCP deployment has no Mailroom account configuration.",
+            "Set VESTIGIA_MCP_MAIL_CONFIG_FILE in the deployment profile and enroll an account.",
+        ))
     if mail_config:
         mail_config_path = Path(mail_config)
         mail_file_exists = mail_config_path.is_file()
