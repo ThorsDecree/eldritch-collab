@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .catalog import CatalogValidationError, load_catalog, platform_id, resolve_suite
 from .discovery import discover_host
 from .layout import ManagedLayout
 from .manifest import ManifestValidationError, validate_manifest_file
@@ -20,18 +21,12 @@ def _check(check_id: str, status: str, summary: str, *, blocks_apply: bool = Fal
 
 
 def _resolve_candidate(
-    candidate_manifest: str | Path | None,
+    candidate_manifest: str | Path,
     root: Path,
 ) -> tuple[dict[str, Any], list[str]]:
-    if candidate_manifest is None:
-        return {
-            "status": "missing",
-            "manifest": None,
-            "components": [],
-            "compatibility": "unverified",
-        }, ["No candidate manifest was supplied; choose explicit component versions and immutable sources."]
     path = Path(candidate_manifest).expanduser().absolute()
     source_report: dict[str, Any] = {
+        "mode": "candidate-manifest",
         "status": "invalid",
         "manifest": str(path),
         "components": [],
@@ -81,37 +76,144 @@ def _resolve_candidate(
         "release_channel": manifest.get("release_channel"),
         "components": components,
         "compatibility": "unverified",
+        "requires_git": any(item["source_kind"] == "git-commit" for item in components),
     })
     if not components:
         problems.append("Candidate manifest contains no component source records.")
-    if any(item["source_kind"] == "git-commit" for item in components):
-        source_report["requires_git"] = True
-    else:
-        source_report["requires_git"] = False
     return source_report, problems
+
+
+def _resolve_suite(
+    suite_id: str,
+    catalog_path: str | Path | None,
+    host_platform: str,
+    python_version: str,
+) -> tuple[dict[str, Any], list[str]]:
+    report: dict[str, Any] = {
+        "mode": "suite-catalog",
+        "status": "invalid",
+        "suite_id": suite_id,
+        "components": [],
+        "compatibility": "unverified",
+    }
+    try:
+        catalog, origin = load_catalog(catalog_path)
+        suite = resolve_suite(catalog, suite_id)
+    except (CatalogValidationError, OSError) as exc:
+        return report, [str(exc)]
+
+    tested = any(
+        item["platform"] == host_platform and item["python"] == python_version
+        for item in suite["tested_matrix"]
+    )
+    components = []
+    problems: list[str] = []
+    for component in suite["components"]:
+        source = component["source"]
+        source_kind = source["kind"]
+        components.append({
+            "id": component["id"],
+            "kind": component["kind"],
+            "version": component["version"],
+            "source_kind": source_kind,
+            "repository": source.get("repository"),
+            "commit": source.get("commit"),
+            "url": source.get("url"),
+            "artifact_sha256": source.get("sha256"),
+            "project_path": component["project_path"],
+            "install_path": component["install_path"],
+            "environment_ids": component["environment_ids"],
+            "extras": component["extras"],
+            "install_method": component["install_method"],
+            "immutable_pin": True,
+            "locator_available": True,
+        })
+    if not tested:
+        problems.append(
+            f"Suite {suite_id} has no tested compatibility record for {host_platform} with Python {python_version}."
+        )
+    source_report = {
+        "mode": "suite-catalog",
+        "status": "pinned",
+        "catalog_id": catalog["catalog_id"],
+        "catalog_origin": origin,
+        "suite_id": suite["id"],
+        "label": suite["label"],
+        "release_channel": suite["channel"],
+        "components": components,
+        "environments": suite["environments"],
+        "tested_matrix": suite["tested_matrix"],
+        "compatibility": "verified" if tested else "unsupported",
+        "compatibility_evidence": suite["evidence"],
+        "estimated_install_bytes": suite["estimated_install_bytes"],
+        "requires_git": any(item["source_kind"] == "git-commit" for item in components),
+    }
+    return source_report, problems
+
+
+def _available_suites(catalog_path: str | Path | None) -> tuple[list[str], str | None, str | None]:
+    try:
+        catalog, origin = load_catalog(catalog_path)
+        return sorted(item["id"] for item in catalog["suites"]), origin, None
+    except (CatalogValidationError, OSError) as exc:
+        return [], None, str(exc)
 
 
 def build_install_plan(
     root: str | Path,
     *,
     candidate_manifest: str | Path | None = None,
+    suite_id: str | None = None,
+    catalog_path: str | Path | None = None,
     minimum_free_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Build a shared, read-only install-plan document."""
-    discovery = discover_host(root, minimum_free_bytes=minimum_free_bytes)
+    if candidate_manifest is not None and suite_id is not None:
+        raise ValueError("choose either --candidate-manifest or --suite, not both")
+
     layout = ManagedLayout(root)
-    source_report, source_problems = _resolve_candidate(candidate_manifest, layout.root)
+    initial_discovery = discover_host(root, minimum_free_bytes=minimum_free_bytes)
+    host_platform = platform_id(initial_discovery["host"]["system"])
+    python_version = ".".join(initial_discovery["host"]["python"]["version"].split(".")[:2])
+
+    if candidate_manifest is not None:
+        source_report, source_problems = _resolve_candidate(candidate_manifest, layout.root)
+    elif suite_id is not None:
+        source_report, source_problems = _resolve_suite(
+            suite_id, catalog_path, host_platform, python_version
+        )
+    else:
+        available, origin, catalog_error = _available_suites(catalog_path)
+        source_report = {
+            "mode": "suite-catalog",
+            "status": "missing",
+            "catalog_origin": origin,
+            "available_suites": available,
+            "components": [],
+            "compatibility": "unverified",
+        }
+        source_problems = [catalog_error] if catalog_error else [
+            "Select a suite with --suite or provide an explicit candidate manifest."
+        ]
+
+    estimated_bytes = source_report.get("estimated_install_bytes")
+    effective_minimum = minimum_free_bytes
+    if isinstance(estimated_bytes, int) and not isinstance(estimated_bytes, bool):
+        effective_minimum = max(effective_minimum or 0, estimated_bytes)
+    if effective_minimum != minimum_free_bytes:
+        discovery = discover_host(root, minimum_free_bytes=effective_minimum)
+    else:
+        discovery = initial_discovery
 
     checks: list[dict[str, Any]] = []
     for item in discovery["checks"]:
         if item["id"] == "git":
             continue
-        blocks_apply = item["status"] == "blocked"
         checks.append(_check(
             item["id"],
             item["status"],
             item["summary"],
-            blocks_apply=blocks_apply,
+            blocks_apply=item["status"] == "blocked",
             **item["details"],
         ))
 
@@ -125,20 +227,22 @@ def build_install_plan(
             root_state=root_status,
             preserved_unknown_entries=discovery["root"]["unknown_entries"],
         ))
+
     if source_report["status"] in {"missing", "invalid", "incomplete"}:
         checks.append(_check(
             "component-sources",
             "blocked",
-            "Component versions and immutable source pins are incomplete.",
+            "Component versions and immutable source pins are incomplete or no suite was selected.",
             blocks_apply=True,
             source_status=source_report["status"],
             issues=source_problems,
+            available_suites=source_report.get("available_suites", []),
         ))
-    elif source_problems:
+    elif source_problems and source_report["mode"] == "candidate-manifest":
         checks.append(_check(
             "component-sources",
             "blocked",
-            "Some pinned component sources still need a locator before they can be acquired.",
+            "Some candidate-manifest sources do not have an acquisition locator.",
             blocks_apply=True,
             source_status=source_report["status"],
             issues=source_problems,
@@ -147,7 +251,7 @@ def build_install_plan(
         checks.append(_check(
             "component-sources",
             "passed",
-            "The candidate manifest contains immutable component pins; network availability has not been checked.",
+            "The selected suite contains immutable component source pins; source availability has not been checked.",
             blocks_apply=False,
             source_status=source_report["status"],
         ))
@@ -156,14 +260,14 @@ def build_install_plan(
         checks.append(_check(
             "git",
             "blocked",
-            "The candidate uses Git-pinned sources, but Git was not found on PATH.",
+            "The selected suite uses Git-pinned sources, but Git was not found on PATH.",
             blocks_apply=True,
         ))
     elif source_report.get("requires_git"):
         checks.append(_check(
             "git",
             "passed",
-            "Git is available for the candidate's pinned Git sources.",
+            "Git is available for the selected suite's pinned sources.",
             blocks_apply=False,
             executable=discovery["host"]["git"]["executable"],
         ))
@@ -171,24 +275,41 @@ def build_install_plan(
         checks.append(_check(
             "git",
             "not_assessed",
-            "Git is not required by the candidate source records.",
+            "Git is not required by the selected source records.",
             blocks_apply=False,
         ))
 
-    checks.append(_check(
-        "component-compatibility",
-        "review_required",
-        "No reviewed compatibility catalog is available, so this plan cannot confirm that the selected Runtime and MCP versions work together.",
-        blocks_apply=True,
-        manifest_channel=source_report.get("release_channel"),
-        resolution="no reviewed compatibility catalog",
-    ))
+    compatibility = source_report.get("compatibility")
+    if compatibility == "verified":
+        checks.append(_check(
+            "component-compatibility",
+            "passed",
+            "The host platform and Python version match a tested catalog entry.",
+            blocks_apply=False,
+            platform=host_platform,
+            python=python_version,
+            evidence=source_report.get("compatibility_evidence"),
+        ))
+    else:
+        checks.append(_check(
+            "component-compatibility",
+            "blocked",
+            (
+                "No reviewed compatibility record is available for the selected component versions."
+                if compatibility == "unverified"
+                else "The selected suite has no tested entry for this host platform and Python version."
+            ),
+            blocks_apply=True,
+            platform=host_platform,
+            python=python_version,
+            compatibility=compatibility,
+        ))
 
     if discovery["disk"]["meets_minimum"] is None:
         checks.append(_check(
             "disk-estimate",
             "review_required",
-            "Free space is measured, but required installation size is unknown until pinned artifacts are catalogued.",
+            "Free space is measured, but required installation size is unknown; select an operator threshold or add a reviewed catalog estimate.",
             blocks_apply=True,
             available_bytes=discovery["disk"].get("free_bytes"),
         ))
@@ -197,31 +318,31 @@ def build_install_plan(
     actions = [
         {
             "id": "acquire-components",
-            "summary": "Acquire the exact reviewed Runtime and MCP component sources.",
+            "summary": "Acquire the exact catalogued Runtime and MCP component sources.",
             "status": "blocked" if blocking_checks else "deferred",
             "writes_files": True,
-            "implemented_in": "2A.3",
+            "implemented_in": "2A.3b",
         },
         {
             "id": "prepare-environments",
             "summary": "Prepare component environments and verify imports.",
             "status": "blocked" if blocking_checks else "deferred",
             "writes_files": True,
-            "implemented_in": "2A.3",
+            "implemented_in": "2A.3c",
         },
         {
             "id": "write-installation-manifest",
-            "summary": "Record the verified installation state after staging succeeds.",
+            "summary": "Record verified installation state after staging succeeds.",
             "status": "blocked" if blocking_checks else "deferred",
             "writes_files": True,
-            "implemented_in": "2A.3",
+            "implemented_in": "2A.3c",
         },
     ]
     return {
         "schema_version": "vestigia.install-plan.v0.1",
         "writes_files": False,
         "executable": False,
-        "readiness": "blocked" if blocking_checks else "review_required",
+        "readiness": "blocked" if blocking_checks else "ready_for_2a3_execution",
         "blocking_checks": blocking_checks,
         "root": discovery["root"],
         "host": discovery["host"],
@@ -254,6 +375,8 @@ def format_install_plan(plan: dict[str, Any]) -> str:
         lines.append(f"  [{check['status']}; {marker}] {check['summary']}")
         for issue in check["details"].get("issues", []):
             lines.append(f"    - {issue}")
+        for suite_id in check["details"].get("available_suites", []):
+            lines.append(f"    - available suite: {suite_id}")
     lines.append("Proposed actions (not run):")
     for action in plan["actions"]:
         lines.append(f"  [{action['status']}] {action['summary']}")

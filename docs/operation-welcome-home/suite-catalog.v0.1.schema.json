@@ -1,0 +1,286 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:vestigia:suite-catalog:v0.1",
+  "title": "VESTIGIA Suite Catalog v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "catalog_id",
+    "suites"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "vestigia.suite-catalog.v0.1"
+    },
+    "catalog_id": {
+      "$ref": "#/$defs/id"
+    },
+    "suites": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/suite"
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+(?:\\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\\.dev[0-9]+)?(?:\\+[A-Za-z0-9.]+)?$"
+    },
+    "relative_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Normalized forward-slash relative path. The manager also rejects drive separators, empty segments, dot segments, and parent traversal."
+    },
+    "source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "repository",
+            "commit"
+          ],
+          "properties": {
+            "kind": {
+              "const": "git-commit"
+            },
+            "repository": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https://[^/?#]+/[^?#]+$"
+            },
+            "commit": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{40,64}$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "url",
+            "sha256"
+          ],
+          "properties": {
+            "kind": {
+              "const": "release"
+            },
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https://[^/?#]+"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{64}$"
+            }
+          }
+        }
+      ]
+    },
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "version",
+        "source",
+        "project_path",
+        "install_path",
+        "environment_ids",
+        "extras",
+        "install_method"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "enum": [
+            "runtime",
+            "mcp-server",
+            "module"
+          ]
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "project_path": {
+          "$ref": "#/$defs/relative_path"
+        },
+        "install_path": {
+          "$ref": "#/$defs/relative_path"
+        },
+        "environment_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "extras": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          }
+        },
+        "install_method": {
+          "const": "python-package"
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "path",
+        "component_ids"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "path": {
+          "$ref": "#/$defs/relative_path"
+        },
+        "component_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        }
+      }
+    },
+    "suite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "channel",
+        "label",
+        "components",
+        "environments",
+        "tested_matrix",
+        "evidence",
+        "estimated_install_bytes"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "channel": {
+          "enum": [
+            "stable",
+            "preview",
+            "development"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "components": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/component"
+          }
+        },
+        "environments": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/environment"
+          }
+        },
+        "tested_matrix": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "platform",
+              "python"
+            ],
+            "properties": {
+              "platform": {
+                "enum": [
+                  "windows",
+                  "linux",
+                  "macos"
+                ]
+              },
+              "python": {
+                "type": "string",
+                "pattern": "^3\\.\\d+$"
+              }
+            }
+          }
+        },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "pull_request",
+            "run_id",
+            "tested_commit",
+            "summary"
+          ],
+          "properties": {
+            "kind": {
+              "const": "github-actions"
+            },
+            "pull_request": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "run_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "tested_commit": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{40,64}$"
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "estimated_install_bytes": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

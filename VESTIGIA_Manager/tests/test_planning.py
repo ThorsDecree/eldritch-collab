@@ -14,7 +14,7 @@ EXAMPLE = (
 )
 
 
-def test_plan_without_candidate_is_explicitly_blocked_and_read_only(tmp_path) -> None:
+def test_plan_without_source_selection_is_explicitly_blocked_and_read_only(tmp_path) -> None:
     root = tmp_path / "new install"
 
     plan = build_install_plan(root)
@@ -23,6 +23,7 @@ def test_plan_without_candidate_is_explicitly_blocked_and_read_only(tmp_path) ->
     assert plan["executable"] is False
     assert plan["candidate_sources"]["status"] == "missing"
     assert "component-sources" in plan["blocking_checks"]
+    assert plan["candidate_sources"]["available_suites"] == ["development-a4ab618"]
     assert not root.exists()
 
 
@@ -66,6 +67,38 @@ def test_invalid_candidate_is_reported_without_raising(tmp_path) -> None:
     assert plan["candidate_sources"]["status"] == "invalid"
     assert "component-sources" in plan["blocking_checks"]
     assert "Candidate manifest could not be validated" in format_install_plan(plan)
+
+
+def test_catalog_suite_resolves_exact_source_and_compatibility(monkeypatch, tmp_path) -> None:
+    import vestigia_manager.planning as planning
+
+    monkeypatch.setattr(planning, "platform_id", lambda _system: "windows")
+    plan = build_install_plan(
+        tmp_path / "install",
+        suite_id="development-a4ab618",
+        minimum_free_bytes=1,
+    )
+
+    assert plan["candidate_sources"]["status"] == "pinned"
+    assert plan["candidate_sources"]["compatibility"] == "verified"
+    assert plan["candidate_sources"]["components"][0]["commit"] == "a4ab6181202b2eafd97681674883da66ddced858"
+    assert next(item for item in plan["checks"] if item["id"] == "component-compatibility")["status"] == "passed"
+    assert "disk-estimate" not in plan["blocking_checks"]
+
+
+def test_catalog_suite_outside_tested_matrix_is_blocked(monkeypatch, tmp_path) -> None:
+    import vestigia_manager.planning as planning
+
+    monkeypatch.setattr(planning, "platform_id", lambda _system: "macos")
+    plan = build_install_plan(
+        tmp_path / "install",
+        suite_id="development-a4ab618",
+        minimum_free_bytes=1,
+    )
+
+    check = next(item for item in plan["checks"] if item["id"] == "component-compatibility")
+    assert check["status"] == "blocked"
+    assert check["details"]["compatibility"] == "unsupported"
 
 
 def test_plan_text_and_json_model_are_stable_and_read_only(tmp_path) -> None:

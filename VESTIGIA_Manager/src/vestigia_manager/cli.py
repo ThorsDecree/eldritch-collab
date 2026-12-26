@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .catalog import catalog_report, load_catalog
 from .discovery import discover_host, format_discovery
 from .layout import LayoutError, ManagedLayout
 from .manifest import ManifestValidationError, validate_manifest_file
@@ -54,9 +55,41 @@ def _install_plan(args: argparse.Namespace) -> int:
     plan = build_install_plan(
         args.root,
         candidate_manifest=args.candidate_manifest,
+        suite_id=args.suite,
+        catalog_path=args.catalog,
         minimum_free_bytes=args.minimum_free_bytes,
     )
     _print_document(plan, args.format, format_install_plan(plan))
+    return 0
+
+
+def _catalog_list(args: argparse.Namespace) -> int:
+    catalog, origin = load_catalog(args.catalog)
+    report = catalog_report(catalog, origin)
+    if args.format == "json":
+        print(json.dumps(report, indent=2))
+        return 0
+    print(f"Catalog: {report['catalog_id']} ({report['origin']})")
+    for suite in report["suites"]:
+        print(f"- {suite['id']} [{suite['channel']}] {suite['label']}")
+        for component in suite["components"]:
+            print(f"    {component['id']} {component['version']}")
+        matrix = ", ".join(
+            f"{item['platform']} / Python {item['python']}"
+            for item in suite["tested_matrix"]
+        )
+        print(f"    tested: {matrix}")
+        size = suite["estimated_install_bytes"]
+        print(f"    estimated install size: {size if size is not None else 'not catalogued'}")
+    print("Read-only catalog listing: no files or directories were changed.")
+    return 0
+
+
+def _catalog_validate(args: argparse.Namespace) -> int:
+    catalog, origin = load_catalog(args.path)
+    report = catalog_report(catalog, origin)
+    print(json.dumps(report, indent=2))
+    print("Read-only catalog validation: no files or directories were changed.")
     return 0
 
 
@@ -79,7 +112,7 @@ def _infer_root(manifest_path: Path) -> Path:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="vestigia-manager",
-        description="Discover a VESTIGIA host, inspect its managed layout, and validate installation plans.",
+        description="Discover a VESTIGIA host, inspect local suite catalogs, and validate installation plans.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -98,15 +131,31 @@ def build_parser() -> argparse.ArgumentParser:
     discover.add_argument("--format", choices=("text", "json"), default="text")
     discover.set_defaults(handler=_discover)
 
+    catalog = commands.add_parser("catalog", help="inspect an offline suite catalog")
+    catalog_commands = catalog.add_subparsers(dest="catalog_command", required=True)
+    catalog_list = catalog_commands.add_parser("list", help="list suites in the bundled or selected local catalog")
+    catalog_list.add_argument("--catalog", type=Path, help="local catalog JSON; defaults to the bundled catalog")
+    catalog_list.add_argument("--format", choices=("text", "json"), default="text")
+    catalog_list.set_defaults(handler=_catalog_list)
+    catalog_validate = catalog_commands.add_parser("validate", help="validate a local catalog without changing it")
+    catalog_validate.add_argument("path", type=Path, help="local suite catalog JSON")
+    catalog_validate.set_defaults(handler=_catalog_validate)
+
     install = commands.add_parser("install", help="plan a fresh managed installation")
     install_commands = install.add_subparsers(dest="install_command", required=True)
     plan = install_commands.add_parser("plan", help="build a read-only installation plan")
     plan.add_argument("--root", type=Path, required=True, help="operator-selected installation root")
-    plan.add_argument(
+    source = plan.add_mutually_exclusive_group()
+    source.add_argument(
+        "--suite",
+        help="explicit suite ID from the bundled or selected local catalog",
+    )
+    source.add_argument(
         "--candidate-manifest",
         type=Path,
         help="explicit v0.1 manifest containing chosen component versions and immutable source pins",
     )
+    plan.add_argument("--catalog", type=Path, help="local catalog JSON; used with --suite")
     plan.add_argument(
         "--minimum-free-bytes",
         type=int,
@@ -128,6 +177,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "install" and args.install_command == "plan":
+            if args.catalog is not None and args.suite is None:
+                parser.error("--catalog requires --suite")
         return args.handler(args)
     except (LayoutError, ManifestValidationError, OSError, ValueError) as exc:
         print(f"vestigia-manager: {exc}", file=sys.stderr)
