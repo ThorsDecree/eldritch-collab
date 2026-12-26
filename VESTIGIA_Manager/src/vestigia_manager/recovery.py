@@ -116,22 +116,33 @@ def _matching_tree_subset(source: Path, destination: Path) -> bool:
     return True
 
 
-def _safe_remove_tree(path: Path) -> None:
-    """Remove a transaction-owned managed tree without traversing links or mount points."""
-    info = path.lstat()
+def _assert_removable_tree(path: Path) -> None:
+    """Prove removal will not traverse a Windows reparse point or mount."""
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise InstallationError(f"cannot inspect managed path before removal: {path}") from exc
     if stat.S_ISLNK(info.st_mode) or _is_reparse_info(info) or not stat.S_ISDIR(info.st_mode):
         raise InstallationError(f"refusing to remove an unsafe managed path: {path}")
     if path.is_mount():
         raise InstallationError(f"refusing to remove a mounted managed path: {path}")
-    for current_text, directories, filenames in os.walk(path, followlinks=False):
-        current = Path(current_text)
-        for name in directories + filenames:
-            child = current / name
-            child_info = child.lstat()
-            if _is_reparse_info(child_info):
-                raise InstallationError(f"refusing to remove a tree containing a Windows reparse point: {child}")
-            if stat.S_ISDIR(child_info.st_mode) and not stat.S_ISLNK(child_info.st_mode) and child.is_mount():
-                raise InstallationError(f"refusing to remove a tree containing a mount point: {child}")
+    try:
+        for current_text, directories, filenames in os.walk(path, followlinks=False):
+            current = Path(current_text)
+            for name in directories + filenames:
+                child = current / name
+                child_info = child.lstat()
+                if _is_reparse_info(child_info):
+                    raise InstallationError(f"refusing to remove a tree containing a Windows reparse point: {child}")
+                if stat.S_ISDIR(child_info.st_mode) and not stat.S_ISLNK(child_info.st_mode) and child.is_mount():
+                    raise InstallationError(f"refusing to remove a tree containing a mount point: {child}")
+    except OSError as exc:
+        raise InstallationError(f"cannot inspect managed tree before removal: {path}") from exc
+
+
+def _safe_remove_tree(path: Path) -> None:
+    """Remove a transaction-owned managed tree without traversing links or mount points."""
+    _assert_removable_tree(path)
     try:
         shutil.rmtree(path)
     except OSError as exc:
@@ -179,31 +190,43 @@ def _environment_states(selected: dict[str, Any], receipt: dict[str, Any] | None
         )
         if not path.exists():
             state = "absent"
-        elif (receipt or {}).get("status") == "verified" and verified_legacy:
-            state = "verified"
         elif not intent or intent.get("observed_absent") is not True or intent.get("path") != str(path):
             state = "unowned"
         else:
-            scripts = "Scripts" if os.name == "nt" else "bin"
-            python_name = "python.exe" if os.name == "nt" else "python"
             try:
-                root_info = path.lstat()
-                cfg_info = (path / "pyvenv.cfg").lstat()
-                python = path / scripts / python_name
-                python_info = python.lstat()
-                safe = (
-                    not stat.S_ISLNK(root_info.st_mode)
-                    and not _is_reparse_info(root_info)
-                    and stat.S_ISDIR(root_info.st_mode)
-                    and not stat.S_ISLNK(cfg_info.st_mode)
-                    and not _is_reparse_info(cfg_info)
-                    and stat.S_ISREG(cfg_info.st_mode)
-                    and not _is_reparse_info(python_info)
-                    and (stat.S_ISREG(python_info.st_mode) or (os.name != "nt" and stat.S_ISLNK(python_info.st_mode)))
-                )
-                state = "usable" if safe else "incomplete_or_unsafe"
-            except OSError:
-                state = "incomplete_or_unsafe"
+                _assert_removable_tree(path)
+            except InstallationError:
+                state = "unsafe"
+            else:
+                if (receipt or {}).get("status") == "verified" and verified_legacy:
+                    state = "verified"
+                else:
+                    scripts = "Scripts" if os.name == "nt" else "bin"
+                    python_name = "python.exe" if os.name == "nt" else "python"
+                    try:
+                        cfg_info = (path / "pyvenv.cfg").lstat()
+                        python_info = (path / scripts / python_name).lstat()
+                    except FileNotFoundError:
+                        state = "incomplete"
+                    except OSError:
+                        state = "unsafe"
+                    else:
+                        cfg_unsafe = stat.S_ISLNK(cfg_info.st_mode) or _is_reparse_info(cfg_info)
+                        python_unsafe = _is_reparse_info(python_info) or (
+                            stat.S_ISLNK(python_info.st_mode) and os.name == "nt"
+                        )
+                        if cfg_unsafe or python_unsafe:
+                            state = "unsafe"
+                        elif (
+                            stat.S_ISREG(cfg_info.st_mode)
+                            and (
+                                stat.S_ISREG(python_info.st_mode)
+                                or (os.name != "nt" and stat.S_ISLNK(python_info.st_mode))
+                            )
+                        ):
+                            state = "usable"
+                        else:
+                            state = "incomplete"
         states.append({"id": env_id, "path": str(path), "state": state})
     return states
 
@@ -290,6 +313,10 @@ def inspect_recovery(receipt_path: str | Path, root: str | Path) -> dict[str, An
             blockers.append("a managed component contains changed or unsafe files")
         if any(item["state"] == "unowned" for item in environments):
             blockers.append("an environment exists without a transaction ownership record")
+        if any(item["state"] == "unsafe" for item in environments):
+            blockers.append("an installation environment contains an unsafe link, reparse point, mount, or unreadable path")
+        if any(item["state"] == "incomplete" for item in environments):
+            blockers.append("an installation environment is incomplete; it can be rolled back when ownership checks pass")
         if receipt and receipt.get("status") not in {"installing", "failed", "rolling_back"}:
             blockers.append("installation receipt status is not recoverable")
         status = "resumable" if not blockers and all(
@@ -316,7 +343,7 @@ def inspect_recovery(receipt_path: str | Path, root: str | Path) -> dict[str, An
         and receipt.get("status") in {"installing", "failed", "rolling_back"}
         and manifest in {"absent", "matches_candidate"}
         and all(item["state"] in {"absent", "complete", "partial_owned"} for item in components)
-        and all(item["state"] in {"absent", "usable", "incomplete_or_unsafe"} for item in environments)
+        and all(item["state"] in {"absent", "usable", "incomplete"} for item in environments)
     )
     if lock["state"] == "absent" and rollback_safe and "rollback" not in actions:
         actions.insert(0, "rollback")
@@ -360,6 +387,52 @@ def finalize_installation(receipt_path: str | Path, root: str | Path) -> dict[st
         _release_lock(lock_path, token)
 
 
+def _rollback_plan(
+    selected: dict[str, Any], receipt: dict[str, Any]
+) -> tuple[Path | None, list[Path], list[Path]]:
+    """Preflight every transaction-owned deletion before changing rollback state."""
+    manifest = _check_managed_path(selected["layout"], MANIFEST_RELATIVE_PATH, final_kind="file")
+    manifest_to_remove = None
+    if manifest.exists():
+        if _manifest_state(selected, receipt) != "matches_candidate":
+            raise InstallationError("manifest is not proven to belong to this transaction; preserving it")
+        manifest_to_remove = manifest
+
+    environment_paths = []
+    intents = {
+        item.get("id"): item
+        for item in receipt.get("environment_intents", [])
+        if isinstance(item, dict)
+    }
+    for environment in selected["suite"]["environments"]:
+        path = _check_managed_path(selected["layout"], environment["path"], final_kind="directory")
+        if not path.exists():
+            continue
+        intent = intents.get(environment["id"])
+        if not intent or intent.get("observed_absent") is not True or intent.get("path") != str(path):
+            raise InstallationError(f"environment {environment['id']} is not proven transaction-owned; preserving it")
+        try:
+            _assert_removable_tree(path)
+        except InstallationError as exc:
+            raise InstallationError(f"environment {environment['id']} is unsafe; preserving it") from exc
+        environment_paths.append(path)
+
+    component_paths = []
+    for component in selected["suite"]["components"]:
+        path = _check_managed_path(selected["layout"], component["install_path"], final_kind="directory")
+        if not path.exists():
+            continue
+        source = selected["transaction_root"] / "staged" / Path(*component["install_path"].split("/"))
+        if not _matching_tree_subset(source, path):
+            raise InstallationError(f"component {component['id']} has changed or unsafe files; preserving it")
+        try:
+            _assert_removable_tree(path)
+        except InstallationError as exc:
+            raise InstallationError(f"component {component['id']} contains an unsafe path; preserving it") from exc
+        component_paths.append(path)
+    return manifest_to_remove, environment_paths, component_paths
+
+
 def rollback_installation(receipt_path: str | Path, root: str | Path) -> dict[str, Any]:
     selected = _preflight(receipt_path, root, allow_recovery=True)
     lock_path = selected["root"] / "Recovery" / "install.lock"
@@ -369,43 +442,17 @@ def rollback_installation(receipt_path: str | Path, root: str | Path) -> dict[st
     receipt = _read_installation_receipt(selected)
     if receipt is None or receipt.get("status") not in {"installing", "failed", "rolling_back"}:
         raise InstallationError("rollback is limited to incomplete installations with a matching transaction receipt")
-    lock_path, token = __import__("vestigia_manager.installation", fromlist=["_claim_lock"])._claim_lock(
-        selected["root"], selected["receipt"]["transaction_id"]
-    )
+    lock_path, token = _claim_lock(selected["root"], selected["receipt"]["transaction_id"])
     try:
+        manifest, environments, components = _rollback_plan(selected, receipt)
         receipt["status"] = "rolling_back"
         receipt["completed_at"] = None
         _atomic_json(installation_receipt_path, receipt)
-        manifest = _check_managed_path(selected["layout"], MANIFEST_RELATIVE_PATH, final_kind="file")
-        if manifest.exists():
-            if _manifest_state(selected, receipt) != "matches_candidate":
-                raise InstallationError("manifest is not proven to belong to this transaction; preserving it")
+        if manifest is not None:
             manifest.unlink()
-
-        for environment in selected["suite"]["environments"]:
-            path = _check_managed_path(selected["layout"], environment["path"], final_kind="directory")
-            if path.exists():
-                intent = next(
-                    (
-                        item for item in receipt.get("environment_intents", [])
-                        if isinstance(item, dict)
-                        and item.get("id") == environment["id"]
-                        and item.get("path") == str(path)
-                        and item.get("observed_absent") is True
-                    ),
-                    None,
-                )
-                if intent is None:
-                    raise InstallationError(f"environment {environment['id']} is not proven transaction-owned; preserving it")
-                _safe_remove_tree(path)
-
-        for component in selected["suite"]["components"]:
-            path = _check_managed_path(selected["layout"], component["install_path"], final_kind="directory")
-            if not path.exists():
-                continue
-            source = selected["transaction_root"] / "staged" / Path(*component["install_path"].split("/"))
-            if not _matching_tree_subset(source, path):
-                raise InstallationError(f"component {component['id']} has changed or unsafe files; preserving it")
+        for path in environments:
+            _safe_remove_tree(path)
+        for path in components:
             _safe_remove_tree(path)
 
         for relative in reversed(MANAGED_DIRECTORIES):
@@ -424,7 +471,7 @@ def rollback_installation(receipt_path: str | Path, root: str | Path) -> dict[st
         _atomic_json(installation_receipt_path, receipt)
         return receipt
     finally:
-        __import__("vestigia_manager.installation", fromlist=["_release_lock"])._release_lock(lock_path, token)
+        _release_lock(lock_path, token)
 
 
 def remove_stale_lock(receipt_path: str | Path, root: str | Path) -> dict[str, Any]:
