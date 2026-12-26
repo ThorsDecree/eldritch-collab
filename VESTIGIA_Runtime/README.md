@@ -8,7 +8,7 @@ A portable, consent-first continuity runtime for one resident, with plural-ready
 
 Current `main` contains additional development work beyond v0.7.0, including the active v0.8.x Resident Workbench substrate, local HTML document reading, gaming dice, Library Window work, and navigation hardening. Do not treat `0.8.0.dev0` as a finished stable v0.8 release merely because it is the newest code.
 
-Never made a bot or opened a terminal on purpose? Start with [ELI5_SETUP.md](ELI5_SETUP.md).
+New to the suite? Start with the [repository Start Here guide](../docs/START_HERE.md). For a first Runtime-only setup, use [ELI5_SETUP.md](ELI5_SETUP.md); it is the detailed procedure for this component.
 
 Quick references:
 

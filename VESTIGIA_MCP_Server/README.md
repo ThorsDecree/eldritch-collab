@@ -1,5 +1,7 @@
 # VESTIGIA MCP Server
 
+New to the suite? Start with the [repository Start Here guide](../docs/START_HERE.md) to choose a setup route. This README is the component guide for MCP.
+
 Experimental opt-in email tools and setup are described in [Mailroom](docs/MAILROOM.md). Mailbox access is resident-scoped; [shared HTTP authentication](docs/HTTP_AUTH.md) documents OAuth subject mapping and deployment boundaries. See the [suite configuration precedence and environment preparation guide](../docs/OPERATION_WELCOME_HOME_1A_CONFIGURATION.md) for the launcher and interpreter split.
 
 A local-first, consent-gated capability broker for VESTIGIA deployments.

@@ -12,20 +12,13 @@ actions visible and bounded.
 
 ## Where to start
 
-- [VESTIGIA Runtime](VESTIGIA_Runtime/README.md) — a portable continuity
-  runtime for one active resident per turn. Start with its
-  [setup guide](VESTIGIA_Runtime/ELI5_SETUP.md),
-  [operator cheatsheet](VESTIGIA_Runtime/docs/OPERATOR_CHEATSHEET.md), or
-  [resident cheatsheet](VESTIGIA_Runtime/docs/RESIDENT_CHEATSHEET.md).
-- [VESTIGIA MCP Server](VESTIGIA_MCP_Server/README.md) — a local-first
-  capability broker for the Archive and connected runtimes, with executable
-  policy, scoped access, and audit receipts.
-- [VESTIGIA House Mechanic](VESTIGIA_House_Mechanic/README.md) — a separate
-  host-side development plane with named recipes and bounded operations.
-- [Daemon-Bridge](https://github.com/ThorsDecree/Daemon-Bridge) — the separate
-  multi-resident Discord runtime; the MCP Server can connect to it through an
-  explicitly configured loopback interface.
+New to VESTIGIA? Begin with the [Start Here guide](docs/START_HERE.md). It routes first-time setup, existing Homes, Runtime + MCP deployments, optional modules, and updates to the guide that owns each procedure.
 
+- [VESTIGIA Runtime](VESTIGIA_Runtime/README.md) — a portable continuity runtime for one active resident per turn.
+- [VESTIGIA MCP Server](VESTIGIA_MCP_Server/README.md) — a local-first capability broker for the Archive and connected runtimes.
+- [VESTIGIA Updater](VESTIGIA_Updater/README.md) — preview and apply updates to configured existing installations.
+- [VESTIGIA House Mechanic](VESTIGIA_House_Mechanic/README.md) — a separate host-side development plane with named recipes and bounded operations.
+- [Daemon-Bridge](https://github.com/ThorsDecree/Daemon-Bridge) — the separate multi-resident Discord runtime; the MCP Server can connect through an explicitly configured loopback interface.
 ## Start a Windows pilot
 
 From the root of the pilot checkout, prepare the two local virtual environments
