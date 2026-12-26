@@ -10,7 +10,7 @@ import subprocess
 import sys
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 from .acquisition import (
@@ -21,7 +21,7 @@ from .acquisition import (
     _source_key,
     _validate_project,
 )
-from .layout import MANAGED_DIRECTORIES, MANAGED_FILES, MANIFEST_RELATIVE_PATH, LayoutError, ManagedLayout
+from .layout import MANAGED_DIRECTORIES, MANAGED_FILES, MANIFEST_RELATIVE_PATH, ManagedLayout
 from .manifest import ManifestValidationError, validate_manifest
 
 
@@ -121,7 +121,10 @@ def _tree_digest(root: Path) -> str:
         raise InstallationError(f"staged project is not a real directory: {root}")
     digest = hashlib.sha256()
     try:
-        for current_text, directories, filenames in os.walk(root, followlinks=False):
+        def walk_error(error: OSError) -> None:
+            raise InstallationError(f"cannot inspect project tree: {error.__class__.__name__}")
+
+        for current_text, directories, filenames in os.walk(root, followlinks=False, onerror=walk_error):
             current = Path(current_text)
             directories.sort(key=lambda item: (item.casefold(), item))
             filenames.sort(key=lambda item: (item.casefold(), item))
@@ -194,6 +197,12 @@ def _transaction_from_receipt(receipt_path: str | Path, root: Path) -> tuple[Pat
     if not isinstance(transaction_id, str) or not _INSTALL_ID.fullmatch(transaction_id):
         raise InstallationError("the acquisition receipt has an invalid transaction ID")
     transaction_root = root / "Recovery" / "transactions" / transaction_id
+    try:
+        transaction_mode = transaction_root.lstat().st_mode
+    except OSError as exc:
+        raise InstallationError("the acquisition transaction directory is missing") from exc
+    if stat.S_ISLNK(transaction_mode) or not stat.S_ISDIR(transaction_mode):
+        raise InstallationError("the acquisition transaction path is not a real directory")
     expected_receipt = transaction_root / "acquisition.json"
     try:
         if raw_path.resolve(strict=True) != expected_receipt.resolve(strict=True):
@@ -667,7 +676,7 @@ def apply_acquisition(receipt_path: str | Path, root: str | Path) -> dict[str, A
         if installation_receipt_path.exists() or installation_receipt_path.is_symlink():
             raise InstallationError("this acquisition transaction already has an installation receipt; use recovery review")
         receipt = _start_receipt(selected)
-        _atomic_json(installation_receipt_path, receipt)
+        _new_json(installation_receipt_path, receipt)
         try:
             _checkpoint(receipt, installation_receipt_path, "materialize-layout", "running")
             _materialize_layout(selected["layout"])
