@@ -351,7 +351,6 @@ def _git_run(arguments: list[str], *, cwd: Path | None = None) -> subprocess.Com
 
 
 def _export_git_archive(repository: str, commit: str, archive_path: Path, cache_path: Path) -> dict[str, str | int]:
-    cache_path.mkdir()
     _git_run(["init", "--bare", str(cache_path)])
     _git_run(["-C", str(cache_path), "remote", "add", "origin", repository])
     _git_run(["-C", str(cache_path), "fetch", "--depth=1", "--no-tags", "origin", commit])
@@ -379,6 +378,9 @@ def _download_release(url: str, expected_sha256: str, archive_path: Path) -> dic
     size = 0
     try:
         with urllib.request.urlopen(request, timeout=60) as response, archive_path.open("xb") as output:
+            final_url = urllib.request.urlparse(response.geturl()) if hasattr(urllib.request, "urlparse") else None
+            if final_url is not None and final_url.scheme != "https":
+                raise AcquisitionError("release artifact redirected away from HTTPS")
             while chunk := response.read(_DOWNLOAD_CHUNK_BYTES):
                 size += len(chunk)
                 if size > MAX_SOURCE_BYTES:
@@ -387,6 +389,12 @@ def _download_release(url: str, expected_sha256: str, archive_path: Path) -> dic
                 output.write(chunk)
             output.flush()
             os.fsync(output.fileno())
+    except AcquisitionError:
+        try:
+            archive_path.unlink()
+        except OSError:
+            pass
+        raise
     except (OSError, urllib.error.URLError, TimeoutError) as exc:
         try:
             archive_path.unlink()
@@ -449,7 +457,6 @@ def _copy_project(source: Path, destination: Path, transaction_root: Path) -> No
                 raise AcquisitionError(f"component source contains a link or special file: {child.relative_to(source)}")
     if destination.exists() or destination.is_symlink():
         raise AcquisitionError(f"component staging destination already exists: {destination}")
-    _ensure_parent_directories(destination.parents[len(destination.parts) - len(transaction_root.parts) - 1], destination.parent)
     try:
         shutil.copytree(source, destination, symlinks=True)
     except OSError as exc:
@@ -597,13 +604,19 @@ def acquire_plan(plan_path: str | Path, root: str | Path) -> dict[str, Any]:
     plan_file = Path(plan_path).expanduser().absolute()
     if root_path.is_symlink():
         raise AcquisitionError("the selected installation root is a symbolic link; choose its resolved target")
+    root_path = root_path.resolve(strict=False)
     if not root_path.resolve(strict=False).is_absolute():
         raise AcquisitionError("the selected installation root must be absolute")
     plan, suite, catalog_origin = _load_plan_and_suite(plan_file, root_path)
     components = suite["components"]
     _validate_install_paths(components)
 
-    disk = shutil.disk_usage(root_path.parent if not root_path.exists() else root_path)
+    disk_path = root_path if root_path.exists() else root_path.parent
+    while not disk_path.exists() and disk_path.parent != disk_path:
+        disk_path = disk_path.parent
+    if not disk_path.is_dir():
+        disk_path = disk_path.parent
+    disk = shutil.disk_usage(disk_path)
     minimum = plan["disk"].get("minimum_free_bytes") if isinstance(plan.get("disk"), dict) else None
     if minimum is not None and disk.free < minimum:
         raise AcquisitionError("available disk space is now below the operator threshold in the install plan")
