@@ -4,7 +4,7 @@ import http.client
 import json
 import threading
 from importlib.resources import files
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import pytest
 
@@ -86,6 +86,7 @@ def test_static_assets_are_packaged_and_have_restrictive_headers(running_server)
         ("/index.html", "text/html"),
         ("/app.js", "text/javascript"),
         ("/styles.css", "text/css"),
+        ("/wizard-state.js", "text/javascript"),
     ):
         status, headers, body = request(running_server, "GET", path)
         assert status == 200
@@ -95,7 +96,7 @@ def test_static_assets_are_packaged_and_have_restrictive_headers(running_server)
         assert body
 
     assets = files("vestigia_manager").joinpath("ui_assets")
-    assert all(assets.joinpath(name).is_file() for name in ("index.html", "app.js", "styles.css"))
+    assert all(assets.joinpath(name).is_file() for name in ("index.html", "app.js", "styles.css", "wizard-state.js"))
 
 
 def test_catalog_api_is_read_only(running_server) -> None:
@@ -139,3 +140,81 @@ def test_ui_cli_passes_port_and_browser_preference(monkeypatch) -> None:
     monkeypatch.setattr(cli, "run_ui", run_ui)
     assert main(["ui", "--port", "8844", "--no-browser"]) == 17
     assert captured == {"port": 8844, "open_browser": False}
+
+
+
+def test_plan_api_uses_shared_planner_and_never_creates_root(running_server, tmp_path) -> None:
+    catalog_status, _, catalog_body = request(
+        running_server, "GET", "/api/catalog", session_headers(running_server)
+    )
+    assert catalog_status == 200
+    suite_id = json.loads(catalog_body)["suites"][0]["id"]
+    root = tmp_path / "new installation with spaces"
+    query = urlencode({
+        "root": str(root),
+        "suite": suite_id,
+        "minimum_free_bytes": "1",
+    })
+
+    status, _, body = request(
+        running_server, "GET", "/api/plan?" + query, session_headers(running_server)
+    )
+    assert status == 200
+    plan = json.loads(body)
+    assert plan["schema_version"] == "vestigia.install-plan.v0.1"
+    assert plan["writes_files"] is False
+    assert plan["executable"] is False
+    assert plan["root"]["status"] == "missing"
+    assert plan["candidate_sources"]["suite_id"] == suite_id
+    assert not root.exists()
+
+    if plan["readiness"] == "ready_for_2a3_execution":
+        from pathlib import Path
+
+        from vestigia_manager.acquisition import _load_plan_and_suite
+
+        saved_plan = tmp_path / "browser-download.json"
+        saved_plan.write_text(json.dumps(plan), encoding="utf-8")
+        _, suite, _ = _load_plan_and_suite(saved_plan, Path(root).resolve())
+        assert suite["id"] == suite_id
+    else:
+        assert plan["readiness"] == "blocked"
+        assert plan["blocking_checks"]
+
+
+def test_plan_api_reports_existing_root_conflicts_without_mutation(running_server, tmp_path) -> None:
+    root = tmp_path / "existing destination"
+    root.mkdir()
+    marker = root / "keep-me.txt"
+    marker.write_text("operator data", encoding="utf-8")
+    query = urlencode({
+        "root": str(root),
+        "suite": "unknown-suite",
+        "minimum_free_bytes": "1",
+    })
+
+    status, _, body = request(
+        running_server, "GET", "/api/plan?" + query, session_headers(running_server)
+    )
+    assert status == 200
+    plan = json.loads(body)
+    assert plan["root"]["status"] == "partial"
+    assert plan["readiness"] == "blocked"
+    assert marker.read_text(encoding="utf-8") == "operator data"
+
+
+@pytest.mark.parametrize(
+    "query",
+    (
+        "root=%2Ftmp%2Fsample&suite=development&minimum_free_bytes=0",
+        "root=%2Ftmp%2Fsample&suite=development&minimum_free_bytes=nope",
+        "root=%2Ftmp%2Fsample&root=%2Ftmp%2Fother&suite=development",
+        "root=%2Ftmp%2Fsample&suite=development&unexpected=1",
+    ),
+)
+def test_plan_api_rejects_ambiguous_or_invalid_inputs(running_server, query) -> None:
+    status, _, body = request(
+        running_server, "GET", "/api/plan?" + query, session_headers(running_server)
+    )
+    assert status == 400
+    assert json.loads(body)["error"]
