@@ -99,7 +99,8 @@
         "project_path",
         "install_path",
         "environment_ids",
-        "extras"
+        "extras",
+        "install_method"
       ],
       "properties": {
         "id": {
@@ -138,6 +139,9 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
           }
+        },
+        "install_method": {
+          "const": "python-package"
         }
       }
     },
