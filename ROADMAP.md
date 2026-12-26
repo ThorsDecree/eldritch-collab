@@ -18,6 +18,10 @@ This document establishes the roadmap, milestones, and non-goals for the VESTIGI
 
 ---
 
+## Cross-component operational roadmap
+
+[Operation Welcome Home](WELCOME_HOME_ROADMAP.md) (planned) covers guided suite installation, adoption, module provisioning, update/recovery, launch and independent operator acceptance. It complements Operational Confidence and the Stable House Contract without changing the component milestone numbering. Focused implementation issues and review remain required.
+
 ## Roadmap Status Definitions
 
 - **`planned`**: Defined in scope, but work has not yet commenced.
