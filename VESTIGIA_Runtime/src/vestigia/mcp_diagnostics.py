@@ -118,22 +118,15 @@ def _leaf_exceptions(error: BaseException) -> tuple[list[BaseException], bool]:
 
 
 def _bounded_exception_text(error: BaseException) -> str:
-    if type(error).__name__ not in {
-        "MCPError",
-        "ModuleNotFoundError",
-        "ImportError",
-        "OSError",
-        "TimeoutError",
-        "ConnectionError",
-        "BrokenPipeError",
-        "ConnectionResetError",
-        "ConnectionAbortedError",
-    }:
-        return ""
-    try:
-        return str(error)[:512]
-    except Exception:
-        return ""
+    name = type(error).__name__
+    if name == "MCPError":
+        message = getattr(error, "message", None)
+        return message[:512] if isinstance(message, str) else ""
+    if name in {"ModuleNotFoundError", "ImportError"}:
+        arguments = getattr(error, "args", ())
+        if arguments and isinstance(arguments[0], str):
+            return arguments[0][:512]
+    return ""
 
 
 def _failure_details(
