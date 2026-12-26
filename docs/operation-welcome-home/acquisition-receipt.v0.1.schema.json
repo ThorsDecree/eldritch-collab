@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:vestigia:acquisition-receipt:v0.1",
+  "title": "VESTIGIA Acquisition Receipt v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "transaction_id",
+    "status",
+    "started_at",
+    "completed_at",
+    "catalog_origin",
+    "catalog_id",
+    "suite_id",
+    "target_root",
+    "transaction_path",
+    "network_access",
+    "writes_installation",
+    "sources",
+    "components",
+    "errors"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "vestigia.acquisition-receipt.v0.1"
+    },
+    "transaction_id": {
+      "type": "string",
+      "pattern": "^txn-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$"
+    },
+    "status": {
+      "enum": ["acquiring", "verified", "failed"]
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "completed_at": {
+      "oneOf": [
+        {"type": "string", "format": "date-time"},
+        {"type": "null"}
+      ]
+    },
+    "catalog_origin": {"type": "string", "minLength": 1},
+    "catalog_id": {"type": "string", "minLength": 1},
+    "suite_id": {"type": "string", "minLength": 1},
+    "target_root": {"type": "string", "minLength": 1},
+    "transaction_path": {"type": "string", "minLength": 1},
+    "network_access": {"const": true},
+    "writes_installation": {"const": false},
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source_key", "kind", "status", "archive_path"],
+        "properties": {
+          "source_key": {"type": "string", "pattern": "^[a-f0-9]{20}$"},
+          "kind": {"enum": ["git-commit", "release"]},
+          "status": {"enum": ["acquiring", "verified"]},
+          "repository": {"type": ["string", "null"]},
+          "commit": {"type": ["string", "null"]},
+          "url": {"type": ["string", "null"]},
+          "expected_sha256": {"type": ["string", "null"]},
+          "archive_path": {"type": "string"},
+          "resolved_commit": {"type": "string"},
+          "resolved_sha256": {"type": "string"},
+          "archive_sha256": {"type": "string"},
+          "archive_bytes": {"type": "integer", "minimum": 0},
+          "snapshot_path": {"type": "string"},
+          "member_count": {"type": "integer", "minimum": 0},
+          "extracted_bytes": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "components": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "version",
+          "package_name",
+          "source_key",
+          "project_path",
+          "staged_path",
+          "install_method",
+          "extras",
+          "status"
+        ],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "kind": {"enum": ["runtime", "mcp-server", "module"]},
+          "version": {"type": "string", "minLength": 1},
+          "package_name": {"type": "string", "minLength": 1},
+          "source_key": {"type": "string", "pattern": "^[a-f0-9]{20}$"},
+          "project_path": {"type": "string", "minLength": 1},
+          "staged_path": {"type": "string", "minLength": 1},
+          "install_method": {"const": "python-package"},
+          "extras": {"type": "array", "items": {"type": "string"}},
+          "status": {"const": "verified"}
+        }
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "message"],
+        "properties": {
+          "type": {"type": "string", "minLength": 1},
+          "message": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  }
+}
