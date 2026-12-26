@@ -124,7 +124,7 @@ def _assert_removable_tree(path: Path) -> None:
         raise InstallationError(f"cannot inspect managed path before removal: {path}") from exc
     if stat.S_ISLNK(info.st_mode) or _is_reparse_info(info) or not stat.S_ISDIR(info.st_mode):
         raise InstallationError(f"refusing to remove an unsafe managed path: {path}")
-    if path.is_mount():
+    if os.path.ismount(path):
         raise InstallationError(f"refusing to remove a mounted managed path: {path}")
     try:
         for current_text, directories, filenames in os.walk(path, followlinks=False):
@@ -134,7 +134,7 @@ def _assert_removable_tree(path: Path) -> None:
                 child_info = child.lstat()
                 if _is_reparse_info(child_info):
                     raise InstallationError(f"refusing to remove a tree containing a Windows reparse point: {child}")
-                if stat.S_ISDIR(child_info.st_mode) and not stat.S_ISLNK(child_info.st_mode) and child.is_mount():
+                if stat.S_ISDIR(child_info.st_mode) and not stat.S_ISLNK(child_info.st_mode) and os.path.ismount(child):
                     raise InstallationError(f"refusing to remove a tree containing a mount point: {child}")
     except OSError as exc:
         raise InstallationError(f"cannot inspect managed tree before removal: {path}") from exc
