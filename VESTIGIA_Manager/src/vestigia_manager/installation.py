@@ -164,13 +164,16 @@ def _validate_recipe(suite: dict[str, Any]) -> None:
         raise InstallationError("the selected Runtime install path is not supported by the current environment recipe")
     if by_kind["mcp-server"].get("install_path") != "MCP_Server":
         raise InstallationError("the selected MCP install path is not supported by the current environment recipe")
+    expected_extras = {
+        "runtime": ["web-ui", "mcp-context"],
+        "mcp-server": [],
+    }
     for component in components:
         if component.get("install_method") != "python-package":
             raise InstallationError(f"unsupported install method for component {component.get('id')}")
-        extras = component.get("extras")
-        if not isinstance(extras, list) or extras:
+        if component.get("extras") != expected_extras[component["id"]]:
             raise InstallationError(
-                f"component {component.get('id')} selects package extras not handled by the current environment recipe"
+                f"component {component.get('id')} extras do not match the current environment preparation recipe"
             )
     environments = suite.get("environments")
     if not isinstance(environments, list):
