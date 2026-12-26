@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import platform
-import re
 import shutil
 import stat
 import subprocess
@@ -22,7 +21,6 @@ from urllib.parse import urlsplit
 from typing import Any, BinaryIO
 
 from .catalog import CATALOG_RESOURCE, load_catalog, platform_id, resolve_suite
-from .layout import LayoutError, ManagedLayout
 
 
 RECEIPT_SCHEMA_VERSION = "vestigia.acquisition-receipt.v0.1"
@@ -272,10 +270,15 @@ def _extract_archive(archive_path: Path, destination: Path) -> dict[str, int]:
                 for item in archive.infolist():
                     mode = (item.external_attr >> 16) & 0xFFFF
                     is_directory = item.is_dir()
-                    if stat.S_ISLNK(mode):
+                    file_type = stat.S_IFMT(mode)
+                    if file_type == stat.S_IFLNK:
                         raise AcquisitionError(f"archive contains a symbolic link: {item.filename!r}")
-                    if mode and not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                    if file_type not in {0, stat.S_IFDIR, stat.S_IFREG}:
                         raise AcquisitionError(f"archive contains a special file: {item.filename!r}")
+                    if is_directory and file_type == stat.S_IFREG:
+                        raise AcquisitionError(f"archive directory has conflicting type metadata: {item.filename!r}")
+                    if not is_directory and file_type == stat.S_IFDIR:
+                        raise AcquisitionError(f"archive file has conflicting type metadata: {item.filename!r}")
                     kind = "directory" if is_directory else "file"
                     _parts, target = target_for(item.filename, kind)
                     if is_directory:
@@ -574,6 +577,10 @@ def _load_plan_and_suite(plan_path: Path, root: Path) -> tuple[dict[str, Any], d
         not isinstance(minimum, int) or isinstance(minimum, bool) or minimum < 0
     ):
         raise AcquisitionError("the install plan has an invalid free-space threshold")
+    estimate = suite.get("estimated_install_bytes")
+    if estimate is None and minimum is None:
+        raise AcquisitionError("source acquisition needs a catalog estimate or an operator free-space threshold")
+    required_free = max(minimum or 0, estimate or 0)
     return plan, suite, actual_origin
 
 
@@ -619,8 +626,10 @@ def acquire_plan(plan_path: str | Path, root: str | Path) -> dict[str, Any]:
         disk_path = disk_path.parent
     disk = shutil.disk_usage(disk_path)
     minimum = plan["disk"].get("minimum_free_bytes") if isinstance(plan.get("disk"), dict) else None
-    if minimum is not None and disk.free < minimum:
-        raise AcquisitionError("available disk space is now below the operator threshold in the install plan")
+    estimate = suite.get("estimated_install_bytes")
+    required_free = max(minimum or 0, estimate or 0)
+    if disk.free < required_free:
+        raise AcquisitionError("available disk space is now below the catalog estimate or operator threshold")
 
     transactions = _prepare_transaction_parent(root_path)
     transaction_id, transaction_root = _new_transaction(transactions)
