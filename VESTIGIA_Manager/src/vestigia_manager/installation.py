@@ -406,6 +406,11 @@ def preview_install(receipt_path: str | Path, root: str | Path) -> dict[str, Any
                 "version": component["version"],
                 "install_path": component["install_path"],
                 "extras": component["extras"],
+                "source": (
+                    f"{component['source']['repository']} at {component['source']['commit']}"
+                    if component["source"]["kind"] == "git-commit"
+                    else f"{component['source']['url']} (SHA-256 {component['source']['sha256']})"
+                ),
             }
             for component in suite["components"]
         ],
