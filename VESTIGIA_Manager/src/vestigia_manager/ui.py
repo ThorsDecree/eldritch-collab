@@ -279,7 +279,7 @@ class _ManagerUiHandler(BaseHTTPRequestHandler):
             return
         try:
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
             self._send_json(400, {"error": "invalid_json", "message": "The operation request must be valid JSON."})
             return
         if not isinstance(payload, dict):
