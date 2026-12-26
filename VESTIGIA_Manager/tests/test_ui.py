@@ -218,3 +218,26 @@ def test_plan_api_rejects_ambiguous_or_invalid_inputs(running_server, query) -> 
     )
     assert status == 400
     assert json.loads(body)["error"]
+
+
+def test_plan_api_surfaces_unknown_catalog_size_as_review_required(running_server, tmp_path) -> None:
+    catalog_status, _, catalog_body = request(
+        running_server, "GET", "/api/catalog", session_headers(running_server)
+    )
+    assert catalog_status == 200
+    suite = json.loads(catalog_body)["suites"][0]
+    query = urlencode({"root": str(tmp_path / "uncreated"), "suite": suite["id"]})
+
+    status, _, body = request(
+        running_server, "GET", "/api/plan?" + query, session_headers(running_server)
+    )
+    assert status == 200
+    plan = json.loads(body)
+    disk_check = next(check for check in plan["checks"] if check["id"] == "disk-estimate")
+    if suite["estimated_install_bytes"] is None:
+        assert disk_check["status"] == "review_required"
+        assert disk_check["blocks_apply"] is True
+        assert disk_check["id"] in plan["blocking_checks"]
+        assert not (tmp_path / "uncreated").exists()
+    else:
+        assert "disk-estimate" not in plan["blocking_checks"]
