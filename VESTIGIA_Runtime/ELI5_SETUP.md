@@ -368,6 +368,8 @@ The executable capability registry, not prose documentation, is authoritative ab
 
 # Common problems
 
+For issues spanning Runtime, MCP, Mailroom, and the updater, start with the [symptom-led troubleshooting and recovery guide](../docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md).
+
 ## `OPENAI_API_KEY is not configured` even though `.env` has a key
 
 Check **where the command was launched from**.

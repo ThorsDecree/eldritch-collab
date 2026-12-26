@@ -1,7 +1,7 @@
 # Diagnostics, migration fixtures, and restart recovery
 
 VESTIGIA treats operational legibility as part of continuity safety. A resident home should be
-inspectable and recoverable before increasingly autonomous tools are added to it.
+inspectable and recoverable before increasingly autonomous tools are added to it. For suite-wide, symptom-led steps across Runtime, MCP, Mailroom, and the updater, see the [Operation Welcome Home troubleshooting guide](../../docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md).
 
 ## Doctor
 
