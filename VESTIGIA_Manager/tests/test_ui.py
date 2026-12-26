@@ -210,6 +210,7 @@ def test_plan_api_reports_existing_root_conflicts_without_mutation(running_serve
         "root=%2Ftmp%2Fsample&suite=development&minimum_free_bytes=nope",
         "root=%2Ftmp%2Fsample&root=%2Ftmp%2Fother&suite=development",
         "root=%2Ftmp%2Fsample&suite=development&unexpected=1",
+        "root=relative&suite=development",
     ),
 )
 def test_plan_api_rejects_ambiguous_or_invalid_inputs(running_server, query) -> None:
