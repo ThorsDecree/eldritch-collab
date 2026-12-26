@@ -13,7 +13,7 @@ The Manager is the shared local management core for the eventual guided installe
 - **vestigia-manager install acquire --root PATH --plan install-plan.json** revalidates a ready suite plan, fetches pinned sources, and stages verified Python projects inside a new recovery transaction. It displays the network/filesystem effects and asks the operator to type ACQUIRE; **--yes** is available for an explicitly confirmed automation path.
 - **vestigia-manager install apply --root PATH --receipt acquisition.json** revalidates a staged transaction, installs the pinned Runtime + MCP pair, checks both environments, and writes the software-only manifest last. It displays the exact source pins and asks the operator to type INSTALL; **--yes** is available for an explicitly confirmed automation path.
 - **vestigia-manager install recover --root PATH --receipt acquisition.json** inspects a transaction by default, or explicitly resumes, finalizes, rolls back, or unlocks a verified stale same-host lock.
-- **vestigia-manager ui [--port PORT] [--no-browser]** opens the local read-only Manager interface. It binds to IPv4 loopback, serves packaged assets in the foreground, and previews the catalog and managed layout without changing files. Press Ctrl+C to stop it. The temporary launch session is scoped to this server process.
+- **vestigia-manager ui [--port PORT] [--no-browser]** opens the local loopback interface. The guided plan walks through destination, a suite from the bundled catalog, preflight, and review. It can download the canonical JSON plan only when the shared planner marks it ready for source acquisition; the browser download does not write to the chosen installation root. Press Ctrl+C to stop the foreground Manager.
 - \`python -m vestigia_manager\` works after installing the package. For local development, run \`python -m pip install -e .\` from this directory.
 
 This is not yet a complete guided installer. The bundled catalog contains one development snapshot, not a stable release. Its exact commit and Runtime/MCP versions come from the reviewed source tree; its compatibility evidence covers only Windows with Python 3.11 and 3.14. Other platform/Python combinations remain blocked until the catalog records tested evidence. Free space is measured, but no artifact-size estimate is claimed.
@@ -42,7 +42,7 @@ The operator chooses the root. The Manager owns these locations beneath it:
   Start VESTIGIA.cmd
 \`\`\`
 
-The layout, discovery, catalog, plan, and Manager UI views are descriptive and read-only. Source acquisition creates only its transaction workspace beneath Recovery/transactions. Discovery lists only top-level entry names and types; it does not read unknown file contents.
+The layout, discovery, catalog, plan, and Manager UI views are descriptive and read-only. The guided plan calls the same discovery and install-planning functions as the CLI; it never creates the selected root or starts acquisition. Source acquisition creates only its transaction workspace beneath Recovery/transactions. Discovery lists only top-level entry names and types; it does not read unknown file contents.
 
 ## Ownership boundary
 
@@ -132,7 +132,8 @@ The CLI never prints environment variables, credentials, provider settings, or m
 
 ## Next slices
 
-- 2A.3d recovery and synthetic interruption coverage are merged.
-- 2A.4a adds a local, read-only graphical shell over the Manager functions. The first view does not install, adopt, configure, recover, or start services.
-- 2A.4b will add guided, confirmed setup actions after the read-only interface is reviewed.
+- 2A.4a adds the local read-only graphical shell, loopback API, and packaged assets.
+- 2A.4b adds guided destination and suite selection, actionable preflight, and ready-plan export. Blocked plans remain non-executable and cannot be exported for acquisition.
+- 2A.4c will add explicit, confirmed source acquisition and installation actions.
+- 2A.4d will add completion, receipt, and recovery guidance.
 - 2A.5 performs clean-machine and operator acceptance, including Windows.
