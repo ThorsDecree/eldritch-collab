@@ -45,6 +45,13 @@ class PrepareEnvironmentTests(unittest.TestCase):
         self.assertEqual(cwd, mcp)
         self.assertEqual(command[-4:], ["-e", str(mcp), "-e", str(runtime)])
 
+    def test_runtime_mcp_probe_checks_keyring_and_sibling_import_origin(self) -> None:
+        probe = prepare_environment._runtime_probe(
+            Path("/suite/Runtime"), Path("/suite/MCP_Server"), discord=False
+        )
+        self.assertIn("import keyring, vestigia_mcp.cli", probe)
+        self.assertIn("is_relative_to(mcp_root / 'src')", probe)
+
     def test_project_metadata_change_invalidates_preparation_fingerprint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
