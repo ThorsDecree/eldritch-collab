@@ -102,7 +102,6 @@ The CLI never prints environment variables, credentials, provider settings, or m
 ## Next slices
 
 - 2A.3c prepares environments, installs, and verifies components.
-- 2A.3c prepares environments, installs, and verifies components.
 - 2A.3d handles recovery and acceptance tests.
 - 2A.4 builds a friendly interface over the same management functions.
 - 2A.5 performs clean-machine and operator acceptance, including Windows.
