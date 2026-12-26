@@ -170,6 +170,38 @@ def test_acquire_plan_stages_one_shared_git_snapshot_and_writes_receipt(monkeypa
     assert not (root / "Runtime" / ".venv").exists()
 
 
+
+def test_git_source_fetches_exact_full_commit_without_checkout(tmp_path) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("Git is required for the local acquisition integration test")
+    repository = tmp_path / "local-repository"
+    repository.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repository, check=True)
+    subprocess.run(["git", "config", "user.name", "VESTIGIA Test"], cwd=repository, check=True)
+    subprocess.run(["git", "config", "user.email", "vestigia-test@example.invalid"], cwd=repository, check=True)
+    (repository / "payload.txt").write_text("pinned snapshot", encoding="utf-8")
+    subprocess.run(["git", "add", "payload.txt"], cwd=repository, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "fixture"], cwd=repository, check=True)
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    archive_path = tmp_path / "snapshot.tar"
+    cache_path = tmp_path / "cache.git"
+
+    result = acquisition._export_git_archive(repository.as_uri(), commit, archive_path, cache_path)
+
+    assert result["resolved_commit"] == commit
+    assert result["archive_bytes"] == archive_path.stat().st_size
+    extracted = tmp_path / "extracted"
+    extracted.mkdir()
+    acquisition._extract_archive(archive_path, extracted)
+    assert (extracted / "payload.txt").read_text(encoding="utf-8") == "pinned snapshot"
+
+
 def test_acquire_plan_downloads_and_verifies_release_digest(monkeypatch, tmp_path) -> None:
     data = _zip_fixture()
     catalog = _catalog(source_kind="release")
