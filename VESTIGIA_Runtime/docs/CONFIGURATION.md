@@ -1,4 +1,3 @@
-
 # Configuration and `.env` discovery
 
 For suite-level Runtime/MCP deployment profiles and launcher preparation, see the [Operation Welcome Home configuration guide](../../docs/OPERATION_WELCOME_HOME_1A_CONFIGURATION.md).
