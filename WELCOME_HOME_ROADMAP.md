@@ -1,6 +1,6 @@
 # Operation Welcome Home — suite installation and ergonomics roadmap
 
-**Status:** planned; Phase 0.1 inventory drafted for review on 2026-12-25.  
+**Status:** planned; Phase 0.1 inventory and Phase 0.2 contract drafted for review on 2026-12-25.  
 **Scope:** Runtime, MCP Server, optional modules, and operator lifecycle tooling.  
 **Relationship to [repository roadmap](ROADMAP.md):** cross-component operational confidence and distribution track, not a change to component release numbering or the resident capability contract.
 
@@ -47,8 +47,8 @@ Every phase is planned. Open and discuss a focused issue before its implementati
 ### Phase 0 — Inventory and contracts
 
 - **0.1 Inventory:** map existing entry points, install/update scripts, launchers, docs, package extras, dependencies, service topology and supported configuration. Record source vs. installed evidence separately; map actual field-reported failures to reproductions and existing tests. Produce a redacted sample multi-instance topology.
-- **0.2 Contract:** define manifest/schema, managed vs. preserved data, release compatibility, supported Python/platform matrix, adoption and rollback invariants; identify overlapping scripts to consolidate without breaking existing entry points.
-- **Exit:** reviewed inventory and gap matrix, agreed first-install path, documented boundaries/non-goals, actionable issue backlog. No live mutations necessary.
+- **0.2 Contract:** propose the versioned manifest/schema, standard managed software layout beneath an operator-chosen root, managed vs. preserved data rules, component compatibility, interpreter environments, adoption/rollback invariants and lifecycle/health vocabulary. The current draft and illustrative artifacts are in [the Slice 0.2 contract](docs/OPERATION_WELCOME_HOME_CONTRACT.md), [manifest schema v0.1](docs/operation-welcome-home/installation-manifest.v0.1.schema.json) and [example manifest](docs/operation-welcome-home/installation-manifest.example.json), tracked by [issue #186](https://github.com/ThorsDecree/eldritch-collab/issues/186). This is a proposal for review, not an implementation contract yet.
+- **Exit:** reviewed inventory and contract, agreed first-install path, documented boundaries/non-goals, actionable issue backlog. No live mutations necessary.
 
 ### Phase 1 — Housekeeping and diagnostics foundation
 
@@ -112,4 +112,4 @@ Every phase is planned. Open and discuss a focused issue before its implementati
 
 No forced cloud account, centralized hosting, always-on admin service, wholesale installer rewrite before inventory, automatic mail sending/read-state mutation, default public exposure, unreviewed provider enrollment, hardcoded resident/machine paths, or weakening resident-level authority. This track does not promise hardened inter-process isolation under a shared OS account, solve global identity questions, or supersede the Workbench/Plurality roadmaps.
 
-**Next action:** Review the read-only [Phase 0.1 inventory](docs/OPERATION_WELCOME_HOME_INVENTORY.md) and track follow-up in [issue #185](https://github.com/ThorsDecree/eldritch-collab/issues/185). Define Phase 0.2 from reviewed evidence; update the plan when evidence changes rather than treating it as a fixed schedule.
+**Next action:** Review the [Phase 0.1 inventory](docs/OPERATION_WELCOME_HOME_INVENTORY.md) and [Phase 0.2 contract](docs/OPERATION_WELCOME_HOME_CONTRACT.md); track the contract in [issue #186](https://github.com/ThorsDecree/eldritch-collab/issues/186). Settle its listed open decisions before implementation; update the plan when evidence changes rather than treating it as a fixed schedule.
