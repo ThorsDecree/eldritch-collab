@@ -13,6 +13,7 @@ The Manager is the shared local management core for the eventual guided installe
 - **vestigia-manager install acquire --root PATH --plan install-plan.json** revalidates a ready suite plan, fetches pinned sources, and stages verified Python projects inside a new recovery transaction. It displays the network/filesystem effects and asks the operator to type ACQUIRE; **--yes** is available for an explicitly confirmed automation path.
 - **vestigia-manager install apply --root PATH --receipt acquisition.json** revalidates a staged transaction, installs the pinned Runtime + MCP pair, checks both environments, and writes the software-only manifest last. It displays the exact source pins and asks the operator to type INSTALL; **--yes** is available for an explicitly confirmed automation path.
 - **vestigia-manager install recover --root PATH --receipt acquisition.json** inspects a transaction by default, or explicitly resumes, finalizes, rolls back, or unlocks a verified stale same-host lock.
+- **vestigia-manager ui [--port PORT] [--no-browser]** opens the local read-only Manager interface. It binds to IPv4 loopback, serves packaged assets in the foreground, and previews the catalog and managed layout without changing files. Press Ctrl+C to stop it. The temporary launch session is scoped to this server process.
 - \`python -m vestigia_manager\` works after installing the package. For local development, run \`python -m pip install -e .\` from this directory.
 
 This is not yet a complete guided installer. The bundled catalog contains one development snapshot, not a stable release. Its exact commit and Runtime/MCP versions come from the reviewed source tree; its compatibility evidence covers only Windows with Python 3.11 and 3.14. Other platform/Python combinations remain blocked until the catalog records tested evidence. Free space is measured, but no artifact-size estimate is claimed.
@@ -41,7 +42,7 @@ The operator chooses the root. The Manager owns these locations beneath it:
   Start VESTIGIA.cmd
 \`\`\`
 
-The layout, discovery, catalog, and plan commands are descriptive and read-only. Source acquisition creates only its transaction workspace beneath Recovery/transactions. Discovery lists only top-level entry names and types; it does not read unknown file contents.
+The layout, discovery, catalog, plan, and Manager UI views are descriptive and read-only. Source acquisition creates only its transaction workspace beneath Recovery/transactions. Discovery lists only top-level entry names and types; it does not read unknown file contents.
 
 ## Ownership boundary
 
@@ -131,7 +132,7 @@ The CLI never prints environment variables, credentials, provider settings, or m
 
 ## Next slices
 
-- 2A.3c installs and verifies the catalogued Runtime + MCP suite, then commits the software-only manifest.
-- 2A.3d adds interrupted-work inspection, safe resume/finalize/rollback, stale-lock handling, and fault-injection coverage.
-- 2A.4 builds a friendly interface over the same management functions.
+- 2A.3d recovery and synthetic interruption coverage are merged.
+- 2A.4a adds a local, read-only graphical shell over the Manager functions. The first view does not install, adopt, configure, recover, or start services.
+- 2A.4b will add guided, confirmed setup actions after the read-only interface is reviewed.
 - 2A.5 performs clean-machine and operator acceptance, including Windows.

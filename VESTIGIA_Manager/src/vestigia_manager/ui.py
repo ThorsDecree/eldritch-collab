@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+import hmac
+import json
+import secrets
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
+from urllib.parse import parse_qs, urlsplit
+from typing import Any
+
+from . import __version__
+from .catalog import catalog_report, load_catalog
+from .layout import ManagedLayout
+
+
+_UI_ASSETS = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+}
+_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'none'; "
+    "form-action 'none'; "
+    "frame-ancestors 'none'"
+)
+
+
+class _ManagerUiHandler(BaseHTTPRequestHandler):
+    server_version = "VESTIGIA-Manager"
+    sys_version = ""
+
+    def _send_bytes(
+        self,
+        status: int,
+        content_type: str,
+        body: bytes,
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", _CONTENT_SECURITY_POLICY)
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _send_json(
+        self,
+        status: int,
+        value: dict[str, Any],
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        body = json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8")
+        self._send_bytes(status, "application/json; charset=utf-8", body, extra_headers=extra_headers)
+
+    def _valid_host(self) -> bool:
+        port = self.server.server_port
+        expected = "127.0.0.1" if port == 80 else f"127.0.0.1:{port}"
+        supplied = self.headers.get("Host", "").strip().casefold()
+        if supplied == expected.casefold():
+            return True
+        self._send_json(400, {"error": "invalid_host", "message": "Use the Manager's local loopback address."})
+        return False
+
+    def _valid_origin(self) -> bool:
+        supplied = self.headers.get("Origin")
+        if supplied is None:
+            return True
+        expected = self.server.origin
+        if supplied.rstrip("/").casefold() == expected.casefold():
+            return True
+        self._send_json(403, {"error": "invalid_origin", "message": "This local interface accepts same-origin requests only."})
+        return False
+
+    def _valid_session(self) -> bool:
+        supplied = self.headers.get("X-VESTIGIA-Session", "")
+        expected = self.server.session_token
+        if hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+            return True
+        self._send_json(401, {"error": "session_required", "message": "Open the Manager from its local launch link."})
+        return False
+
+    def do_GET(self) -> None:
+        if len(self.path) > 8192:
+            self._send_json(414, {"error": "request_too_long"})
+            return
+        if not self._valid_host() or not self._valid_origin():
+            return
+
+        parsed = urlsplit(self.path)
+        asset = _UI_ASSETS.get(parsed.path)
+        if asset is not None:
+            asset_name, content_type = asset
+            try:
+                body = files("vestigia_manager").joinpath("ui_assets", asset_name).read_bytes()
+            except OSError:
+                self._send_json(500, {"error": "ui_asset_unavailable"})
+                return
+            self._send_bytes(200, content_type, body)
+            return
+
+        if not parsed.path.startswith("/api/"):
+            self._send_json(404, {"error": "not_found"})
+            return
+        if not self._valid_session():
+            return
+
+        if parsed.path == "/api/status":
+            self._send_json(200, {
+                "schema_version": "vestigia.manager-ui-status.v0.1",
+                "manager_version": __version__,
+                "read_only": True,
+                "bind": "127.0.0.1",
+                "available_views": ["catalog", "layout"],
+            })
+            return
+
+        if parsed.path == "/api/catalog":
+            try:
+                catalog, origin = load_catalog()
+                report = catalog_report(catalog, origin)
+            except (OSError, ValueError):
+                self._send_json(500, {"error": "catalog_unavailable", "read_only": True})
+                return
+            self._send_json(200, {**report, "read_only": True})
+            return
+
+        if parsed.path == "/api/layout":
+            values = parse_qs(parsed.query, keep_blank_values=True).get("root", [])
+            if len(values) != 1 or not values[0] or len(values[0]) > 4096:
+                self._send_json(400, {
+                    "error": "invalid_root",
+                    "message": "Provide one installation root path to preview.",
+                    "read_only": True,
+                })
+                return
+            try:
+                layout = ManagedLayout(values[0])
+                directories = [
+                    {"path": relative, "absolute_path": str(path)}
+                    for kind, relative, path in layout.planned_paths()
+                    if kind == "directory"
+                ]
+                files_to_create = [
+                    {"path": relative, "absolute_path": str(path)}
+                    for kind, relative, path in layout.planned_paths()
+                    if kind == "file"
+                ]
+            except (OSError, ValueError):
+                self._send_json(400, {"error": "invalid_root", "read_only": True})
+                return
+            self._send_json(200, {
+                "schema_version": "vestigia.manager-layout-preview.v0.1",
+                "root": str(layout.root),
+                "writes_files": False,
+                "read_only": True,
+                "directories": directories,
+                "files": files_to_create,
+            })
+            return
+
+        self._send_json(404, {"error": "not_found"})
+
+    def _method_not_allowed(self) -> None:
+        if self._valid_host():
+            self._send_json(405, {"error": "method_not_allowed", "message": "This slice exposes read-only GET routes."},
+                            extra_headers={"Allow": "GET"})
+
+    do_POST = _method_not_allowed
+    do_PUT = _method_not_allowed
+    do_PATCH = _method_not_allowed
+    do_DELETE = _method_not_allowed
+    do_OPTIONS = _method_not_allowed
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        del explain
+        self._send_json(code, {"error": "http_error", "message": message or "The request could not be served."})
+
+    def log_message(self, format: str, *args: object) -> None:
+        # Avoid recording local paths or request material in terminal output.
+        del format, args
+
+
+class _ManagerUiServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, port: int):
+        self.session_token = secrets.token_urlsafe(32)
+        super().__init__(("127.0.0.1", port), _ManagerUiHandler)
+
+    @property
+    def origin(self) -> str:
+        port = self.server_port
+        suffix = "" if port == 80 else f":{port}"
+        return f"http://127.0.0.1{suffix}"
+
+
+def create_ui_server(port: int = 0) -> _ManagerUiServer:
+    """Create a loopback-only HTTP server without starting a background service."""
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+        raise ValueError("UI port must be an integer from 0 to 65535")
+    return _ManagerUiServer(port)
+
+
+def _launch_url(server: _ManagerUiServer) -> str:
+    return f"{server.origin}/#session={server.session_token}"
+
+
+def run_ui(*, port: int = 0, open_browser: bool = True) -> int:
+    """Serve the local read-only Manager UI in the foreground until stopped."""
+    server = create_ui_server(port)
+    url = _launch_url(server)
+    print(f"VESTIGIA Manager UI is available at {server.origin}")
+    try:
+        if open_browser:
+            try:
+                opened = webbrowser.open(url, new=1)
+            except (OSError, webbrowser.Error):
+                opened = False
+            if not opened:
+                print(f"Open this local URL in your browser: {url}")
+        else:
+            print(f"Open this local URL in your browser: {url}")
+        print("This process stays in the foreground. Press Ctrl+C to stop it.")
+        try:
+            server.serve_forever(poll_interval=0.25)
+        except KeyboardInterrupt:
+            print("Stopping VESTIGIA Manager UI.")
+            return 130
+        return 0
+    finally:
+        server.server_close()

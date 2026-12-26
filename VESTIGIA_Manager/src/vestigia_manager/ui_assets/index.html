@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>VESTIGIA Manager</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="VESTIGIA Manager home">
+        <span class="lantern" aria-hidden="true">🏮</span>
+        <span>
+          <strong>VESTIGIA</strong>
+          <small>Manager · Welcome Home</small>
+        </span>
+      </a>
+      <span class="local-badge"><span class="status-dot"></span> LOCAL · READ ONLY</span>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar" aria-label="Manager navigation">
+        <p class="eyebrow">YOUR INSTALLATION</p>
+        <nav>
+          <button class="nav-link active" type="button" data-view="overview">Overview</button>
+          <button class="nav-link" type="button" data-view="catalog">Suite catalog</button>
+          <button class="nav-link" type="button" data-view="layout">Layout preview</button>
+        </nav>
+        <div class="sidebar-note">
+          <span aria-hidden="true">✦</span>
+          <p>This window only describes what the Manager could do. Nothing is being installed.</p>
+        </div>
+      </aside>
+
+      <main id="main-content" tabindex="-1">
+        <section class="welcome">
+          <p class="eyebrow">A QUIET PLACE TO BEGIN</p>
+          <h1>Come on in.</h1>
+          <p class="lede">Your local VESTIGIA Manager is awake. This first view is here to help you get oriented before any setup choices are made.</p>
+        </section>
+
+        <section class="cards" aria-label="Manager status">
+          <article class="card">
+            <span class="card-mark" aria-hidden="true">✦</span>
+            <p class="eyebrow">MANAGER</p>
+            <h2 id="manager-version">Checking…</h2>
+            <p>Running on this computer.</p>
+          </article>
+          <article class="card">
+            <span class="card-mark" aria-hidden="true">⌂</span>
+            <p class="eyebrow">CORE SUITE</p>
+            <h2>Runtime + MCP</h2>
+            <p>Available versions are listed in the local catalog.</p>
+          </article>
+          <article class="card">
+            <span class="card-mark" aria-hidden="true">◎</span>
+            <p class="eyebrow">NETWORK</p>
+            <h2>Loopback only</h2>
+            <p>This interface listens on your computer, not your network.</p>
+          </article>
+        </section>
+
+        <section class="panel" id="view-panel" aria-live="polite">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">NEXT LITTLE STEP</p>
+              <h2>Look around first.</h2>
+            </div>
+          </div>
+          <p>The Manager can show the bundled suite choices and preview its standard folder layout. These views are read-only and use the same functions as the command line.</p>
+          <div class="callout">
+            <span aria-hidden="true">🌼</span>
+            <p><strong>Your residents’ homes stay theirs.</strong><br>Installation, migration, and resident setup are separate steps that will ask before they change anything.</p>
+          </div>
+        </section>
+
+        <footer>
+          <span id="connection-state">Connecting to the local Manager…</span>
+          <span>VESTIGIA · Good maps. Open doors.</span>
+        </footer>
+      </main>
+    </div>
+  </div>
+</body>
+</html>
