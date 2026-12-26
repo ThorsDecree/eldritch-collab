@@ -10,6 +10,7 @@ from . import __version__
 from .acquisition import acquire_plan
 from .catalog import catalog_report, load_catalog
 from .discovery import discover_host, format_discovery
+from .installation import apply_acquisition, preview_install
 from .layout import LayoutError, ManagedLayout
 from .manifest import ManifestValidationError, validate_manifest_file
 from .planning import build_install_plan, format_install_plan
@@ -111,6 +112,39 @@ def _acquire(args: argparse.Namespace) -> int:
     return 0
 
 
+def _install_apply(args: argparse.Namespace) -> int:
+    preview = preview_install(args.receipt, args.root)
+    print("VESTIGIA Manager verified installation")
+    print(f"Target root: {preview['root']}")
+    print(f"Suite: {preview['suite_id']} ({preview['catalog_id']})")
+    print(f"Python: {preview['python_version']} ({preview['python_executable']})")
+    print("Components:")
+    for component in preview["components"]:
+        extras = f" extras={','.join(component['extras'])}" if component["extras"] else ""
+        print(f"  {component['id']} {component['version']} -> {component['install_path']}{extras}")
+    print("Environments:")
+    for environment in preview["environments"]:
+        print(f"  {environment['id']}: {environment['path']} ({', '.join(environment['component_ids'])})")
+    print("Network: install the selected Python packages and their declared dependencies.")
+    print(f"Writes: managed software, two virtual environments, and {preview['manifest_path']}.")
+    print("Does not create Homes, deployment profiles, credentials, or start resident services.")
+    if not args.yes:
+        try:
+            response = input("Type INSTALL to continue: ")
+        except EOFError:
+            response = ""
+        if response != "INSTALL":
+            print("Installation cancelled.")
+            return 1
+
+    receipt = apply_acquisition(args.receipt, args.root)
+    print(f"Installation status: {receipt['status']}")
+    print(f"Manifest: {receipt['manifest_path']}")
+    print(f"Installation receipt: {Path(receipt['transaction_path']) / 'installation-receipt.json'}")
+    print("The software-only installation is verified; no resident Home was created.")
+    return 0
+
+
 def _catalog_list(args: argparse.Namespace) -> int:
     catalog, origin = load_catalog(args.catalog)
     report = catalog_report(catalog, origin)
@@ -189,7 +223,7 @@ def build_parser() -> argparse.ArgumentParser:
     catalog_validate.add_argument("path", type=Path, help="local suite catalog JSON")
     catalog_validate.set_defaults(handler=_catalog_validate)
 
-    install = commands.add_parser("install", help="plan a fresh managed installation")
+    install = commands.add_parser("install", help="plan, acquire, or apply a fresh managed installation")
     install_commands = install.add_subparsers(dest="install_command", required=True)
     plan = install_commands.add_parser("plan", help="build a read-only installation plan")
     plan.add_argument("--root", type=Path, required=True, help="operator-selected installation root")
@@ -220,6 +254,15 @@ def build_parser() -> argparse.ArgumentParser:
     acquire.add_argument("--plan", type=Path, required=True, help="saved JSON output from install plan --format json")
     acquire.add_argument("--yes", action="store_true", help="confirm the displayed network and staging operation")
     acquire.set_defaults(handler=_acquire)
+
+    apply = install_commands.add_parser(
+        "apply",
+        help="install a verified acquisition and commit the software-only manifest",
+    )
+    apply.add_argument("--root", type=Path, required=True, help="operator-selected installation root")
+    apply.add_argument("--receipt", type=Path, required=True, help="verified acquisition.json from install acquire")
+    apply.add_argument("--yes", action="store_true", help="confirm the displayed package installation and manifest write")
+    apply.set_defaults(handler=_install_apply)
 
     manifest = commands.add_parser("manifest", help="inspect the installation manifest")
     manifest_commands = manifest.add_subparsers(dest="manifest_command", required=True)
