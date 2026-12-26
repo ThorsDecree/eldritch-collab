@@ -165,7 +165,7 @@ def build_mcp_preflight(config: Any) -> dict[str, Any]:
         base["packages"] = []
         base["dependency_consistency"] = {"status": "not_checked"}
         return base
-    except ValueError:
+    except (ValueError, KeyError, TypeError):
         issues.append(_issue(
             "deployment_profile_invalid",
             "The MCP deployment profile failed required path, state-location, or deployment-ID validation.",
@@ -206,6 +206,18 @@ def build_mcp_preflight(config: Any) -> dict[str, Any]:
         "state_outside_archives": state_outside_archives,
         "archive_roots": [{"path": str(path)} for path in archive_paths],
     }
+    if not deployment_id:
+        issues.append(_issue(
+            "deployment_id_missing",
+            "The MCP deployment profile has no deployment ID.",
+            "Set a unique nonblank VESTIGIA_MCP_DEPLOYMENT_ID in the profile.",
+        ))
+    if not state_outside_archives:
+        issues.append(_issue(
+            "state_inside_archive",
+            "The MCP state directory is inside a configured Archive source.",
+            "Move VESTIGIA_MCP_STATE_DIR outside all live and snapshot Archive roots.",
+        ))
 
     transport = environment.get("VESTIGIA_MCP_TRANSPORT", "stdio").strip().lower() or "stdio"
     base["transport"] = {"configured": transport, "private_stdio_compatible": transport == "stdio"}
