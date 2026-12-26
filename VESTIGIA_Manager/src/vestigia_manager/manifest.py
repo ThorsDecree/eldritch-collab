@@ -223,7 +223,7 @@ def validate_manifest(data: Any, layout: ManagedLayout) -> dict[str, Any]:
         sections["components"],
         "manifest.components",
         {"id", "kind", "version", "source", "install_path"},
-        set(),
+        {"extras"},
         errors,
     )
     component_kinds: dict[str, str] = {}
@@ -237,6 +237,12 @@ def validate_manifest(data: Any, layout: ManagedLayout) -> dict[str, Any]:
         _string(item.get("version"), f"{location}.version", errors)
         _source(item.get("source"), f"{location}.source", errors)
         _path_ref(item.get("install_path"), f"{location}.install_path", layout, errors, managed_only=True)
+        extras = item.get("extras", [])
+        if not isinstance(extras, list) or any(
+            not isinstance(extra, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", extra)
+            for extra in extras
+        ):
+            errors.append(f"{location}.extras must be an array of non-empty package extra names")
     required_kinds = {"runtime", "mcp-server"}
     if not required_kinds.issubset(set(component_kinds.values())):
         errors.append("manifest.components must include at least one Runtime and one MCP Server component")
