@@ -92,7 +92,7 @@ Staging is deliberately not installation. It does not prepare environments, run 
 Apply only the acquisition receipt shown by the previous command:
 
 ~~~powershell
-vestigia-manager install apply --root "C:\VESTIGIA" --receipt "C:\\VESTIGIA\\Recovery\\transactions\\txn-...\\acquisition.json"
+vestigia-manager install apply --root "C:\VESTIGIA" --receipt "C:\VESTIGIA\Recovery\transactions\txn-...\acquisition.json"
 ~~~
 
 Before applying, the Manager rechecks the selected catalog, immutable source pins, source archive digests, staged project metadata and staged/source tree digests. The target must still contain only its Recovery workspace; newly appeared paths are preserved and cause a stop. The preview names every component source and the operation asks for INSTALL before network access or package installation. Applying executes the pinned Runtime environment-preparation helper with the selected Manager Python, which creates the declared Runtime and house-MCP environments and installs the packages and dependencies. The Manager then runs dependency, import-origin and CLI checks in both environments.
