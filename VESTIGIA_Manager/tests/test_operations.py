@@ -179,6 +179,24 @@ def test_install_reconfirmation_is_required_when_effects_preview_changes(monkeyp
     assert calls["install"] == 1
 
 
+def test_preview_failure_reports_verified_acquisition_separately(monkeypatch, tmp_path) -> None:
+    plan = _plan(tmp_path / "VESTIGIA")
+    calls = _fake_services(monkeypatch, tmp_path, plan)
+
+    def unavailable_preview(_receipt, _root):
+        raise OSError("private local path detail")
+
+    monkeypatch.setattr(operations, "preview_install", unavailable_preview)
+    registry = OperationRegistry()
+    operation_id = "operation_previewfail_0001"
+    registry.start_acquisition(operation_id, plan)
+    failed = _wait_for(registry, operation_id, "install_preview_unavailable")
+    assert failed["acquisition"]["status"] == "verified"
+    assert "private local path detail" not in failed["message"]
+    assert calls["acquire"] == 1
+    assert calls["install"] == 0
+
+
 def test_one_destination_cannot_start_two_guided_operations(monkeypatch, tmp_path) -> None:
     plan = _plan(tmp_path / "VESTIGIA")
     calls = _fake_services(monkeypatch, tmp_path, plan)
