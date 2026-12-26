@@ -43,34 +43,25 @@ if (!$PrepareOnly) {
     }
 }
 
-& $runtimeLauncher --prepare
+$prepareScript = Join-Path $runtimeRoot "tools\prepare_environment.py"
+if (!(Test-Path -LiteralPath $prepareScript -PathType Leaf)) {
+    throw "Shared environment preparation script was not found: $prepareScript"
+}
+$prepareArgs = @(
+    $prepareScript,
+    "--runtime-root", $runtimeRoot,
+    "--mcp-root", $mcpRoot,
+    "--standalone-mcp"
+)
+if ($Mode -eq "Discord") {
+    $prepareArgs += "--discord"
+}
+& py -3 @prepareArgs
 if ($LASTEXITCODE -ne 0) {
-    throw "Runtime environment preparation failed."
-}
-
-$mcpVenv = Join-Path $mcpRoot ".venv"
-$mcpPython = Join-Path $mcpVenv "Scripts\python.exe"
-$mcpCommand = Join-Path $mcpVenv "Scripts\vestigia-mcp.exe"
-if (!(Test-Path -LiteralPath $mcpPython -PathType Leaf)) {
-    & py -3 -m venv $mcpVenv
-    if ($LASTEXITCODE -ne 0) {
-        throw "Could not create the MCP Server virtual environment."
-    }
-}
-$probe = "import sys; from pathlib import Path; import vestigia, vestigia_mcp.cli; assert Path(vestigia_mcp.cli.__file__).resolve().is_relative_to(Path(sys.argv[1]).resolve() / 'src'); assert Path(vestigia.__file__).resolve().is_relative_to(Path(sys.argv[2]).resolve() / 'src')"
-& $mcpPython -I -c $probe $mcpRoot $runtimeRoot *> $null
-if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $mcpCommand -PathType Leaf)) {
-    & $mcpPython -I -m pip install -e $mcpRoot -e $runtimeRoot
-    if ($LASTEXITCODE -ne 0) {
-        throw "MCP Server environment preparation failed."
-    }
-    & $mcpPython -I -c $probe $mcpRoot $runtimeRoot
-    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $mcpCommand -PathType Leaf)) {
-        throw "MCP Server or Runtime projection imports are unavailable after setup."
-    }
+    throw "VESTIGIA environment preparation failed."
 }
 if ($PrepareOnly) {
-    Write-Host "[VESTIGIA] Both environments are ready."
+    Write-Host "[VESTIGIA] Runtime and standalone MCP environments are ready."
     return
 }
 
