@@ -21,7 +21,7 @@ from .acquisition import (
     _source_key,
     _validate_project,
 )
-from .layout import MANAGED_DIRECTORIES, MANAGED_FILES, MANIFEST_RELATIVE_PATH, ManagedLayout
+from .layout import MANAGED_DIRECTORIES, MANIFEST_RELATIVE_PATH, ManagedLayout
 from .manifest import ManifestValidationError, validate_manifest
 
 
