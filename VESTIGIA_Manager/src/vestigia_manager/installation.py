@@ -485,8 +485,12 @@ def _checkpoint(receipt: dict[str, Any], path: Path, step_id: str, status: str, 
     _atomic_json(path, receipt)
 
 
-def _materialize_layout(layout: ManagedLayout) -> None:
+def _materialize_layout(layout: ManagedLayout, component_paths: set[str]) -> None:
     for relative in MANAGED_DIRECTORIES:
+        # copytree creates these exact destination roots. Pre-creating them would
+        # make its default no-overwrite behavior reject the verified install.
+        if relative in component_paths:
+            continue
         path = layout.resolve_managed(relative)
         try:
             path.mkdir()
@@ -684,7 +688,10 @@ def apply_acquisition(receipt_path: str | Path, root: str | Path) -> dict[str, A
         _new_json(installation_receipt_path, receipt)
         try:
             _checkpoint(receipt, installation_receipt_path, "materialize-layout", "running")
-            _materialize_layout(selected["layout"])
+            _materialize_layout(
+                selected["layout"],
+                {component["install_path"] for component in selected["suite"]["components"]},
+            )
             _checkpoint(receipt, installation_receipt_path, "materialize-layout", "passed")
 
             _checkpoint(receipt, installation_receipt_path, "copy-components", "running")
