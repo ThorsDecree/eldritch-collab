@@ -21,6 +21,7 @@ from .bells import BellService
 from .config import ResolvedConfig, provider_secret_name
 from .db import ContinuityDB
 from .home import validate_home
+from .mcp_preflight import build_mcp_preflight
 from .packing import EXCLUDED_NAMES, EXCLUDED_SUFFIXES, inspect_home_pack
 from .research_maintenance import inspect_research_cas
 from .utils import sha256_file, utc_now_iso
@@ -336,6 +337,7 @@ def build_doctor_report(
     db.check_fts5()
     database = database_health(db)
     dependencies = dependency_status(config)
+    mcp_preflight = build_mcp_preflight(config)
     operations = operation_health(config, db)
     backup = backup_health(home, db)
     research_cas = inspect_research_cas(home, db)
@@ -353,6 +355,7 @@ def build_doctor_report(
         overall = "error"
     elif (
         required_missing
+        or mcp_preflight["status"] == "error"
         or operations["image_jobs"]["stale_running"]
         or research_cas["status"] == "warning"
     ):
@@ -367,7 +370,7 @@ def build_doctor_report(
         else "absent"
     )
     return {
-        "schema_version": "vestigia.doctor.v0.2",
+        "schema_version": "vestigia.doctor.v0.3",
         "generated_at": utc_now_iso(),
         "overall": overall,
         "runtime": {
@@ -382,6 +385,7 @@ def build_doctor_report(
         ).composition_plan(),
         "database": database,
         "dependencies": dependencies,
+        "mcp_preflight": mcp_preflight,
         "backup": backup,
         "research_cas": research_cas,
         "operations": operations,
@@ -449,6 +453,12 @@ def format_doctor_text(report: dict[str, Any]) -> str:
         f"Bells: due_now={operations['bells']['due_now']} · "
         f"failed_deliveries={operations['bells']['failed_delivery_events']}",
     ]
+    mcp_preflight = report.get("mcp_preflight") or {}
+    if mcp_preflight:
+        lines.append(f"MCP preflight: {str(mcp_preflight.get('status', 'unknown')).upper()}")
+        for issue in mcp_preflight.get("issues", []):
+            lines.append(f"MCP: {issue['message']}")
+            lines.append(f"  Next: {issue['next_step']}")
     missing = report.get("required_dependency_failures") or []
     if missing:
         lines.append("Required dependency failures: " + ", ".join(missing))

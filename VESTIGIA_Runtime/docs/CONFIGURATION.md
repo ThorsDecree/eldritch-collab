@@ -4,6 +4,18 @@ For suite-level Runtime/MCP deployment profiles and launcher preparation, see th
 
 VESTIGIA separates portable resident/home state from operator-local configuration and secrets.
 
+## Read-only Runtime/MCP preflight
+
+Before debugging a private MCP connection, check the selected Home and the Runtime interpreter without starting MCP or opening the Home database:
+
+```powershell
+.\.venv\Scripts\vestigia.exe doctor "C:\path\to\home" --preflight-only --text
+```
+
+Add `--env-file "C:\path\to\runtime.env"` when the Home uses an explicit Runtime environment file. The preflight validates the canonical Home resident binding, the configured MCP deployment profile, required paths and deployment ID, private stdio transport, and MCP package imports in this Runtime interpreter. When Mailroom is enabled, it also checks the static resident principal and the keyring dependency. It does not launch the MCP server, contact a provider, or access a mailbox. A blocking configuration or dependency problem returns a nonzero exit code.
+
+The regular `doctor` report also includes an MCP preflight summary alongside database and Home health.
+
 The short version:
 
 ```text

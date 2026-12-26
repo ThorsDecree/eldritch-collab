@@ -20,6 +20,7 @@ from .diagnostics import (
     write_support_bundle,
 )
 from .home import initialize_home, validate_home
+from .mcp_preflight import build_mcp_preflight, format_mcp_preflight_text
 from .house_tools import HousePort
 from .images import ImageService
 from .memory import MemoryService
@@ -250,6 +251,16 @@ def command_status(args: argparse.Namespace) -> int:
 
 
 def command_doctor(args: argparse.Namespace) -> int:
+    if args.preflight_only:
+        if args.support_bundle:
+            raise ValueError("--support-bundle cannot be combined with --preflight-only")
+        config = load_config(args.home, env_file=args.env_file)
+        report = build_mcp_preflight(config)
+        print(format_mcp_preflight_text(report) if args.text else json.dumps(
+            report, ensure_ascii=False, indent=2, sort_keys=True, default=str
+        ))
+        return 1 if report["status"] == "error" else 0
+
     config, db = _config_db(args.home, args.env_file)
     bells = BellService(
         db, str(config.get("resident.id")), str(config.get("room.id"))
@@ -780,6 +791,10 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument(
         "--support-bundle",
         help="Write a privacy-redacted support ZIP to this path",
+    )
+    doctor.add_argument(
+        "--preflight-only", action="store_true",
+        help="Check Home/MCP configuration and imports without opening the Home database",
     )
     doctor.add_argument(
         "--no-refresh-index", action="store_true",
