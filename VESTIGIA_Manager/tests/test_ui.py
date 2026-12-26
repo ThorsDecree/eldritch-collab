@@ -4,6 +4,7 @@ import http.client
 import json
 import threading
 from importlib.resources import files
+from urllib.parse import quote
 
 import pytest
 
@@ -107,7 +108,7 @@ def test_catalog_api_is_read_only(running_server) -> None:
 
 def test_layout_preview_does_not_create_selected_root(running_server, tmp_path) -> None:
     root = tmp_path / "space and unicode - café"
-    path = "/api/layout?root=" + __import__("urllib.parse").parse.quote(str(root))
+    path = "/api/layout?root=" + quote(str(root))
     status, _, body = request(running_server, "GET", path, session_headers(running_server))
     assert status == 200
     preview = json.loads(body)
