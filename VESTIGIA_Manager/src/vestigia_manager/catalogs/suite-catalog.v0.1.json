@@ -6,11 +6,6 @@
       "id": "development-a4ab618",
       "channel": "development",
       "label": "Development snapshot at tested source commit a4ab618",
-      "source": {
-        "kind": "git-commit",
-        "repository": "https://github.com/ThorsDecree/eldritch-collab.git",
-        "commit": "a4ab6181202b2eafd97681674883da66ddced858"
-      },
       "components": [
         {
           "id": "runtime",
@@ -21,7 +16,12 @@
           "environment_ids": [
             "runtime"
           ],
-          "extras": []
+          "extras": [],
+          "source": {
+            "kind": "git-commit",
+            "repository": "https://github.com/ThorsDecree/eldritch-collab.git",
+            "commit": "a4ab6181202b2eafd97681674883da66ddced858"
+          }
         },
         {
           "id": "mcp-server",
@@ -33,7 +33,12 @@
             "runtime",
             "house-mcp"
           ],
-          "extras": []
+          "extras": [],
+          "source": {
+            "kind": "git-commit",
+            "repository": "https://github.com/ThorsDecree/eldritch-collab.git",
+            "commit": "a4ab6181202b2eafd97681674883da66ddced858"
+          }
         }
       ],
       "environments": [
