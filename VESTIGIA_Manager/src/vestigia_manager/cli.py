@@ -77,7 +77,19 @@ def _acquire(args: argparse.Namespace) -> int:
     print("VESTIGIA Manager source acquisition")
     print(f"Target root: {args.root.expanduser().resolve(strict=False)}")
     print(f"Suite: {selected.get('suite_id', 'unverified')}")
-    print("Network: fetch pinned Git commits or HTTPS release artifacts.")
+    print("Pinned components:")
+    for component in selected.get("components", []):
+        if not isinstance(component, dict):
+            continue
+        source_kind = component.get("source_kind")
+        if source_kind == "git-commit":
+            source_label = f"{component.get('repository')} at {component.get('commit')}"
+        elif source_kind == "release":
+            source_label = f"{component.get('url')} (SHA-256 {component.get('artifact_sha256')})"
+        else:
+            source_label = "unsupported source"
+        print(f"  {component.get('id')} {component.get('version')}: {source_label}")
+    print("Network: fetch the listed pinned Git commits or HTTPS release artifacts.")
     print("Writes: a new transaction under Recovery/transactions with source snapshots, staged packages, plan, and receipt.")
     print("Does not install packages, create environments, write installation configuration, or start services.")
     if not args.yes:
