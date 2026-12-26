@@ -15,6 +15,11 @@ from .recovery import inspect_recovery, perform_recovery
 from .layout import LayoutError, ManagedLayout
 from .manifest import ManifestValidationError, validate_manifest_file
 from .planning import build_install_plan, format_install_plan
+from .ui import run_ui
+
+
+def _ui(args: argparse.Namespace) -> int:
+    return run_ui(port=args.port, open_browser=not args.no_browser)
 
 
 def _layout(args: argparse.Namespace) -> int:
@@ -258,6 +263,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
+
+    ui = commands.add_parser("ui", help="open the local read-only Manager interface")
+    ui.add_argument("--port", type=int, default=0, help="loopback port; 0 selects an available port")
+    ui.add_argument("--no-browser", action="store_true", help="print the local launch link instead of opening a browser")
+    ui.set_defaults(handler=_ui)
 
     layout = commands.add_parser("layout", help="show the standard managed layout without creating it")
     layout.add_argument("--root", type=Path, required=True, help="operator-selected installation root")
