@@ -400,6 +400,44 @@ def test_rollback_preserves_changed_component_and_stops(monkeypatch, tmp_path) -
     assert changed.read_text(encoding="utf-8") == "operator edit"
 
 
+def test_rollback_blocks_unsafe_environment_before_marking_transaction(monkeypatch, tmp_path) -> None:
+    import vestigia_manager.recovery as recovery
+
+    root, acquisition_receipt = _acquired(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        installation.subprocess,
+        "run",
+        lambda command, **_kwargs: _fake_prepare(command, prepare_result=2),
+    )
+    with pytest.raises(installation.InstallationError):
+        installation.apply_acquisition(acquisition_receipt, root)
+
+    environment = root / "Runtime" / ".venv"
+    environment.mkdir()
+    marker = environment / "unsafe-marker"
+    marker.write_text("simulated reparse point", encoding="utf-8")
+    marker_info = marker.lstat()
+    marker_identity = (marker_info.st_ino, marker_info.st_mtime_ns, marker_info.st_size)
+    monkeypatch.setattr(
+        recovery,
+        "_is_reparse_info",
+        lambda info: (info.st_ino, info.st_mtime_ns, info.st_size) == marker_identity,
+    )
+
+    report = recovery.inspect_recovery(acquisition_receipt, root)
+    assert next(item for item in report["environments"] if item["id"] == "runtime")["state"] == "unsafe"
+    assert "rollback" not in report["actions"]
+
+    receipt_path = Path(acquisition_receipt).parent / "installation-receipt.json"
+    with pytest.raises(installation.InstallationError, match="environment runtime is unsafe"):
+        recovery.rollback_installation(acquisition_receipt, root)
+
+    assert json.loads(receipt_path.read_text(encoding="utf-8"))["status"] == "failed"
+    assert marker.is_file()
+    assert (root / "Runtime" / "src.txt").is_file()
+    assert not (root / "Recovery" / "install.lock").exists()
+
+
 def test_real_venv_interpreter_identity_accepts_supported_posix_symlink(tmp_path) -> None:
     environment = tmp_path / "isolated-env"
     venv.EnvBuilder(with_pip=False, symlinks=(os.name != "nt")).create(environment)
