@@ -1,0 +1,76 @@
+{
+  "schema_version": "vestigia.suite-catalog.v0.1",
+  "catalog_id": "vestigia-development-2026-12-26",
+  "suites": [
+    {
+      "id": "development-a4ab618",
+      "channel": "development",
+      "label": "Development snapshot at tested source commit a4ab618",
+      "source": {
+        "kind": "git-commit",
+        "repository": "https://github.com/ThorsDecree/eldritch-collab.git",
+        "commit": "a4ab6181202b2eafd97681674883da66ddced858"
+      },
+      "components": [
+        {
+          "id": "runtime",
+          "kind": "runtime",
+          "version": "0.8.0.dev0",
+          "project_path": "VESTIGIA_Runtime",
+          "install_path": "Runtime",
+          "environment_ids": [
+            "runtime"
+          ],
+          "extras": []
+        },
+        {
+          "id": "mcp-server",
+          "kind": "mcp-server",
+          "version": "0.10.0.dev0",
+          "project_path": "VESTIGIA_MCP_Server",
+          "install_path": "MCP_Server",
+          "environment_ids": [
+            "runtime",
+            "house-mcp"
+          ],
+          "extras": []
+        }
+      ],
+      "environments": [
+        {
+          "id": "runtime",
+          "path": "Runtime/.venv",
+          "component_ids": [
+            "runtime",
+            "mcp-server"
+          ]
+        },
+        {
+          "id": "house-mcp",
+          "path": "MCP_Server/.venv",
+          "component_ids": [
+            "mcp-server"
+          ]
+        }
+      ],
+      "tested_matrix": [
+        {
+          "platform": "windows",
+          "python": "3.11"
+        },
+        {
+          "platform": "windows",
+          "python": "3.14"
+        }
+      ],
+      "evidence": {
+        "kind": "github-actions",
+        "pull_request": 199,
+        "run_id": 51912387140,
+        "tested_commit": "a4ab6181202b2eafd97681674883da66ddced858",
+        "summary": "Runtime, Manager package, build, CLI, and upgrade-canary checks passed for the Windows Python 3.11 and 3.14 matrix."
+      },
+      "estimated_install_bytes": null
+    }
+  ]
+}
