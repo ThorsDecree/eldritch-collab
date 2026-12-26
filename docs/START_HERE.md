@@ -42,6 +42,10 @@ Modules do not become authorized merely because they are installed. Their own de
 
 Use the [VESTIGIA Updater guide](../VESTIGIA_Updater/README.md). Preview first, inspect the selected component plan, and close the relevant processes before applying. The updater preserves Homes, environment files, credentials, state, profiles, launchers, and virtual environments outside its managed update set.
 
+## Something is not working
+
+Use the [symptom-led troubleshooting and recovery guide](OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md) for Runtime, MCP, Mailroom, updater, and post-restart problems. It starts with read-only checks and points to the component guide that owns each repair.
+
 ## I want the complete documentation map
 
 - [Runtime documentation](../VESTIGIA_Runtime/README.md)

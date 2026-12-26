@@ -19,6 +19,7 @@ Quick references:
 For operator configuration and providers:
 
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
+- [Suite troubleshooting and recovery](../docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md) — symptom-led Runtime, MCP, Mailroom, and updater checks.
 - [Suite deployment recipes](../docs/OPERATION_WELCOME_HOME_1C.2_DEPLOYMENT_RECIPES.md) — ownership and composition across Runtime, MCP, and optional modules.
 - [docs/PROVIDERS.md](docs/PROVIDERS.md)
 - [docs/MCP_ARCHIVE_CLIENT.md](docs/MCP_ARCHIVE_CLIENT.md)

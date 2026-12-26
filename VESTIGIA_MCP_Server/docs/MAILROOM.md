@@ -1,6 +1,6 @@
 # VESTIGIA Mailroom — experimental draft
 
-Mailroom is opt-in per MCP deployment. It gives a resident paged mail browsing and search, read/unread controls, local drafts and sending through Gmail or a generic IMAP/SMTP mailbox. No account is configured or contacted by default. This is a development draft: validate it with a dedicated test mailbox before relying on it for correspondence.
+Mailroom is opt-in per MCP deployment. It gives a resident paged mail browsing and search, read/unread controls, local drafts and sending through Gmail or a generic IMAP/SMTP mailbox. No account is configured or contacted by default. This is a development draft: validate it with a dedicated test mailbox before relying on it for correspondence. For symptom-led diagnostics across provider scopes, keyring, principal binding, and mailbox grants, see the [suite troubleshooting guide](../../docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md).
 
 ## Isolation and consent
 

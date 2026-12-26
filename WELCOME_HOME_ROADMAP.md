@@ -1,6 +1,6 @@
 # Operation Welcome Home — suite installation and ergonomics roadmap
 
-**Status:** planned; Phase 0.1 inventory and Phase 0.2 contract drafted for review on 2026-12-25.  
+**Status:** Phase 0 inventory/contract and Phase 1 slices through 1C.2 are merged to `main`; Slice 1C.3 is in progress. Clean-machine Windows and independent operator acceptance remain outstanding.  
 **Scope:** Runtime, MCP Server, optional modules, and operator lifecycle tooling.  
 **Relationship to [repository roadmap](ROADMAP.md):** cross-component operational confidence and distribution track, not a change to component release numbering or the resident capability contract.
 
@@ -112,4 +112,4 @@ Every phase is planned. Open and discuss a focused issue before its implementati
 
 No forced cloud account, centralized hosting, always-on admin service, wholesale installer rewrite before inventory, automatic mail sending/read-state mutation, default public exposure, unreviewed provider enrollment, hardcoded resident/machine paths, or weakening resident-level authority. This track does not promise hardened inter-process isolation under a shared OS account, solve global identity questions, or supersede the Workbench/Plurality roadmaps.
 
-**Next action:** Review the [Phase 0.1 inventory](docs/OPERATION_WELCOME_HOME_INVENTORY.md) and [Phase 0.2 contract](docs/OPERATION_WELCOME_HOME_CONTRACT.md); track the contract in [issue #186](https://github.com/ThorsDecree/eldritch-collab/issues/186). Settle its listed open decisions before implementation; update the plan when evidence changes rather than treating it as a fixed schedule.
+**Next action:** Complete Slice 1C.3, then run clean-machine Windows and independent novice acceptance before opening Phase 2A. Use the [symptom-led troubleshooting guide](docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md) for safe local checks; component CI does not substitute for field acceptance.

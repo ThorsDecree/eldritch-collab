@@ -1,6 +1,6 @@
 # VESTIGIA Updater
 
-New to the suite? Start with the [repository Start Here guide](../docs/START_HERE.md). This Windows updater manages updates for configured existing installations; it does not create or adopt Homes or configure modules.
+New to the suite? Start with the [repository Start Here guide](../docs/START_HERE.md). This Windows updater manages updates for configured existing installations; it does not create or adopt Homes or configure modules. For symptom-led checks across Runtime, MCP, Mailroom, and update recovery, see the [suite troubleshooting guide](../docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md).
 
 This Windows updater compares ZIP style VESTIGIA Runtime and MCP installations with the configured GitHub branch. `Preview-Updates.cmd` shows the plan without writing or starting processes. `Update-and-Start.cmd` asks for the exact word `UPDATE`, saves backups, applies conflict free component plans, and opens configured launchers.
 
