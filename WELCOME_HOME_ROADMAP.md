@@ -59,7 +59,13 @@ Every phase is planned. Open and discuss a focused issue before its implementati
 
 ### Phase 2 — Guided installer and adoption
 
-- **2A Fresh install:** Windows-first click-to-open bootstrap with one management core beneath CLI and future local graphical UI.\n  - **2A.1 Manager foundation:** package, CLI entry point, standard managed layout, versioned manifest validation, explicit software/data/authority ownership, and a valid software-only state before Homes exist.\n  - **2A.2 Discovery and plan:** check Python, platform, disk space, paths, existing files, and component sources; show a no-change plan.\n  - **2A.3 Installation execution:** acquire pinned compatible sources, stage components, prepare environments, verify imports, write manifest, and preserve recovery evidence after interruption.\n  - **2A.4 Guided installer interface:** build the friendly wizard over the same management core.\n  - **2A.5 Fresh-install acceptance:** exercise clean installs, interruption, repeat runs, unavailable prerequisites, conflicts, Unicode/spaced paths, and Windows field acceptance.
+- **2A Fresh install:** Windows-first click-to-open bootstrap with one management core beneath CLI and future local graphical UI.
+  - Manager implementation entry point: [VESTIGIA Manager foundation](VESTIGIA_Manager/README.md).
+  - **2A.1 Manager foundation:** package, CLI entry point, standard managed layout, versioned manifest validation, explicit software/data/authority ownership, and a valid software-only state before Homes exist.
+  - **2A.2 Discovery and plan:** check Python, platform, disk space, paths, existing files, and component sources; show a no-change plan.
+  - **2A.3 Installation execution:** acquire pinned compatible sources, stage components, prepare environments, verify imports, write manifest, and preserve recovery evidence after interruption.
+  - **2A.4 Guided installer interface:** build the friendly wizard over the same management core.
+  - **2A.5 Fresh-install acceptance:** exercise clean installs, interruption, repeat runs, unavailable prerequisites, conflicts, Unicode/spaced paths, and Windows field acceptance.
 - **2B Onboarding:** guide home creation/import, hosted/local provider selection, private browser test; explain provider costs and data boundaries. Discord setup optional, guided and testable.
 - **2C Adopt:** discover legacy checkout, ZIP-style and component-only installations without guessing desired source; preview/confirm adoption, protect existing paths and data, back up before any migration, keep unknown files for review. Do not require moving a working home or Archive.
 - **Exit:** clean Windows VM and legacy fixture can reach first private turn from a guided flow; repeated installer run is idempotent; cancellation leaves a recoverable state.
