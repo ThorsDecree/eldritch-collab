@@ -4,6 +4,7 @@ import hmac
 import json
 import secrets
 import webbrowser
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from urllib.parse import parse_qs, urlsplit
@@ -12,6 +13,7 @@ from typing import Any
 from . import __version__
 from .catalog import catalog_report, load_catalog
 from .layout import ManagedLayout
+from .planning import build_install_plan
 
 
 _UI_ASSETS = {
@@ -19,6 +21,7 @@ _UI_ASSETS = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/wizard-state.js": ("wizard-state.js", "text/javascript; charset=utf-8"),
 }
 _CONTENT_SECURITY_POLICY = (
     "default-src 'self'; "
@@ -139,6 +142,69 @@ class _ManagerUiHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"error": "catalog_unavailable", "read_only": True})
                 return
             self._send_json(200, {**report, "read_only": True})
+            return
+
+        if parsed.path == "/api/plan":
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            allowed = {"root", "suite", "minimum_free_bytes"}
+            if set(query) - allowed:
+                self._send_json(400, {
+                    "error": "unexpected_plan_parameter",
+                    "message": "Use only destination, suite, and free-space threshold values.",
+                })
+                return
+            roots = query.get("root", [])
+            suites = query.get("suite", [])
+            thresholds = query.get("minimum_free_bytes", [])
+            if (
+                len(roots) != 1
+                or not roots[0].strip()
+                or len(roots[0]) > 4096
+                or len(suites) != 1
+                or not suites[0].strip()
+                or len(suites[0]) > 128
+                or len(thresholds) > 1
+            ):
+                self._send_json(400, {
+                    "error": "invalid_plan_request",
+                    "message": "Provide one destination and one catalog suite. The free-space threshold is optional.",
+                })
+                return
+            if not Path(roots[0]).expanduser().is_absolute():
+                self._send_json(400, {
+                    "error": "destination_must_be_absolute",
+                    "message": "Choose a full absolute path for the installation destination.",
+                })
+                return
+            minimum_free_bytes = None
+            if thresholds:
+                raw_threshold = thresholds[0]
+                if not raw_threshold.isdecimal():
+                    self._send_json(400, {
+                        "error": "invalid_free_space_threshold",
+                        "message": "The free-space threshold must be a positive number of bytes.",
+                    })
+                    return
+                minimum_free_bytes = int(raw_threshold)
+                if not 0 < minimum_free_bytes <= 2**63 - 1:
+                    self._send_json(400, {
+                        "error": "invalid_free_space_threshold",
+                        "message": "The free-space threshold must be a positive number of bytes.",
+                    })
+                    return
+            try:
+                plan = build_install_plan(
+                    roots[0],
+                    suite_id=suites[0],
+                    minimum_free_bytes=minimum_free_bytes,
+                )
+            except (OSError, ValueError, RuntimeError):
+                self._send_json(400, {
+                    "error": "plan_unavailable",
+                    "message": "Could not build this plan. Check the destination and selected catalog suite.",
+                })
+                return
+            self._send_json(200, plan)
             return
 
         if parsed.path == "/api/layout":

@@ -1,6 +1,6 @@
 # Operation Welcome Home — suite installation and ergonomics roadmap
 
-**Status:** Phase 0 and Phase 1 slices through 1C.3 and Slices 2A.1–2A.3d are merged to `main`; Slice 2A.4a, the local read-only Manager UI shell, is active under [issue #206](https://github.com/ThorsDecree/eldritch-collab/issues/206). Clean-machine Windows and independent operator acceptance remain outstanding.  
+**Status:** Phase 0 and Phase 1 slices through 1C.3 and Slices 2A.1–2A.4a are merged to `main`; Slice 2A.4b, guided read-only installation planning, is active under [issue #208](https://github.com/ThorsDecree/eldritch-collab/issues/208). Clean-machine Windows and independent operator acceptance remain outstanding.  
 **Scope:** Runtime, MCP Server, optional modules, and operator lifecycle tooling.  
 **Relationship to [repository roadmap](ROADMAP.md):** cross-component operational confidence and distribution track, not a change to component release numbering or the resident capability contract.
 
@@ -69,6 +69,9 @@ Every phase is planned. Open and discuss a focused issue before its implementati
   - **2A.3d Recovery and acceptance:** inspect and safely resume/finalize/roll back interrupted transactions; classify stale locks conservatively; test interruptions, repeat runs, conflicts, venv symlinks, and Windows reparse-point boundaries. Tracked by [issue #204](https://github.com/ThorsDecree/eldritch-collab/issues/204).
   - **2A.4 Guided installer interface:** build the friendly wizard over the same management core.
     - **2A.4a Read-only local UI shell:** package a loopback-only, foreground browser interface for catalog and standard layout preview, with an ephemeral session token, no external assets, and no write actions. Tracked by [issue #206](https://github.com/ThorsDecree/eldritch-collab/issues/206).
+    - **2A.4b Guided read-only planning:** connect destination and bundled-suite selection, truthful preflight guidance, and browser plan export to the shared discovery and planner. A blocked plan cannot be exported for acquisition. Tracked by [issue #208](https://github.com/ThorsDecree/eldritch-collab/issues/208).
+    - **2A.4c Guided execution:** add explicit, confirmed source acquisition and installation actions after planning is reviewed.
+    - **2A.4d Completion and recovery UX:** guide verified completion, receipts, interrupted transactions, and safe next steps.
   - **2A.5 Fresh-install acceptance:** exercise clean installs, interruption, repeat runs, unavailable prerequisites, conflicts, Unicode/spaced paths, and Windows field acceptance.
 - **2B Onboarding:** guide home creation/import, hosted/local provider selection, private browser test; explain provider costs and data boundaries. Discord setup optional, guided and testable.
 - **2C Adopt:** discover legacy checkout, ZIP-style and component-only installations without guessing desired source; preview/confirm adoption, protect existing paths and data, back up before any migration, keep unknown files for review. Do not require moving a working home or Archive.
@@ -122,4 +125,4 @@ Every phase is planned. Open and discuss a focused issue before its implementati
 
 No forced cloud account, centralized hosting, always-on admin service, wholesale installer rewrite before inventory, automatic mail sending/read-state mutation, default public exposure, unreviewed provider enrollment, hardcoded resident/machine paths, or weakening resident-level authority. This track does not promise hardened inter-process isolation under a shared OS account, solve global identity questions, or supersede the Workbench/Plurality roadmaps.
 
-**Next action:** Complete and review 2A.4a's read-only local Manager UI shell. Keep the development snapshot distinct from stable release claims; keep artifact-size uncertainty explicit; and preserve Homes, Archives, credentials and existing software. Follow with confirmed setup actions and later independent clean-machine acceptance. Use the [symptom-led troubleshooting guide](docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md) for safe local checks; component CI does not substitute for field acceptance.
+**Next action:** Complete and review 2A.4b's guided, read-only installation plan. Preserve the existing acquisition and installation contracts; do not create the destination or execute package code in this slice. Keep the development snapshot distinct from stable release claims, preserve Homes and credentials, and follow with explicit guided execution and independent clean-machine acceptance. Use the [symptom-led troubleshooting guide](docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md) for safe local checks; component CI does not substitute for field acceptance.

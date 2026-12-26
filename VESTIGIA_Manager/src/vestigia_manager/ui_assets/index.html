@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>VESTIGIA Manager</title>
   <link rel="stylesheet" href="/styles.css">
+  <script src="/wizard-state.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -26,6 +27,7 @@
         <p class="eyebrow">YOUR INSTALLATION</p>
         <nav>
           <button class="nav-link active" type="button" data-view="overview">Overview</button>
+          <button class="nav-link" type="button" data-view="wizard">Guided plan</button>
           <button class="nav-link" type="button" data-view="catalog">Suite catalog</button>
           <button class="nav-link" type="button" data-view="layout">Layout preview</button>
         </nav>
@@ -40,6 +42,7 @@
           <p class="eyebrow">A QUIET PLACE TO BEGIN</p>
           <h1>Come on in.</h1>
           <p class="lede">Your local VESTIGIA Manager is awake. This first view is here to help you get oriented before any setup choices are made.</p>
+          <button id="start-guided-plan" class="primary-action" type="button">Plan a fresh installation <span aria-hidden="true">→</span></button>
         </section>
 
         <section class="cards" aria-label="Manager status">
@@ -53,7 +56,7 @@
             <span class="card-mark" aria-hidden="true">⌂</span>
             <p class="eyebrow">CORE SUITE</p>
             <h2>Runtime + MCP</h2>
-            <p>Available versions are listed in the local catalog.</p>
+            <p>Explore a pinned suite and review a plan before anything is acquired.</p>
           </article>
           <article class="card">
             <span class="card-mark" aria-hidden="true">◎</span>
