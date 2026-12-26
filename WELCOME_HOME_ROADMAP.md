@@ -1,6 +1,6 @@
 # Operation Welcome Home — suite installation and ergonomics roadmap
 
-**Status:** planned; proposed 2026-12-25.  
+**Status:** planned; Phase 0.1 inventory drafted for review on 2026-12-25.  
 **Scope:** Runtime, MCP Server, optional modules, and operator lifecycle tooling.  
 **Relationship to [repository roadmap](ROADMAP.md):** cross-component operational confidence and distribution track, not a change to component release numbering or the resident capability contract.
 
@@ -112,4 +112,4 @@ Every phase is planned. Open and discuss a focused issue before its implementati
 
 No forced cloud account, centralized hosting, always-on admin service, wholesale installer rewrite before inventory, automatic mail sending/read-state mutation, default public exposure, unreviewed provider enrollment, hardcoded resident/machine paths, or weakening resident-level authority. This track does not promise hardened inter-process isolation under a shared OS account, solve global identity questions, or supersede the Workbench/Plurality roadmaps.
 
-**Next action:** Phase 0.1, read-only inventory and issue discussion. Keep this roadmap versioned; update the plan when evidence changes rather than treating it as a fixed schedule.
+**Next action:** Review the read-only [Phase 0.1 inventory](docs/OPERATION_WELCOME_HOME_INVENTORY.md) and track follow-up in [issue #185](https://github.com/ThorsDecree/eldritch-collab/issues/185). Define Phase 0.2 from reviewed evidence; update the plan when evidence changes rather than treating it as a fixed schedule.
