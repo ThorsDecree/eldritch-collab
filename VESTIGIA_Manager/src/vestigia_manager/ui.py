@@ -4,6 +4,7 @@ import hmac
 import json
 import secrets
 import webbrowser
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from urllib.parse import parse_qs, urlsplit
@@ -167,6 +168,12 @@ class _ManagerUiHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {
                     "error": "invalid_plan_request",
                     "message": "Provide one destination and one catalog suite. The free-space threshold is optional.",
+                })
+                return
+            if not Path(roots[0]).expanduser().is_absolute():
+                self._send_json(400, {
+                    "error": "destination_must_be_absolute",
+                    "message": "Choose a full absolute path for the installation destination.",
                 })
                 return
             minimum_free_bytes = None
