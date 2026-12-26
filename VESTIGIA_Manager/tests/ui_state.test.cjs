@@ -88,3 +88,25 @@ test("only a current ready read-only catalog plan is exportable", () => {
   assert.equal(WizardState.canExportPlan(state), true);
   assert.equal(JSON.parse(JSON.stringify(state.plan)).schema_version, "vestigia.install-plan.v0.1");
 });
+
+test("wizard navigation follows destination, suite, and current preflight state", () => {
+  const state = WizardState.createWizardState();
+  assert.equal(WizardState.canAdvance(state), true);
+
+  state.step = 1;
+  assert.equal(WizardState.canAdvance(state), false);
+  WizardState.setInput(state, "root", "C:\\VESTIGIA");
+  assert.equal(WizardState.canAdvance(state), true);
+
+  state.step = 2;
+  assert.equal(WizardState.canAdvance(state), false);
+  WizardState.setInput(state, "suiteId", "dev-suite");
+  assert.equal(WizardState.canAdvance(state), true);
+
+  state.step = 3;
+  assert.equal(WizardState.canAdvance(state), false);
+  WizardState.acceptPlan(state, readyPlan(), WizardState.planKey(state));
+  assert.equal(WizardState.canAdvance(state), true);
+  WizardState.setInput(state, "thresholdGiB", "4");
+  assert.equal(WizardState.canAdvance(state), false);
+});
