@@ -160,6 +160,12 @@
       preflightSequence += 1;
       wizard.checking = false;
     }
+    updateWizardNextButton();
+  }
+
+  function updateWizardNextButton() {
+    const button = panel.querySelector(".wizard-next");
+    if (button) button.disabled = !WizardState.canAdvance(wizard);
   }
 
   function renderWizardProgress() {
@@ -199,12 +205,8 @@
 
     const labels = ["Choose destination", "Choose suite", "Continue to preflight", "Review plan"];
     if (wizard.step < 4) {
-      const disabled = (
-        (wizard.step === 1 && !wizard.root.trim())
-        || (wizard.step === 2 && !wizard.suiteId)
-        || (wizard.step === 3 && !WizardState.isPlanCurrent(wizard))
-      );
-      controls.append(wizardButton(labels[wizard.step], "primary", disabled, moveWizardForward));
+      const disabled = !WizardState.canAdvance(wizard);
+      controls.append(wizardButton(labels[wizard.step], "primary wizard-next", disabled, moveWizardForward));
     }
     return controls;
   }
