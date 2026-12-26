@@ -252,6 +252,8 @@ def format_install_plan(plan: dict[str, Any]) -> str:
     for check in plan["checks"]:
         marker = "blocks" if check["blocks_apply"] else "does not block"
         lines.append(f"  [{check['status']}; {marker}] {check['summary']}")
+        for issue in check["details"].get("issues", []):
+            lines.append(f"    - {issue}")
     lines.append("Proposed actions (not run):")
     for action in plan["actions"]:
         lines.append(f"  [{action['status']}] {action['summary']}")
