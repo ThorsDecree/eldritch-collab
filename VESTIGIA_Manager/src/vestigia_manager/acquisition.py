@@ -730,17 +730,19 @@ def acquire_plan(plan_path: str | Path, root: str | Path) -> dict[str, Any]:
         receipt["completed_at"] = _now()
         _write_json(receipt_path, receipt)
         return receipt
-    except Exception as exc:
+    except BaseException as exc:
         receipt["status"] = "failed"
         receipt["completed_at"] = _now()
         receipt["errors"].append({
             "type": exc.__class__.__name__,
-            "message": str(exc)[:1000],
+            "message": str(exc)[:1000] or "Acquisition was interrupted.",
         })
         try:
             _write_json(receipt_path, receipt)
         except OSError:
             pass
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
         raise AcquisitionError(
             f"source acquisition failed; transaction receipt: {receipt_path}"
         ) from exc
