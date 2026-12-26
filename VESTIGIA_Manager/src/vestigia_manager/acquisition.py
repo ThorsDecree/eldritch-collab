@@ -383,8 +383,8 @@ def _download_release(url: str, expected_sha256: str, archive_path: Path) -> dic
     try:
         with urllib.request.urlopen(request, timeout=60) as response, archive_path.open("xb") as output:
             final_url = urlsplit(response.geturl())
-            if final_url.scheme != "https":
-                raise AcquisitionError("release artifact redirected away from HTTPS")
+            if final_url.scheme != "https" or final_url.username is not None or final_url.password is not None:
+                raise AcquisitionError("release artifact redirected to an unsafe URL")
             while chunk := response.read(_DOWNLOAD_CHUNK_BYTES):
                 size += len(chunk)
                 if size > MAX_SOURCE_BYTES:
