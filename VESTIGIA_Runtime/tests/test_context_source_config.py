@@ -108,5 +108,39 @@ class ContextSourceConfigTests(unittest.TestCase):
                 load_config(home)
 
 
+
+    def test_env_file_layers_then_process_environment_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "archive"
+            archive.mkdir()
+            home = self._home(root, archive)
+            (root / ".env").write_text("VESTIGIA_CONTEXT_MCP_MAX_ITEMS=3\n", encoding="utf-8")
+            (root / ".env.local").write_text("VESTIGIA_CONTEXT_MCP_MAX_ITEMS=4\n", encoding="utf-8")
+            with patch.dict(
+                os.environ,
+                {"VESTIGIA_CONTEXT_MCP_MAX_ITEMS": "5"},
+                clear=False,
+            ):
+                with patch("pathlib.Path.cwd", return_value=root):
+                    config = load_config(home)
+            self.assertEqual(config.get("context_sources.mcp_archive.max_items"), 5)
+
+    def test_explicit_env_file_replaces_working_directory_discovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "archive"
+            archive.mkdir()
+            home = self._home(root, archive)
+            (root / ".env").write_text("VESTIGIA_CONTEXT_MCP_MAX_ITEMS=6\n", encoding="utf-8")
+            (root / ".env.local").write_text("VESTIGIA_CONTEXT_MCP_MAX_ITEMS=7\n", encoding="utf-8")
+            explicit = root / "selected.env"
+            explicit.write_text("VESTIGIA_CONTEXT_MCP_MAX_ITEMS=2\n", encoding="utf-8")
+            with patch.dict(os.environ, {}, clear=True):
+                with patch("pathlib.Path.cwd", return_value=root):
+                    config = load_config(home, env_file=explicit)
+            self.assertEqual(config.get("context_sources.mcp_archive.max_items"), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
