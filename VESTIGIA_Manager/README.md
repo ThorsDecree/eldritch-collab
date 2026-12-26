@@ -1,6 +1,6 @@
 # VESTIGIA Manager
 
-The Manager is the shared local management core for the eventual guided installer and graphical interface. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a added an offline, versioned suite catalog; Slice 2A.3b added pinned source acquisition and staging; Slice 2A.3c adds verified fresh installation and software-only manifest commit.
+The Manager is the shared local management core for the eventual guided installer and graphical interface. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a added an offline, versioned suite catalog; Slice 2A.3b added pinned source acquisition and staging; Slice 2A.3c adds verified fresh installation and software-only manifest commit; Slice 2A.3d adds transaction recovery and interruption checks.
 
 ## Current scope
 
@@ -12,6 +12,7 @@ The Manager is the shared local management core for the eventual guided installe
 - \`vestigia-manager install plan --root PATH --candidate-manifest PATH\` remains available for an explicit manifest override; compatibility is left unverified unless a catalog suite is selected.
 - **vestigia-manager install acquire --root PATH --plan install-plan.json** revalidates a ready suite plan, fetches pinned sources, and stages verified Python projects inside a new recovery transaction. It displays the network/filesystem effects and asks the operator to type ACQUIRE; **--yes** is available for an explicitly confirmed automation path.
 - **vestigia-manager install apply --root PATH --receipt acquisition.json** revalidates a staged transaction, installs the pinned Runtime + MCP pair, checks both environments, and writes the software-only manifest last. It displays the exact source pins and asks the operator to type INSTALL; **--yes** is available for an explicitly confirmed automation path.
+- **vestigia-manager install recover --root PATH --receipt acquisition.json** inspects a transaction by default, or explicitly resumes, finalizes, rolls back, or unlocks a verified stale same-host lock.
 - \`python -m vestigia_manager\` works after installing the package. For local development, run \`python -m pip install -e .\` from this directory.
 
 This is not yet a complete guided installer. The bundled catalog contains one development snapshot, not a stable release. Its exact commit and Runtime/MCP versions come from the reviewed source tree; its compatibility evidence covers only Windows with Python 3.11 and 3.14. Other platform/Python combinations remain blocked until the catalog records tested evidence. Free space is measured, but no artifact-size estimate is claimed.
@@ -97,7 +98,23 @@ vestigia-manager install apply --root "C:\VESTIGIA" --receipt "C:\VESTIGIA\Recov
 
 Before applying, the Manager rechecks the selected catalog, immutable source pins, source archive digests, staged project metadata and staged/source tree digests. The target must still contain only its Recovery workspace; newly appeared paths are preserved and cause a stop. The preview names every component source and the operation asks for INSTALL before network access or package installation. Applying executes the pinned Runtime environment-preparation helper with the selected Manager Python, which creates the declared Runtime and house-MCP environments and installs the packages and dependencies. The Manager then runs dependency, import-origin and CLI checks in both environments.
 
-Only after all checks pass does the Manager validate and atomically publish Config/installation.json. The manifest records source pins, selected package extras, managed paths and environments; Homes, deployments, credentials and Runtime instances remain empty. A transaction-local installation-receipt.json records steps and bounded diagnostics. Failed work is retained for review and is not automatically rolled back in this slice; use the receipt and Recovery workspace for inspection. Interrupted-work recovery and rollback acceptance are 2A.3d.
+Only after all checks pass does the Manager validate and atomically publish Config/installation.json. The manifest records source pins, selected package extras, managed paths and environments; Homes, deployments, credentials and Runtime instances remain empty. A transaction-local installation-receipt.json records steps and bounded diagnostics. Failed work is retained for review; use the receipt and Recovery workspace to inspect or resume it.
+
+## Interrupted-install recovery
+
+Inspect the acquisition's transaction receipt first:
+
+~~~powershell
+vestigia-manager install recover --root "C:\VESTIGIA" --receipt "C:\VESTIGIA\Recovery\transactions\txn-...\acquisition.json"
+~~~
+
+The report distinguishes ready-to-apply, resumable, finalizable, verified, rolled-back, and blocked states. Recovery revalidates the acquisition pins and staged files before acting. **Resume** repeats idempotent steps, accepts a component copy only when its source tree still matches, and reruns environment preparation when the existing virtual environment remains usable. A partial or changed component is preserved and blocks resume.
+
+**Finalize** is available only when the installed manifest exactly matches the candidate digest saved before commit. This handles an interruption after the atomic manifest write without reinstalling packages. **Rollback** is limited to incomplete transactions; it removes only a staged-source-matching component tree, an environment path recorded absent before preparation, and a manifest whose bytes match the saved candidate. The Recovery transaction and acquisition files stay in place. Any changed or unsafe path blocks that removal.
+
+Each write action asks for a typed confirmation: RESUME, FINALIZE, ROLLBACK, or UNLOCK. **Unlock** is offered only for a valid same-host lock whose recorded process no longer exists. A visible, inaccessible, remote-host, legacy, or malformed lock stays indeterminate and is never cleared automatically. A reused PID is treated as active, which can leave an operator to inspect a lock manually. Lock fields follow [install-lock schema v0.1](../docs/operation-welcome-home/install-lock.v0.1.schema.json); the installation receipt contract is [here](../docs/operation-welcome-home/installation-receipt.v0.1.schema.json).
+
+On POSIX, a virtual environment's Python symlink is allowed only when it resolves to a regular executable and the interpreter reports the expected `sys.prefix`; Windows reparse points are rejected in managed source and recovery paths. These checks protect the managed software boundary, not against a local administrator deliberately editing receipts or files.
 
 ## Manifest validation
 
@@ -115,6 +132,6 @@ The CLI never prints environment variables, credentials, provider settings, or m
 ## Next slices
 
 - 2A.3c installs and verifies the catalogued Runtime + MCP suite, then commits the software-only manifest.
-- 2A.3d handles interrupted-work recovery, rollback behavior, repeat runs, conflicts, and acceptance tests.
+- 2A.3d adds interrupted-work inspection, safe resume/finalize/rollback, stale-lock handling, and fault-injection coverage.
 - 2A.4 builds a friendly interface over the same management functions.
 - 2A.5 performs clean-machine and operator acceptance, including Windows.

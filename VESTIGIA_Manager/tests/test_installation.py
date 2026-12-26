@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import venv
 from pathlib import Path
 
 import pytest
@@ -157,8 +158,10 @@ def _fake_prepare(command: list[str], *, prepare_result: int = 0, create_environ
             scripts = "Scripts" if os.name == "nt" else "bin"
             suffix = ".exe" if os.name == "nt" else ""
             for package_root in (runtime_root, mcp_root):
-                scripts_root = package_root / ".venv" / scripts
-                scripts_root.mkdir(parents=True)
+                environment_root = package_root / ".venv"
+                scripts_root = environment_root / scripts
+                scripts_root.mkdir(parents=True, exist_ok=True)
+                (environment_root / "pyvenv.cfg").write_text("home = test-python\n", encoding="utf-8")
                 (scripts_root / ("python.exe" if os.name == "nt" else "python")).write_text("", encoding="utf-8")
                 (scripts_root / f"vestigia-mcp{suffix}").write_text("", encoding="utf-8")
             runtime_scripts = runtime_root / ".venv" / scripts
@@ -268,6 +271,278 @@ def test_existing_root_change_is_preserved_and_rejected(monkeypatch, tmp_path) -
     assert sentinel.read_text(encoding="utf-8") == "keep me"
     assert not (root / "Runtime").exists()
     assert not (root / "Config" / "installation.json").exists()
+
+
+
+def test_failed_install_can_resume_after_environment_setup_recovers(monkeypatch, tmp_path) -> None:
+    root, acquisition_receipt = _acquired(monkeypatch, tmp_path)
+    attempts = 0
+
+    def prepare(command, **_kwargs):
+        nonlocal attempts
+        attempts += 1
+        return _fake_prepare(command, prepare_result=2 if attempts == 1 else 0)
+
+    monkeypatch.setattr(installation.subprocess, "run", prepare)
+    with pytest.raises(installation.InstallationError, match="environment preparation"):
+        installation.apply_acquisition(acquisition_receipt, root)
+
+    receipt = installation.apply_acquisition(acquisition_receipt, root, resume=True)
+
+    assert attempts >= 2
+    assert receipt["status"] == "verified"
+    assert (root / "Config" / "installation.json").is_file()
+    assert not (root / "Recovery" / "install.lock").exists()
+
+
+def test_interrupted_manifest_commit_can_be_finalized_without_reinstall(monkeypatch, tmp_path) -> None:
+    import vestigia_manager.recovery as recovery
+
+    root, acquisition_receipt = _acquired(monkeypatch, tmp_path)
+    monkeypatch.setattr(installation.subprocess, "run", lambda command, **_kwargs: _fake_prepare(command))
+    original_atomic_json = installation._atomic_json
+    interrupted = False
+
+    def fail_once_after_manifest(path, value):
+        nonlocal interrupted
+        commit = next((step for step in value.get("steps", []) if step.get("id") == "commit-manifest"), None)
+        if (
+            not interrupted
+            and path.name == "installation-receipt.json"
+            and value.get("current_step") == "commit-manifest"
+            and commit is not None
+            and commit.get("status") == "passed"
+        ):
+            interrupted = True
+            raise KeyboardInterrupt()
+        return original_atomic_json(path, value)
+
+    monkeypatch.setattr(installation, "_atomic_json", fail_once_after_manifest)
+    with pytest.raises(KeyboardInterrupt):
+        installation.apply_acquisition(acquisition_receipt, root)
+    monkeypatch.setattr(installation, "_atomic_json", original_atomic_json)
+
+    report = recovery.inspect_recovery(acquisition_receipt, root)
+    assert report["status"] == "finalizable"
+    changed = root / "Runtime" / "src.txt"
+    original_text = changed.read_text(encoding="utf-8")
+    changed.write_text("changed after manifest commit", encoding="utf-8")
+    assert recovery.inspect_recovery(acquisition_receipt, root)["status"] == "blocked"
+    with pytest.raises(installation.InstallationError, match="component changed"):
+        recovery.finalize_installation(acquisition_receipt, root)
+    changed.write_text(original_text, encoding="utf-8")
+    result = recovery.finalize_installation(acquisition_receipt, root)
+    assert result["status"] == "verified"
+    assert report["manifest"] == "matches_candidate"
+
+
+def test_stale_same_host_lock_requires_and_allows_explicit_unlock(monkeypatch, tmp_path) -> None:
+    import socket
+    import vestigia_manager.recovery as recovery
+
+    root, acquisition_receipt = _acquired(monkeypatch, tmp_path)
+    lock_path = root / "Recovery" / "install.lock"
+    lock_path.write_text(json.dumps({
+        "schema_version": "vestigia.install-lock.v0.1",
+        "transaction_id": json.loads(acquisition_receipt.read_text(encoding="utf-8"))["transaction_id"],
+        "token": "test-token",
+        "hostname": socket.gethostname(),
+        "pid": 2**30,
+        "started_at": "2026-12-26T00:00:00Z",
+    }), encoding="utf-8")
+
+    report = recovery.inspect_recovery(acquisition_receipt, root)
+    assert report["lock"]["state"] == "stale"
+    assert report["actions"] == ["unlock", "inspect"]
+    result = recovery.remove_stale_lock(acquisition_receipt, root)
+    assert result["status"] == "stale_lock_removed"
+    assert not lock_path.exists()
+
+
+def test_rollback_removes_only_matching_incomplete_installation(monkeypatch, tmp_path) -> None:
+    import vestigia_manager.recovery as recovery
+
+    root, acquisition_receipt = _acquired(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        installation.subprocess,
+        "run",
+        lambda command, **_kwargs: _fake_prepare(command, prepare_result=2),
+    )
+    with pytest.raises(installation.InstallationError):
+        installation.apply_acquisition(acquisition_receipt, root)
+
+    result = recovery.rollback_installation(acquisition_receipt, root)
+
+    assert result["status"] == "rolled_back"
+    assert not (root / "Runtime").exists()
+    assert not (root / "MCP_Server").exists()
+    assert not (root / "Config" / "installation.json").exists()
+    assert {path.name for path in root.iterdir()} == {"Recovery"}
+
+
+def test_rollback_preserves_changed_component_and_stops(monkeypatch, tmp_path) -> None:
+    import vestigia_manager.recovery as recovery
+
+    root, acquisition_receipt = _acquired(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        installation.subprocess,
+        "run",
+        lambda command, **_kwargs: _fake_prepare(command, prepare_result=2),
+    )
+    with pytest.raises(installation.InstallationError):
+        installation.apply_acquisition(acquisition_receipt, root)
+    changed = root / "Runtime" / "src.txt"
+    changed.write_text("operator edit", encoding="utf-8")
+
+    with pytest.raises(installation.InstallationError, match="changed or unsafe"):
+        recovery.rollback_installation(acquisition_receipt, root)
+
+    assert changed.read_text(encoding="utf-8") == "operator edit"
+
+
+def test_rollback_blocks_unsafe_environment_before_marking_transaction(monkeypatch, tmp_path) -> None:
+    import vestigia_manager.recovery as recovery
+
+    root, acquisition_receipt = _acquired(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        installation.subprocess,
+        "run",
+        lambda command, **_kwargs: _fake_prepare(command, prepare_result=2),
+    )
+    with pytest.raises(installation.InstallationError):
+        installation.apply_acquisition(acquisition_receipt, root)
+
+    environment = root / "Runtime" / ".venv"
+    environment.mkdir()
+    marker = environment / "unsafe-marker"
+    marker.write_text("simulated reparse point", encoding="utf-8")
+    marker_info = marker.lstat()
+    marker_identity = (marker_info.st_ino, marker_info.st_mtime_ns, marker_info.st_size)
+    monkeypatch.setattr(
+        recovery,
+        "_is_reparse_info",
+        lambda info: (info.st_ino, info.st_mtime_ns, info.st_size) == marker_identity,
+    )
+
+    report = recovery.inspect_recovery(acquisition_receipt, root)
+    assert next(item for item in report["environments"] if item["id"] == "runtime")["state"] == "unsafe"
+    assert "rollback" not in report["actions"]
+
+    receipt_path = Path(acquisition_receipt).parent / "installation-receipt.json"
+    with pytest.raises(installation.InstallationError, match="environment runtime is unsafe"):
+        recovery.rollback_installation(acquisition_receipt, root)
+
+    assert json.loads(receipt_path.read_text(encoding="utf-8"))["status"] == "failed"
+    assert marker.is_file()
+    assert (root / "Runtime" / "src.txt").is_file()
+    assert not (root / "Recovery" / "install.lock").exists()
+
+
+def test_real_venv_interpreter_identity_accepts_supported_posix_symlink(tmp_path) -> None:
+    environment = tmp_path / "isolated-env"
+    venv.EnvBuilder(with_pip=False, symlinks=(os.name != "nt")).create(environment)
+    python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+    installation._validate_environment_python(environment, python, windows=(os.name == "nt"))
+    result = subprocess.run(
+        [str(python), "-I", "-c", "import sys; from pathlib import Path; assert Path(sys.prefix).resolve() == Path(sys.argv[1]).resolve()", str(environment)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+
+
+def test_windows_reparse_attribute_is_detected() -> None:
+    class FakeStat:
+        st_file_attributes = 0x400
+
+    assert installation._is_reparse_info(FakeStat()) is True
+
+
+def test_recover_cli_requires_exact_confirmation(monkeypatch, tmp_path, capsys) -> None:
+    import vestigia_manager.cli as cli
+
+    receipt = tmp_path / "acquisition.json"
+    root = tmp_path / "install"
+    report = {
+        "status": "resumable",
+        "transaction_id": "txn-20261226T000000Z-abcdef01",
+        "lock": {"state": "absent"},
+        "manifest": "absent",
+        "components": [],
+        "environments": [],
+        "actions": ["resume", "rollback", "inspect"],
+        "blockers": [],
+    }
+    monkeypatch.setattr(cli, "inspect_recovery", lambda *_args: report)
+    monkeypatch.setattr("builtins.input", lambda *_args: "no")
+    monkeypatch.setattr(cli, "perform_recovery", lambda *_args: pytest.fail("cancelled recovery must not run"))
+
+    result = cli.main([
+        "install", "recover", "--root", str(root), "--receipt", str(receipt),
+        "--action", "rollback",
+    ])
+
+    assert result == 1
+    assert "Recovery cancelled." in capsys.readouterr().out
+
+
+
+@pytest.mark.parametrize(
+    "step_id",
+    ["materialize-layout", "copy-components", "prepare-environments", "verify-environments", "validate-manifest", "commit-manifest"],
+)
+def test_interruption_after_durable_checkpoint_can_resume(monkeypatch, tmp_path, step_id) -> None:
+    root, acquisition_receipt = _acquired(monkeypatch, tmp_path)
+    monkeypatch.setattr(installation.subprocess, "run", lambda command, **_kwargs: _fake_prepare(command))
+    original_checkpoint = installation._checkpoint
+    interrupted = False
+
+    def interrupt_after_checkpoint(receipt, path, current_step, status, detail=None):
+        nonlocal interrupted
+        original_checkpoint(receipt, path, current_step, status, detail)
+        if not interrupted and current_step == step_id and status == "passed":
+            interrupted = True
+            raise KeyboardInterrupt()
+
+    monkeypatch.setattr(installation, "_checkpoint", interrupt_after_checkpoint)
+    with pytest.raises(KeyboardInterrupt):
+        installation.apply_acquisition(acquisition_receipt, root)
+    monkeypatch.setattr(installation, "_checkpoint", original_checkpoint)
+
+    result = installation.apply_acquisition(acquisition_receipt, root, resume=True)
+
+    assert interrupted is True
+    assert result["status"] == "verified"
+    assert (root / "Config" / "installation.json").is_file()
+
+
+def test_rollback_accepts_partial_copy_only_when_every_file_matches_stage(monkeypatch, tmp_path) -> None:
+    import vestigia_manager.recovery as recovery
+
+    root, acquisition_receipt = _acquired(monkeypatch, tmp_path)
+    original_copytree = installation.shutil.copytree
+    copied_once = False
+
+    def interrupted_copy(source, destination, **kwargs):
+        nonlocal copied_once
+        if not copied_once:
+            copied_once = True
+            Path(destination).mkdir()
+            shutil.copyfile(Path(source) / "src.txt", Path(destination) / "src.txt")
+            raise OSError("simulated interruption during copy")
+        return original_copytree(source, destination, **kwargs)
+
+    monkeypatch.setattr(installation.shutil, "copytree", interrupted_copy)
+    with pytest.raises(installation.InstallationError):
+        installation.apply_acquisition(acquisition_receipt, root)
+
+    result = recovery.rollback_installation(acquisition_receipt, root)
+
+    assert result["status"] == "rolled_back"
+    assert not (root / "Runtime").exists()
+    assert {path.name for path in root.iterdir()} == {"Recovery"}
 
 
 def test_install_confirmation_cancellation_has_no_effects(monkeypatch, tmp_path, capsys) -> None:

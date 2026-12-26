@@ -5,12 +5,13 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .acquisition import (
@@ -48,10 +49,46 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _is_reparse_info(info: os.stat_result) -> bool:
+    flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(getattr(info, "st_file_attributes", 0) & flag)
+
+
+def _lexical_managed(layout: ManagedLayout, relative: str) -> Path:
+    return layout.root.joinpath(*relative.split("/"))
+
+
+def _check_managed_path(layout: ManagedLayout, relative: str, *, final_kind: str | None = None) -> Path:
+    path = layout.root
+    parts = relative.split("/")
+    for index, part in enumerate(parts):
+        path = path / part
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            break
+        except OSError as exc:
+            raise InstallationError(f"cannot inspect managed path {relative}: {exc.__class__.__name__}") from exc
+        is_final = index == len(parts) - 1
+        if stat.S_ISLNK(info.st_mode) or _is_reparse_info(info):
+            raise InstallationError(f"managed path contains a link or Windows reparse point: {relative}")
+        if not is_final and not stat.S_ISDIR(info.st_mode):
+            raise InstallationError(f"managed path parent is not a directory: {relative}")
+        if is_final and final_kind == "directory" and not stat.S_ISDIR(info.st_mode):
+            raise InstallationError(f"managed directory has a conflicting file: {relative}")
+        if is_final and final_kind == "file" and not stat.S_ISREG(info.st_mode):
+            raise InstallationError(f"managed file is not a regular file: {relative}")
+    return path
+
+
+def _json_bytes(value: dict[str, Any]) -> bytes:
+    return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
 def _json_file(path: Path, label: str) -> dict[str, Any]:
     try:
         mode = path.lstat().st_mode
-        if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
+        if stat.S_ISLNK(mode) or _is_reparse_info(path.lstat()) or not stat.S_ISREG(mode):
             raise InstallationError(f"{label} must be a regular file")
         if path.stat().st_size > _JSON_LIMIT_BYTES:
             raise InstallationError(f"{label} is larger than the supported limit")
@@ -112,12 +149,12 @@ def _safe_diagnostic(output: str) -> str:
     return "; detail: " + " | ".join(lines[-3:])[:600]
 
 
-def _tree_digest(root: Path) -> str:
+def _tree_digest(root: Path, *, exclude_top_level: frozenset[str] = frozenset()) -> str:
     try:
         root_mode = root.lstat().st_mode
     except OSError as exc:
         raise InstallationError(f"staged project is missing: {root}") from exc
-    if stat.S_ISLNK(root_mode) or not stat.S_ISDIR(root_mode):
+    if stat.S_ISLNK(root_mode) or _is_reparse_info(root.lstat()) or not stat.S_ISDIR(root_mode):
         raise InstallationError(f"staged project is not a real directory: {root}")
     digest = hashlib.sha256()
     try:
@@ -126,20 +163,23 @@ def _tree_digest(root: Path) -> str:
 
         for current_text, directories, filenames in os.walk(root, followlinks=False, onerror=walk_error):
             current = Path(current_text)
+            if current == root and exclude_top_level:
+                directories[:] = [item for item in directories if item not in exclude_top_level]
+                filenames[:] = [item for item in filenames if item not in exclude_top_level]
             directories.sort(key=lambda item: (item.casefold(), item))
             filenames.sort(key=lambda item: (item.casefold(), item))
             for name in directories:
                 path = current / name
                 mode = path.lstat().st_mode
-                if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
-                    raise InstallationError(f"project contains a link or special directory: {path}")
+                if stat.S_ISLNK(mode) or _is_reparse_info(path.lstat()) or not stat.S_ISDIR(mode):
+                    raise InstallationError(f"project contains a link, reparse point, or special directory: {path}")
                 relative = path.relative_to(root).as_posix()
                 digest.update(b"D\0" + relative.encode("utf-8") + b"\0")
             for name in filenames:
                 path = current / name
                 mode = path.lstat().st_mode
-                if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
-                    raise InstallationError(f"project contains a link or special file: {path}")
+                if stat.S_ISLNK(mode) or _is_reparse_info(path.lstat()) or not stat.S_ISREG(mode):
+                    raise InstallationError(f"project contains a link, reparse point, or special file: {path}")
                 relative = path.relative_to(root).as_posix()
                 digest.update(b"F\0" + relative.encode("utf-8") + b"\0")
                 with path.open("rb") as stream:
@@ -195,8 +235,8 @@ def _validate_recipe(suite: dict[str, Any]) -> None:
 
 def _transaction_from_receipt(receipt_path: str | Path, root: Path) -> tuple[Path, dict[str, Any]]:
     raw_path = Path(receipt_path).expanduser().absolute()
-    if raw_path.is_symlink():
-        raise InstallationError("the acquisition receipt cannot be a symbolic link")
+    if raw_path.is_symlink() or (raw_path.exists() and _is_reparse_info(raw_path.lstat())):
+        raise InstallationError("the acquisition receipt cannot be a link or reparse point")
     receipt = _json_file(raw_path, "acquisition receipt")
     transaction_id = receipt.get("transaction_id")
     if not isinstance(transaction_id, str) or not _INSTALL_ID.fullmatch(transaction_id):
@@ -206,7 +246,7 @@ def _transaction_from_receipt(receipt_path: str | Path, root: Path) -> tuple[Pat
         transaction_mode = transaction_root.lstat().st_mode
     except OSError as exc:
         raise InstallationError("the acquisition transaction directory is missing") from exc
-    if stat.S_ISLNK(transaction_mode) or not stat.S_ISDIR(transaction_mode):
+    if stat.S_ISLNK(transaction_mode) or _is_reparse_info(transaction_root.lstat()) or not stat.S_ISDIR(transaction_mode):
         raise InstallationError("the acquisition transaction path is not a real directory")
     expected_receipt = transaction_root / "acquisition.json"
     try:
@@ -223,48 +263,44 @@ def _transaction_from_receipt(receipt_path: str | Path, root: Path) -> tuple[Pat
     return transaction_root, receipt
 
 
-def _root_preflight(root: Path) -> ManagedLayout:
-    if root.is_symlink():
-        raise InstallationError("the selected installation root is a symbolic link; choose its resolved target")
+def _root_preflight(root: Path, *, allow_recovery: bool = False) -> ManagedLayout:
     try:
-        mode = root.lstat().st_mode
+        root_info = root.lstat()
     except OSError as exc:
         raise InstallationError("the acquired installation root is missing") from exc
-    if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+    if stat.S_ISLNK(root_info.st_mode) or _is_reparse_info(root_info) or not stat.S_ISDIR(root_info.st_mode):
         raise InstallationError("the acquired installation root is not a real directory")
     try:
         with os.scandir(root) as entries:
             names = {entry.name for entry in entries}
     except OSError as exc:
         raise InstallationError(f"cannot inspect the installation root: {exc.__class__.__name__}") from exc
-    if names != {"Recovery"}:
-        raise InstallationError("the installation root changed after acquisition; review existing paths and use recovery")
-    recovery = root / "Recovery"
-    transactions = recovery / "transactions"
-    for path in (recovery, transactions):
-        try:
-            path_mode = path.lstat().st_mode
-        except OSError as exc:
-            raise InstallationError(f"required transaction directory is missing: {path}") from exc
-        if stat.S_ISLNK(path_mode) or not stat.S_ISDIR(path_mode):
-            raise InstallationError(f"required transaction path is not a real directory: {path}")
+
+    allowed_top = {"Recovery"}
+    allowed_top.update(PurePosixPath(item).parts[0] for item in MANAGED_DIRECTORIES if item != "Recovery")
+    if (allow_recovery and not names.issubset(allowed_top)) or (not allow_recovery and names != {"Recovery"}):
+        raise InstallationError("the installation root changed after acquisition; it contains paths outside this transaction. Preserve them and review recovery")
     layout = ManagedLayout(root)
-    for kind, relative, path in layout.planned_paths():
-        if relative.startswith("Recovery/"):
-            continue
-        if relative == "Recovery":
-            continue
-        if path.exists() or path.is_symlink():
-            raise InstallationError(f"managed destination already exists and will be preserved: {relative}")
+    for kind, relative, _resolved in layout.planned_paths():
+        _check_managed_path(layout, relative, final_kind=kind)
+        if not allow_recovery and relative not in {"Recovery", "Recovery/transactions"}:
+            lexical = _lexical_managed(layout, relative)
+            if lexical.exists() or lexical.is_symlink():
+                raise InstallationError(f"managed destination already exists and will be preserved: {relative}")
+    for required in ("Recovery", "Recovery/transactions"):
+        path = _check_managed_path(layout, required, final_kind="directory")
+        if not path.is_dir():
+            raise InstallationError(f"required transaction directory is missing: {required}")
     return layout
 
-
-def _preflight(receipt_path: str | Path, root: str | Path) -> dict[str, Any]:
+def _preflight(
+    receipt_path: str | Path, root: str | Path, *, allow_recovery: bool = False
+) -> dict[str, Any]:
     root_path = Path(root).expanduser().absolute()
-    if root_path.is_symlink():
-        raise InstallationError("the selected installation root is a symbolic link; choose its resolved target")
+    if root_path.is_symlink() or (root_path.exists() and _is_reparse_info(root_path.lstat())):
+        raise InstallationError("the selected installation root is a link or reparse point; choose its resolved target")
     root_path = root_path.resolve(strict=False)
-    layout = _root_preflight(root_path)
+    layout = _root_preflight(root_path, allow_recovery=allow_recovery)
     transaction_root, receipt = _transaction_from_receipt(receipt_path, root_path)
     plan_path = transaction_root / "plan.json"
     plan, suite, catalog_origin = _load_plan_and_suite(plan_path, root_path)
@@ -428,17 +464,97 @@ def preview_install(receipt_path: str | Path, root: str | Path) -> dict[str, Any
     }
 
 
+def _lock_state(path: Path) -> dict[str, Any]:
+    try:
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or _is_reparse_info(info) or not stat.S_ISREG(info.st_mode):
+            return {"state": "indeterminate", "reason": "lock path is not a regular file"}
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"state": "absent"}
+    except (OSError, UnicodeError):
+        return {"state": "indeterminate", "reason": "lock file cannot be read"}
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        return {"state": "indeterminate", "reason": "legacy or malformed lock needs manual review"}
+    if (
+        not isinstance(value, dict)
+        or value.get("schema_version") != "vestigia.install-lock.v0.1"
+        or not isinstance(value.get("transaction_id"), str)
+        or not isinstance(value.get("token"), str)
+        or not isinstance(value.get("hostname"), str)
+        or not isinstance(value.get("pid"), int)
+        or isinstance(value.get("pid"), bool)
+        or value["pid"] <= 0
+    ):
+        return {"state": "indeterminate", "reason": "lock metadata is incomplete or unsupported"}
+    if value["hostname"] != socket.gethostname():
+        return {"state": "indeterminate", "reason": "lock belongs to another host"}
+    pid = value["pid"]
+    if pid == os.getpid():
+        return {"state": "active", "transaction_id": value["transaction_id"], "pid": pid}
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                error = ctypes.get_last_error()
+                if error == 87:  # ERROR_INVALID_PARAMETER: no such process
+                    return {"state": "stale", "transaction_id": value["transaction_id"], "pid": pid}
+                return {"state": "indeterminate", "reason": "Windows could not establish whether the lock owner is alive"}
+            try:
+                exit_code = wintypes.DWORD()
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return {"state": "indeterminate", "reason": "Windows could not read the lock owner state"}
+                if exit_code.value == 259:  # STILL_ACTIVE
+                    return {"state": "active", "transaction_id": value["transaction_id"], "pid": pid}
+                return {"state": "stale", "transaction_id": value["transaction_id"], "pid": pid}
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return {"state": "indeterminate", "reason": "Windows process state could not be checked"}
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return {"state": "stale", "transaction_id": value["transaction_id"], "pid": pid}
+    except PermissionError:
+        return {"state": "indeterminate", "reason": "permission denied while checking lock owner"}
+    except OSError:
+        return {"state": "indeterminate", "reason": "process state could not be checked"}
+    return {"state": "active", "transaction_id": value["transaction_id"], "pid": pid}
+
+
 def _claim_lock(root: Path, transaction_id: str) -> tuple[Path, str]:
     lock_path = root / "Recovery" / "install.lock"
     token = f"{transaction_id}:{uuid.uuid4().hex}"
+    value = {
+        "schema_version": "vestigia.install-lock.v0.1",
+        "transaction_id": transaction_id,
+        "token": token,
+        "hostname": socket.gethostname(),
+        "pid": os.getpid(),
+        "started_at": _now(),
+    }
     try:
         descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(descriptor, "w", encoding="ascii", newline="\n") as stream:
-            stream.write(token + "\n")
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            json.dump(value, stream, indent=2)
+            stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
     except FileExistsError as exc:
-        raise InstallationError("another installation operation is active or needs recovery") from exc
+        state = _lock_state(lock_path)
+        raise InstallationError(f"installation lock is {state['state']}; inspect and recover it before continuing") from exc
     except OSError as exc:
         raise InstallationError(f"cannot claim the installation lock: {exc.__class__.__name__}") from exc
     return lock_path, token
@@ -446,11 +562,11 @@ def _claim_lock(root: Path, transaction_id: str) -> tuple[Path, str]:
 
 def _release_lock(path: Path, token: str) -> None:
     try:
-        if path.read_text(encoding="ascii").strip() == token:
+        value = _json_file(path, "installation lock")
+        if value.get("token") == token:
             path.unlink()
-    except OSError:
+    except (OSError, InstallationError):
         pass
-
 
 def _start_receipt(selected: dict[str, Any]) -> dict[str, Any]:
     suite = selected["suite"]
@@ -469,6 +585,9 @@ def _start_receipt(selected: dict[str, Any]) -> dict[str, Any]:
         "network_access": True,
         "manifest_written": False,
         "manifest_path": str(selected["layout"].resolve_managed(MANIFEST_RELATIVE_PATH)),
+        "manifest_candidate": None,
+        "manifest_candidate_sha256": None,
+        "environment_intents": [],
         "steps": [],
         "components": [],
         "environments": [],
@@ -511,25 +630,43 @@ def _copy_sources(selected: dict[str, Any], receipt: dict[str, Any], receipt_pat
     suite = selected["suite"]
     transaction_root = selected["transaction_root"]
     layout = selected["layout"]
+    existing = {item.get("id"): item for item in receipt.get("components", []) if isinstance(item, dict)}
     for component in suite["components"]:
-        component_receipt = {
-            "id": component["id"],
-            "version": component["version"],
-            "install_path": component["install_path"],
-            "status": "copying",
-        }
-        receipt["components"].append(component_receipt)
-        _atomic_json(receipt_path, receipt)
         source = transaction_root / "staged" / Path(*component["install_path"].split("/"))
-        destination = layout.resolve_managed(component["install_path"])
-        try:
-            shutil.copytree(source, destination, symlinks=False)
-        except OSError as exc:
-            raise InstallationError(
-                f"cannot materialize {component['id']} at its managed path: {exc.__class__.__name__}"
-            ) from exc
+        destination = _check_managed_path(layout, component["install_path"], final_kind="directory")
+        component_receipt = existing.get(component["id"])
+        if component_receipt is None:
+            component_receipt = {
+                "id": component["id"],
+                "version": component["version"],
+                "install_path": component["install_path"],
+                "status": "copying",
+            }
+            receipt["components"].append(component_receipt)
+            existing[component["id"]] = component_receipt
+        elif (
+            component_receipt.get("version") != component["version"]
+            or component_receipt.get("install_path") != component["install_path"]
+        ):
+            raise InstallationError(f"component {component['id']} receipt no longer matches the selected suite")
+        _atomic_json(receipt_path, receipt)
+        if destination.exists():
+            try:
+                if _tree_digest(source, exclude_top_level=frozenset({'.venv'})) != _tree_digest(destination, exclude_top_level=frozenset({'.venv'})):
+                    raise InstallationError(
+                        f"managed component {component['id']} is partial or changed; preserve it and inspect recovery"
+                    )
+            except OSError as exc:
+                raise InstallationError(f"cannot inspect managed component {component['id']}") from exc
+        else:
+            try:
+                shutil.copytree(source, destination, symlinks=False)
+            except OSError as exc:
+                raise InstallationError(
+                    f"cannot materialize {component['id']} at its managed path: {exc.__class__.__name__}"
+                ) from exc
         component_receipt["status"] = "copied"
-        component_receipt["tree_sha256"] = _tree_digest(destination)
+        component_receipt['tree_sha256'] = _tree_digest(destination, exclude_top_level=frozenset({'.venv'}))
         _atomic_json(receipt_path, receipt)
 
 
@@ -587,6 +724,32 @@ def _prepare_environments(selected: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _validate_environment_python(environment: Path, python: Path, *, windows: bool) -> None:
+    try:
+        environment_info = environment.lstat()
+        pyvenv_info = (environment / "pyvenv.cfg").lstat()
+        python_info = python.lstat()
+    except OSError as exc:
+        raise InstallationError(f"environment has no Python interpreter or usable pyvenv.cfg: {environment}") from exc
+    if stat.S_ISLNK(environment_info.st_mode) or _is_reparse_info(environment_info) or not stat.S_ISDIR(environment_info.st_mode):
+        raise InstallationError(f"environment path is not a real directory: {environment}")
+    if stat.S_ISLNK(pyvenv_info.st_mode) or _is_reparse_info(pyvenv_info) or not stat.S_ISREG(pyvenv_info.st_mode):
+        raise InstallationError(f"environment {environment} has unsafe pyvenv.cfg metadata")
+    if _is_reparse_info(python_info):
+        raise InstallationError(f"environment interpreter is a Windows reparse point: {python}")
+    if stat.S_ISLNK(python_info.st_mode):
+        if windows:
+            raise InstallationError(f"Windows environment interpreter must be a regular file: {python}")
+        try:
+            target_info = python.resolve(strict=True).stat()
+        except OSError as exc:
+            raise InstallationError(f"environment interpreter link is broken: {python}") from exc
+        if not stat.S_ISREG(target_info.st_mode) or _is_reparse_info(target_info):
+            raise InstallationError(f"environment interpreter link does not resolve to a regular executable: {python}")
+    elif not stat.S_ISREG(python_info.st_mode):
+        raise InstallationError(f"environment interpreter is not a regular executable: {python}")
+
+
 def _verify_environments(environments: dict[str, Path], selected: dict[str, Any]) -> list[dict[str, Any]]:
     windows = os.name == "nt"
     scripts_dir = "Scripts" if windows else "bin"
@@ -601,21 +764,19 @@ def _verify_environments(environments: dict[str, Path], selected: dict[str, Any]
     report = []
     for env_id, environment, runtime_path in probes:
         python = environment / scripts_dir / python_name
-        try:
-            mode = python.lstat().st_mode
-        except OSError as exc:
-            raise InstallationError(f"environment {env_id} has no Python interpreter") from exc
-        if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
-            raise InstallationError(f"environment {env_id} interpreter is not a regular file")
+        _validate_environment_python(environment, python, windows=windows)
         mcp_path = str(mcp_root)
         code = (
             "from pathlib import Path; "
+            "import sys; "
+            f"assert Path(sys.prefix).resolve() == Path({str(environment.resolve())!r}); "
+            "assert Path(sys.prefix).resolve() != Path(sys.base_prefix).resolve(); "
             "import vestigia, vestigia_mcp.cli; "
             f"assert Path(vestigia.__file__).resolve().is_relative_to(Path({runtime_path!r}) / 'src'); "
             f"assert Path(vestigia_mcp.cli.__file__).resolve().is_relative_to(Path({mcp_path!r}) / 'src')"
         )
         _run_command([str(python), "-I", "-m", "pip", "check"], cwd=selected["root"], label=f"{env_id} dependency check", timeout=_VERIFY_TIMEOUT_SECONDS)
-        _run_command([str(python), "-I", "-c", code], cwd=selected["root"], label=f"{env_id} import-origin check", timeout=_VERIFY_TIMEOUT_SECONDS)
+        _run_command([str(python), "-I", "-c", code], cwd=selected["root"], label=f"{env_id} import-origin and venv identity check", timeout=_VERIFY_TIMEOUT_SECONDS)
         mcp_entry = environment / scripts_dir / f"vestigia-mcp{executable_suffix}"
         _run_command([str(mcp_entry), "--help"], cwd=selected["root"], label=f"{env_id} MCP CLI check", timeout=_VERIFY_TIMEOUT_SECONDS)
         if env_id == "runtime":
@@ -628,7 +789,6 @@ def _verify_environments(environments: dict[str, Path], selected: dict[str, Any]
             "status": "verified",
         })
     return report
-
 
 def _software_manifest(selected: dict[str, Any]) -> dict[str, Any]:
     suite = selected["suite"]
@@ -680,18 +840,130 @@ def _software_manifest(selected: dict[str, Any]) -> dict[str, Any]:
     return manifest
 
 
-def apply_acquisition(receipt_path: str | Path, root: str | Path) -> dict[str, Any]:
-    """Install one verified staged suite and commit its software-only manifest."""
-    first = _preflight(receipt_path, root)
+def _record_environment_intents(selected: dict[str, Any], receipt: dict[str, Any], receipt_path: Path) -> None:
+    expected = selected["suite"]["environments"]
+    recorded = receipt.get("environment_intents")
+    if recorded:
+        by_id = {item.get("id"): item for item in recorded if isinstance(item, dict)}
+        if set(by_id) != {item["id"] for item in expected}:
+            raise InstallationError("environment ownership receipt is incomplete")
+        for item in expected:
+            existing = by_id[item["id"]]
+            expected_path = selected["layout"].resolve_managed(item["path"])
+            if existing.get("path") != str(expected_path) or existing.get("observed_absent") is not True:
+                raise InstallationError(f"environment ownership record for {item['id']} is invalid")
+        return
+    intents = []
+    for item in expected:
+        path = _check_managed_path(selected["layout"], item["path"], final_kind="directory")
+        if path.exists() or path.is_symlink():
+            raise InstallationError(f"environment {item['id']} appeared before this transaction recorded ownership")
+        intents.append({
+            "id": item["id"],
+            "path": str(path),
+            "observed_absent": True,
+            "recorded_at": _now(),
+        })
+    receipt["environment_intents"] = intents
+    _atomic_json(receipt_path, receipt)
+
+
+def _finalize_receipt_from_candidate(
+    selected: dict[str, Any], receipt: dict[str, Any], receipt_path: Path
+) -> dict[str, Any]:
+    manifest_path = selected["layout"].resolve_managed(MANIFEST_RELATIVE_PATH)
+    candidate = receipt.get("manifest_candidate")
+    expected_digest = receipt.get("manifest_candidate_sha256")
+    if not isinstance(candidate, dict) or not isinstance(expected_digest, str):
+        raise InstallationError("the transaction has no durable manifest candidate; finalization is unsafe")
+    if hashlib.sha256(_json_bytes(candidate)).hexdigest() != expected_digest:
+        raise InstallationError("the saved manifest candidate digest is invalid")
+    try:
+        actual_digest = _sha256_file(manifest_path)
+    except OSError as exc:
+        raise InstallationError("the candidate manifest is missing or unreadable") from exc
+    if actual_digest != expected_digest:
+        raise InstallationError("the existing manifest does not match the transaction's saved candidate")
+    actual = _json_file(manifest_path, "installation manifest")
+    if actual != candidate:
+        raise InstallationError("the existing manifest does not match the transaction's saved candidate")
+    for component in selected["suite"]["components"]:
+        source = selected["transaction_root"] / "staged" / Path(*component["install_path"].split("/"))
+        destination = _check_managed_path(selected["layout"], component["install_path"], final_kind="directory")
+        if not destination.exists() or _tree_digest(source, exclude_top_level=frozenset({".venv"})) != _tree_digest(
+            destination, exclude_top_level=frozenset({".venv"})
+        ):
+            raise InstallationError(f"managed component {component['id']} changed after manifest commit")
+    environments = {
+        item["id"]: selected["layout"].resolve_managed(item["path"])
+        for item in selected["suite"]["environments"]
+    }
+    receipt["environments"] = _verify_environments(environments, selected)
+    try:
+        validate_manifest(actual, selected["layout"])
+    except ManifestValidationError as exc:
+        raise InstallationError(f"the committed manifest no longer validates: {exc}") from exc
+    receipt["status"] = "verified"
+    receipt["completed_at"] = _now()
+    receipt["current_step"] = "complete"
+    receipt["manifest_written"] = True
+    receipt["manifest_sha256"] = actual_digest
+    _atomic_json(receipt_path, receipt)
+    return receipt
+
+
+def apply_acquisition(
+    receipt_path: str | Path, root: str | Path, *, resume: bool = False
+) -> dict[str, Any]:
+    """Install a verified staged suite, or explicitly resume its owned transaction."""
+    first = _preflight(receipt_path, root, allow_recovery=resume)
     transaction_id = first["receipt"]["transaction_id"]
     lock_path, token = _claim_lock(first["root"], transaction_id)
     installation_receipt_path = first["transaction_root"] / "installation-receipt.json"
     try:
-        selected = _preflight(receipt_path, root)
+        selected = _preflight(receipt_path, root, allow_recovery=resume)
         if installation_receipt_path.exists() or installation_receipt_path.is_symlink():
-            raise InstallationError("this acquisition transaction already has an installation receipt; use recovery review")
-        receipt = _start_receipt(selected)
-        _new_json(installation_receipt_path, receipt)
+            if not resume:
+                raise InstallationError("this acquisition already has an installation receipt; use install recover")
+            receipt = _json_file(installation_receipt_path, "installation receipt")
+            if (
+                receipt.get("schema_version") != INSTALLATION_RECEIPT_SCHEMA_VERSION
+                or receipt.get("transaction_id") != transaction_id
+                or receipt.get("target_root") != str(selected["root"])
+                or receipt.get("catalog_id") != selected["plan"]["candidate_sources"].get("catalog_id")
+                or receipt.get("suite_id") != selected["suite"]["id"]
+            ):
+                raise InstallationError("installation receipt does not match the selected transaction")
+            if receipt.get("status") == "verified":
+                manifest_path = selected["layout"].resolve_managed(MANIFEST_RELATIVE_PATH)
+                actual = _json_file(manifest_path, "installation manifest")
+                if _sha256_file(manifest_path) != receipt.get("manifest_sha256"):
+                    raise InstallationError("verified installation manifest changed after commit")
+                try:
+                    validate_manifest(actual, selected["layout"])
+                except ManifestValidationError as exc:
+                    raise InstallationError(f"verified installation manifest no longer validates: {exc}") from exc
+                return receipt
+            if receipt.get("status") not in {"installing", "failed"}:
+                raise InstallationError("this transaction is not resumable; inspect its recovery receipt")
+            manifest_path = selected["layout"].resolve_managed(MANIFEST_RELATIVE_PATH)
+            if manifest_path.exists():
+                if (
+                    isinstance(receipt.get("manifest_candidate_sha256"), str)
+                    and _sha256_file(manifest_path) == receipt["manifest_candidate_sha256"]
+                ):
+                    return _finalize_receipt_from_candidate(selected, receipt, installation_receipt_path)
+                raise InstallationError("installation manifest exists but is not owned by this transaction")
+            receipt["status"] = "installing"
+            receipt["completed_at"] = None
+            receipt.setdefault("errors", [])
+            receipt["errors"].append({"type": "RecoveryAttempt", "message": "operator requested resume"})
+            _atomic_json(installation_receipt_path, receipt)
+        else:
+            if resume:
+                raise InstallationError("this acquisition has no installation receipt to resume; use install apply")
+            receipt = _start_receipt(selected)
+            _new_json(installation_receipt_path, receipt)
         try:
             _checkpoint(receipt, installation_receipt_path, "materialize-layout", "running")
             _materialize_layout(
@@ -704,6 +976,7 @@ def apply_acquisition(receipt_path: str | Path, root: str | Path) -> dict[str, A
             _copy_sources(selected, receipt, installation_receipt_path)
             _checkpoint(receipt, installation_receipt_path, "copy-components", "passed")
 
+            _record_environment_intents(selected, receipt, installation_receipt_path)
             _checkpoint(receipt, installation_receipt_path, "prepare-environments", "running")
             environments = _prepare_environments(selected)
             _checkpoint(receipt, installation_receipt_path, "prepare-environments", "passed")
@@ -712,12 +985,32 @@ def apply_acquisition(receipt_path: str | Path, root: str | Path) -> dict[str, A
             _checkpoint(receipt, installation_receipt_path, "verify-environments", "passed")
 
             _checkpoint(receipt, installation_receipt_path, "validate-manifest", "running")
-            manifest = _software_manifest(selected)
+            candidate = receipt.get("manifest_candidate")
+            if candidate is None:
+                candidate = _software_manifest(selected)
+                receipt["manifest_candidate"] = candidate
+                receipt["manifest_candidate_sha256"] = hashlib.sha256(_json_bytes(candidate)).hexdigest()
+                _atomic_json(installation_receipt_path, receipt)
+            elif not isinstance(candidate, dict):
+                raise InstallationError("saved manifest candidate is malformed")
+            try:
+                validate_manifest(candidate, selected["layout"])
+            except ManifestValidationError as exc:
+                raise InstallationError(f"saved software-only manifest failed validation: {exc}") from exc
+            if hashlib.sha256(_json_bytes(candidate)).hexdigest() != receipt.get("manifest_candidate_sha256"):
+                raise InstallationError("saved manifest candidate digest is invalid")
             _checkpoint(receipt, installation_receipt_path, "validate-manifest", "passed")
 
             manifest_path = selected["layout"].resolve_managed(MANIFEST_RELATIVE_PATH)
             _checkpoint(receipt, installation_receipt_path, "commit-manifest", "running")
-            _new_json(manifest_path, manifest)
+            if manifest_path.exists():
+                if _sha256_file(manifest_path) != receipt["manifest_candidate_sha256"]:
+                    raise InstallationError("installation manifest appeared with different contents; preserve it")
+                actual = _json_file(manifest_path, "installation manifest")
+                if actual != candidate:
+                    raise InstallationError("installation manifest differs from the transaction candidate; preserve it")
+            else:
+                _new_json(manifest_path, candidate)
             receipt["manifest_written"] = True
             receipt["manifest_sha256"] = _sha256_file(manifest_path)
             _checkpoint(receipt, installation_receipt_path, "commit-manifest", "passed")
@@ -735,7 +1028,7 @@ def apply_acquisition(receipt_path: str | Path, root: str | Path) -> dict[str, A
                 if step is not None and step.get("status") == "running":
                     step["status"] = "failed"
                     step["completed_at"] = _now()
-            receipt["errors"].append({
+            receipt.setdefault("errors", []).append({
                 "type": exc.__class__.__name__,
                 "message": _safe_diagnostic(str(exc))[:800] or exc.__class__.__name__,
             })
