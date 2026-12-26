@@ -122,10 +122,12 @@ def _install_apply(args: argparse.Namespace) -> int:
     for component in preview["components"]:
         extras = f" extras={','.join(component['extras'])}" if component["extras"] else ""
         print(f"  {component['id']} {component['version']} -> {component['install_path']}{extras}")
+        print(f"    source: {component['source']}")
     print("Environments:")
     for environment in preview["environments"]:
         print(f"  {environment['id']}: {environment['path']} ({', '.join(environment['component_ids'])})")
-    print("Network: install the selected Python packages and their declared dependencies.")
+    print("Network: run the pinned Runtime environment-preparation script and install declared Python dependencies.")
+    print("Review the exact source pins above; installation executes code from those selected sources.")
     print(f"Writes: managed software, two virtual environments, and {preview['manifest_path']}.")
     print("Does not create Homes, deployment profiles, credentials, or start resident services.")
     if not args.yes:
