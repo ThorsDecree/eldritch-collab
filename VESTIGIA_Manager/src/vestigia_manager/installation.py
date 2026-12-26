@@ -650,6 +650,7 @@ def _software_manifest(selected: dict[str, Any]) -> dict[str, Any]:
             "version": component["version"],
             "source": source_record,
             "install_path": {"kind": "managed", "path": component["install_path"]},
+            "extras": list(component["extras"]),
         })
     environments = [
         {
