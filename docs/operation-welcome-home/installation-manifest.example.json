@@ -1,0 +1,122 @@
+{
+  "schema_version": "vestigia.installation.v0.1",
+  "installation_id": "welcome-home-example",
+  "release_channel": "development",
+  "components": [
+    {
+      "id": "runtime",
+      "kind": "runtime",
+      "version": "0.8.0.dev0",
+      "source": {
+        "kind": "git-commit",
+        "repository": "https://github.com/ThorsDecree/eldritch-collab.git",
+        "commit": "67c5ef4c14163fa5e25c259515886e47560d1902"
+      },
+      "install_path": {
+        "kind": "managed",
+        "path": "Runtime"
+      }
+    },
+    {
+      "id": "mcp-server",
+      "kind": "mcp-server",
+      "version": "0.10.0.dev0",
+      "source": {
+        "kind": "git-commit",
+        "repository": "https://github.com/ThorsDecree/eldritch-collab.git",
+        "commit": "67c5ef4c14163fa5e25c259515886e47560d1902"
+      },
+      "install_path": {
+        "kind": "managed",
+        "path": "MCP_Server"
+      }
+    }
+  ],
+  "environments": [
+    {
+      "id": "runtime",
+      "path": {
+        "kind": "managed",
+        "path": "Runtime/.venv"
+      },
+      "component_ids": ["runtime", "mcp-server"]
+    },
+    {
+      "id": "house-mcp",
+      "path": {
+        "kind": "managed",
+        "path": "MCP_Server/.venv"
+      },
+      "component_ids": ["mcp-server"]
+    }
+  ],
+  "homes": [
+    {
+      "id": "home-example",
+      "path": {
+        "kind": "external",
+        "path": "C:/Residents/example/home"
+      },
+      "expected_resident_ids": ["resident-example"]
+    }
+  ],
+  "deployments": [
+    {
+      "id": "private-mcp-example",
+      "kind": "private-stdio",
+      "component_id": "mcp-server",
+      "environment_id": "runtime",
+      "profile_ref": {
+        "kind": "managed",
+        "path": "Config/deployments/private-mcp-example.env"
+      },
+      "state_ref": {
+        "kind": "managed",
+        "path": "Data/MCP/private-mcp-example"
+      },
+      "enabled": true
+    },
+    {
+      "id": "house-mcp",
+      "kind": "standalone-stdio",
+      "component_id": "mcp-server",
+      "environment_id": "house-mcp",
+      "profile_ref": {
+        "kind": "managed",
+        "path": "Config/deployments/house-mcp.env"
+      },
+      "state_ref": {
+        "kind": "managed",
+        "path": "Data/MCP/house-mcp"
+      },
+      "enabled": true
+    }
+  ],
+  "runtime_instances": [
+    {
+      "id": "resident-example",
+      "environment_id": "runtime",
+      "home_id": "home-example",
+      "expected_resident_id": "resident-example",
+      "mcp_deployment_id": "private-mcp-example",
+      "interface": "web",
+      "start_on_login": false
+    }
+  ],
+  "module_selections": [
+    {
+      "id": "mailroom",
+      "deployment_id": "private-mcp-example",
+      "host_component_id": "mcp-server",
+      "delivery": "bundled",
+      "selected": false
+    },
+    {
+      "id": "lanternslide",
+      "deployment_id": "house-mcp",
+      "host_component_id": "mcp-server",
+      "delivery": "bundled",
+      "selected": true
+    }
+  ]
+}
