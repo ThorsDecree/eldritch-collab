@@ -124,7 +124,13 @@ class McpStdioClient:
             ) from None
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Call one tool through the resident-gated, credential-minimizing stdio bridge."""
+        """Call one tool through the same credential-minimizing stdio bridge.
+
+        Resident-facing MCP capabilities use this narrow seam rather than receiving a raw
+        client. Image bytes remain separated from text/structured results so callers can put
+        them into Runtime's private content-addressed image shelf without copying base64 into
+        resident-visible receipts.
+        """
 
         tool_name = str(name).strip()
         if not tool_name:
