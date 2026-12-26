@@ -18,6 +18,7 @@ import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import urlsplit
 from typing import Any, BinaryIO
 
 from .catalog import CATALOG_RESOURCE, load_catalog, platform_id, resolve_suite
@@ -378,8 +379,8 @@ def _download_release(url: str, expected_sha256: str, archive_path: Path) -> dic
     size = 0
     try:
         with urllib.request.urlopen(request, timeout=60) as response, archive_path.open("xb") as output:
-            final_url = urllib.request.urlparse(response.geturl()) if hasattr(urllib.request, "urlparse") else None
-            if final_url is not None and final_url.scheme != "https":
+            final_url = urlsplit(response.geturl())
+            if final_url.scheme != "https":
                 raise AcquisitionError("release artifact redirected away from HTTPS")
             while chunk := response.read(_DOWNLOAD_CHUNK_BYTES):
                 size += len(chunk)
