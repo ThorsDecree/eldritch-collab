@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .acquisition import AcquisitionError, _load_plan_and_suite, acquire_plan
-from .installation import InstallationError, apply_acquisition, preview_install
+from .installation import apply_acquisition, preview_install
 from .planning import build_install_plan
 
 
@@ -44,9 +44,18 @@ def _read_receipt(path: Path | None) -> dict[str, Any] | None:
         if not stat.S_ISREG(info.st_mode) or info.st_size > _RECEIPT_LIMIT_BYTES:
             return None
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def _safe_status(value: Any) -> str:
+    allowed = {"acquiring", "installing", "verified", "failed", "running", "passed", "unknown"}
+    return value if isinstance(value, str) and value in allowed else "unknown"
+
+
+def _safe_id(value: Any, fallback: str) -> str:
+    return value if isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,62}", value) else fallback
 
 
 def _receipt_progress(receipt: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -55,24 +64,25 @@ def _receipt_progress(receipt: dict[str, Any] | None) -> dict[str, Any] | None:
     sources = receipt.get("sources")
     components = receipt.get("components")
     safe_sources = [
-        {"kind": item.get("kind", "source"), "status": item.get("status", "unknown")}
+        {"kind": item.get("kind") if isinstance(item.get("kind"), str) and item.get("kind") in {"git-commit", "release"} else "source",
+         "status": _safe_status(item.get("status"))}
         for item in sources if isinstance(item, dict)
     ] if isinstance(sources, list) else []
     safe_components = [
-        {"id": item.get("id", "component"), "status": item.get("status", "unknown")}
+        {"id": _safe_id(item.get("id"), "component"), "status": _safe_status(item.get("status"))}
         for item in components if isinstance(item, dict)
     ] if isinstance(components, list) else []
     steps = receipt.get("steps")
     safe_steps = [
-        {"id": item.get("id", "step"), "status": item.get("status", "unknown")}
+        {"id": _safe_id(item.get("id"), "step"), "status": _safe_status(item.get("status"))}
         for item in steps if isinstance(item, dict)
     ] if isinstance(steps, list) else []
     return {
-        "status": receipt.get("status", "unknown"),
+        "status": _safe_status(receipt.get("status")),
         "sources": safe_sources,
         "components": safe_components,
         "steps": safe_steps,
-        "current_step": receipt.get("current_step"),
+        "current_step": _safe_id(receipt.get("current_step"), "") or None,
         "manifest_written": receipt.get("manifest_written") is True,
     }
 
@@ -147,8 +157,8 @@ class OperationRegistry:
         if not isinstance(plan, dict):
             raise OperationError("invalid_plan", "Run preflight again before acquiring sources.")
         try:
-            plan_copy = json.loads(json.dumps(plan, ensure_ascii=False))
-        except (TypeError, ValueError) as exc:
+            plan_copy = json.loads(json.dumps(plan, ensure_ascii=False, allow_nan=False))
+        except (TypeError, ValueError, RecursionError) as exc:
             del exc
             raise OperationError("invalid_plan", "The reviewed plan could not be read. Run preflight again.") from None
         fingerprint = _canonical_digest(plan_copy)
@@ -255,9 +265,7 @@ class OperationRegistry:
 
         try:
             receipt = acquire_plan(plan, root, on_transaction_created=transaction_created)
-        except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                raise
+        except Exception:
             with self._lock:
                 operation = self._operations[operation_id]
                 operation["phase"] = "acquisition_failed"
@@ -282,9 +290,7 @@ class OperationRegistry:
 
         try:
             preview = preview_install(receipt_path, root)
-        except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                raise
+        except Exception:
             with self._lock:
                 operation = self._operations[operation_id]
                 operation["phase"] = "install_preview_unavailable"
@@ -325,9 +331,7 @@ class OperationRegistry:
                 operation = self._operations[operation_id]
                 operation["phase"] = "complete"
                 operation["message"] = "The software-only installation manifest was verified and committed."
-        except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                raise
+        except Exception:
             self._set_failure(operation_id, "installation_failed", "Installation stopped. Review the transaction receipt before recovery.")
 
     def _set_failure(self, operation_id: str, code: str, message: str) -> None:
