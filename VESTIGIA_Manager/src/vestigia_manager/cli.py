@@ -11,6 +11,7 @@ from .acquisition import acquire_plan
 from .catalog import catalog_report, load_catalog
 from .discovery import discover_host, format_discovery
 from .installation import apply_acquisition, preview_install
+from .recovery import inspect_recovery, perform_recovery
 from .layout import LayoutError, ManagedLayout
 from .manifest import ManifestValidationError, validate_manifest_file
 from .planning import build_install_plan, format_install_plan
@@ -147,6 +148,63 @@ def _install_apply(args: argparse.Namespace) -> int:
     return 0
 
 
+
+def _install_recover(args: argparse.Namespace) -> int:
+    report = inspect_recovery(args.receipt, args.root)
+    if args.action == "inspect":
+        if args.format == "json":
+            print(json.dumps(report, indent=2))
+        else:
+            print(f"Recovery status: {report['status']}")
+            print(f"Transaction: {report.get('transaction_id') or 'unresolved'}")
+            print(f"Lock: {report['lock']['state']}")
+            print(f"Manifest: {report['manifest']}")
+            for item in report["components"]:
+                print(f"Component {item['id']}: {item['state']} ({item['path']})")
+            for item in report["environments"]:
+                print(f"Environment {item['id']}: {item['state']} ({item['path']})")
+            print("Available actions: " + (", ".join(report["actions"]) or "none"))
+            for blocker in report["blockers"]:
+                print(f"Review: {blocker}")
+        return 0
+
+    if args.action not in report["actions"]:
+        raise ValueError(f"recovery action {args.action!r} is unavailable: {report['status']}")
+    effects = {
+        "resume": "Resume the verified transaction; package installation may use the network.",
+        "finalize": "Validate the saved manifest candidate and finish the local receipt.",
+        "rollback": "Remove only transaction-owned managed software and its matching manifest, if present.",
+        "unlock": "Remove a same-host lock only after confirming its recorded process is gone.",
+    }
+    confirmations = {"resume": "RESUME", "finalize": "FINALIZE", "rollback": "ROLLBACK", "unlock": "UNLOCK"}
+    print(f"Recovery action: {args.action}")
+    print(f"Transaction: {report.get('transaction_id')}")
+    print(effects[args.action])
+    if not args.yes:
+        try:
+            response = input(f"Type {confirmations[args.action]} to continue: ")
+        except EOFError:
+            response = ""
+        if response != confirmations[args.action]:
+            print("Recovery cancelled.")
+            return 1
+
+    result = perform_recovery(args.action, args.receipt, args.root)
+    if args.format == "json":
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"Recovery result: {result.get('status', 'completed')}")
+        if result.get("manifest_path"):
+            print(f"Manifest: {result['manifest_path']}")
+        if result.get("transaction_path"):
+            print(f"Transaction: {result['transaction_path']}")
+        if result.get("status") == "verified":
+            print("The software-only manifest and environments are verified.")
+        if result.get("status") == "rolled_back":
+            print("Managed software was rolled back; the Recovery transaction was preserved.")
+    return 0
+
+
 def _catalog_list(args: argparse.Namespace) -> int:
     catalog, origin = load_catalog(args.catalog)
     report = catalog_report(catalog, origin)
@@ -225,7 +283,7 @@ def build_parser() -> argparse.ArgumentParser:
     catalog_validate.add_argument("path", type=Path, help="local suite catalog JSON")
     catalog_validate.set_defaults(handler=_catalog_validate)
 
-    install = commands.add_parser("install", help="plan, acquire, or apply a fresh managed installation")
+    install = commands.add_parser("install", help="plan, acquire, apply, or recover a managed installation")
     install_commands = install.add_subparsers(dest="install_command", required=True)
     plan = install_commands.add_parser("plan", help="build a read-only installation plan")
     plan.add_argument("--root", type=Path, required=True, help="operator-selected installation root")
@@ -265,6 +323,21 @@ def build_parser() -> argparse.ArgumentParser:
     apply.add_argument("--receipt", type=Path, required=True, help="verified acquisition.json from install acquire")
     apply.add_argument("--yes", action="store_true", help="confirm the displayed package installation and manifest write")
     apply.set_defaults(handler=_install_apply)
+
+    recover = install_commands.add_parser(
+        "recover",
+        help="inspect and safely resume, finalize, roll back, or unlock one installation transaction",
+    )
+    recover.add_argument("--root", type=Path, required=True, help="operator-selected installation root")
+    recover.add_argument("--receipt", type=Path, required=True, help="acquisition.json from this transaction")
+    recover.add_argument(
+        "--action",
+        choices=("inspect", "resume", "finalize", "rollback", "unlock"),
+        default="inspect",
+    )
+    recover.add_argument("--format", choices=("text", "json"), default="text")
+    recover.add_argument("--yes", action="store_true", help="confirm the displayed recovery action")
+    recover.set_defaults(handler=_install_recover)
 
     manifest = commands.add_parser("manifest", help="inspect the installation manifest")
     manifest_commands = manifest.add_subparsers(dest="manifest_command", required=True)
