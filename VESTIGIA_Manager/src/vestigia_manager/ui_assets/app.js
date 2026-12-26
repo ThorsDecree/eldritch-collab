@@ -149,6 +149,7 @@
       installing: "Installing the reviewed suite",
       complete: "Your software suite is installed",
       acquisition_failed: "Source acquisition stopped",
+      install_preview_unavailable: "Install preview needs review",
       installation_failed: "Installation stopped"
     };
     setHeading("GUIDED EXECUTION", titles[operation.phase] || "Checking transaction status", operation.message || "The Manager is reading the local transaction receipt.");
@@ -184,7 +185,7 @@
       content.append(node("div", "readiness ready", "Verified installation complete"));
       content.append(node("p", "wizard-help", "The Manager verified the installed environments and committed its software-only manifest. Resident homes and credentials were not configured."));
     }
-    if (operation.phase === "acquisition_failed" || operation.phase === "installation_failed") {
+    if (operation.phase === "acquisition_failed" || operation.phase === "install_preview_unavailable" || operation.phase === "installation_failed") {
       content.append(node("div", "wizard-error", operation.message));
       if (operation.receipt_path) content.append(node("p", "wizard-help", "Transaction receipt: " + operation.receipt_path));
       content.append(node("p", "wizard-help", "No automatic retry or cleanup was run. Review the transaction before using recovery tools."));
