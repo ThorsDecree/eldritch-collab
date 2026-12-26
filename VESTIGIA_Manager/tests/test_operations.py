@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+import vestigia_manager.operations as operations
+from vestigia_manager.operations import OperationError, OperationRegistry
+
+
+def _plan(root: Path) -> dict:
+    return {
+        "schema_version": "vestigia.install-plan.v0.1",
+        "writes_files": False,
+        "executable": False,
+        "readiness": "ready_for_2a3_execution",
+        "blocking_checks": [],
+        "root": {"resolved_path": str(root), "status": "missing"},
+        "host": {"system": "Linux", "python": {"version": "3.12.2"}},
+        "disk": {"minimum_free_bytes": 1},
+        "candidate_sources": {
+            "mode": "suite-catalog",
+            "status": "pinned",
+            "suite_id": "test-suite",
+            "catalog_id": "test-catalog",
+            "catalog_origin": "bundled:suite-catalog.v0.1.json",
+            "components": [{"id": "runtime", "version": "1.0", "commit": "a" * 40}],
+        },
+    }
+
+
+def _wait_for(registry: OperationRegistry, operation_id: str, phase: str) -> dict:
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        snapshot = registry.get(operation_id)
+        if snapshot["phase"] == phase:
+            return snapshot
+        time.sleep(0.01)
+    raise AssertionError(f"operation did not reach {phase}: {registry.get(operation_id)}")
+
+
+def _fake_services(monkeypatch, tmp_path, plan):
+    calls = {"acquire": 0, "preview": 0, "install": 0}
+
+    def build(_root, *, suite_id, minimum_free_bytes):
+        assert suite_id == "test-suite"
+        assert minimum_free_bytes == 1
+        return plan
+
+    def load_plan(submitted, root):
+        assert submitted == plan
+        assert root == Path(plan["root"]["resolved_path"])
+        return submitted, {"id": "test-suite"}, "bundled:suite-catalog.v0.1.json"
+
+    def acquire(_plan, _root, *, on_transaction_created):
+        calls["acquire"] += 1
+        transaction = tmp_path / "transaction"
+        transaction.mkdir(exist_ok=True)
+        receipt_path = transaction / "acquisition.json"
+        receipt = {
+            "transaction_id": "txn-test",
+            "status": "verified",
+            "sources": [{"kind": "git-commit", "status": "verified"}],
+            "components": [{"id": "runtime", "status": "verified"}],
+            "transaction_path": str(transaction),
+        }
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+        on_transaction_created(receipt_path)
+        return receipt
+
+    def preview(_receipt, root):
+        calls["preview"] += 1
+        return {
+            "root": str(root),
+            "suite_id": "test-suite",
+            "catalog_id": "test-catalog",
+            "python_version": "3.12",
+            "python_executable": "/python",
+            "components": [{"id": "runtime", "version": "1.0", "install_path": "Runtime", "extras": [], "source": "pinned"}],
+            "environments": [{"id": "runtime", "path": "Runtime/.venv", "component_ids": ["runtime"]}],
+            "network_access": True,
+            "manifest_path": str(Path(root) / "Manager" / "installation.json"),
+        }
+
+    def apply(receipt, root):
+        calls["install"] += 1
+        receipt_path = Path(receipt).parent / "installation-receipt.json"
+        receipt_path.write_text(json.dumps({
+            "status": "verified",
+            "current_step": "complete",
+            "manifest_written": True,
+            "steps": [{"id": "commit-manifest", "status": "passed"}],
+        }), encoding="utf-8")
+        return {"status": "verified", "target_root": str(root)}
+
+    monkeypatch.setattr(operations, "build_install_plan", build)
+    monkeypatch.setattr(operations, "_load_plan_and_suite", load_plan)
+    monkeypatch.setattr(operations, "acquire_plan", acquire)
+    monkeypatch.setattr(operations, "preview_install", preview)
+    monkeypatch.setattr(operations, "apply_acquisition", apply)
+    return calls
+
+
+def test_operation_is_idempotent_and_requires_separate_install_confirmation(monkeypatch, tmp_path) -> None:
+    plan = _plan(tmp_path / "VESTIGIA")
+    calls = _fake_services(monkeypatch, tmp_path, plan)
+    registry = OperationRegistry()
+    operation_id = "operation_test_0001"
+
+    first = registry.start_acquisition(operation_id, plan)
+    repeated = registry.start_acquisition(operation_id, plan)
+    assert first["operation_id"] == repeated["operation_id"] == operation_id
+    ready = _wait_for(registry, operation_id, "awaiting_install")
+    assert calls["acquire"] == 1
+    assert ready["acquisition"]["sources"] == [{"kind": "git-commit", "status": "verified"}]
+    assert ready["preview"]["suite_id"] == "test-suite"
+
+    with pytest.raises(OperationError, match="install preview changed"):
+        registry.start_install(operation_id, "0" * 64)
+    assert calls["install"] == 0
+
+    started = registry.start_install(operation_id, ready["preview_digest"])
+    duplicate = registry.start_install(operation_id, ready["preview_digest"])
+    assert started["phase"] in {"installing", "complete"}
+    assert duplicate["operation_id"] == operation_id
+    complete = _wait_for(registry, operation_id, "complete")
+    assert complete["installation"]["manifest_written"] is True
+    assert calls["install"] == 1
+    assert calls["preview"] == 2
+
+
+def test_operation_rejects_a_plan_when_current_catalog_pin_changed(monkeypatch, tmp_path) -> None:
+    reviewed = _plan(tmp_path / "VESTIGIA")
+    current = _plan(tmp_path / "VESTIGIA")
+    current["candidate_sources"]["components"][0]["commit"] = "b" * 40
+    monkeypatch.setattr(
+        operations,
+        "build_install_plan",
+        lambda *_args, **_kwargs: current,
+    )
+    monkeypatch.setattr(
+        operations,
+        "_load_plan_and_suite",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("stale plan must stop before acquisition")),
+    )
+
+    with pytest.raises(OperationError) as error:
+        OperationRegistry().start_acquisition("operation_stale_0001", reviewed)
+    assert error.value.code == "stale_plan"
+    assert error.value.status == 409
+
+
+def test_install_reconfirmation_is_required_when_effects_preview_changes(monkeypatch, tmp_path) -> None:
+    plan = _plan(tmp_path / "VESTIGIA")
+    calls = _fake_services(monkeypatch, tmp_path, plan)
+    original_preview = operations.preview_install
+
+    def changing_preview(receipt, root):
+        preview = original_preview(receipt, root)
+        preview["components"][0]["version"] = "1.0" if calls["preview"] == 1 else "1.1"
+        return preview
+
+    monkeypatch.setattr(operations, "preview_install", changing_preview)
+    registry = OperationRegistry()
+    operation_id = "operation_preview_0001"
+    registry.start_acquisition(operation_id, plan)
+    first_preview = _wait_for(registry, operation_id, "awaiting_install")
+
+    registry.start_install(operation_id, first_preview["preview_digest"])
+    refreshed = _wait_for(registry, operation_id, "awaiting_install")
+    assert refreshed["preview_digest"] != first_preview["preview_digest"]
+    assert refreshed["preview"]["components"][0]["version"] == "1.1"
+    assert calls["install"] == 0
+
+    registry.start_install(operation_id, refreshed["preview_digest"])
+    _wait_for(registry, operation_id, "complete")
+    assert calls["install"] == 1
+
+
+def test_one_destination_cannot_start_two_guided_operations(monkeypatch, tmp_path) -> None:
+    plan = _plan(tmp_path / "VESTIGIA")
+    calls = _fake_services(monkeypatch, tmp_path, plan)
+    registry = OperationRegistry()
+    registry.start_acquisition("operation_first_0001", plan)
+    with pytest.raises(OperationError) as error:
+        registry.start_acquisition("operation_second_0002", plan)
+    assert error.value.code == "destination_busy"
+    assert calls["acquire"] <= 1
+
