@@ -179,6 +179,8 @@ def test_apply_installs_verified_components_and_commits_software_manifest(monkey
     assert manifest["schema_version"] == "vestigia.installation.v0.1"
     assert manifest["homes"] == []
     assert {item["id"] for item in manifest["components"]} == {"runtime", "mcp-server"}
+    runtime = next(item for item in manifest["components"] if item["id"] == "runtime")
+    assert runtime["extras"] == ["web-ui", "mcp-context"]
     assert {item["id"] for item in manifest["environments"]} == {"runtime", "house-mcp"}
     assert all((root / path / ".venv").is_dir() for path in ("Runtime", "MCP_Server"))
     assert not (root / "Recovery" / "install.lock").exists()
