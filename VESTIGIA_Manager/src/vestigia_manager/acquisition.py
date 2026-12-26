@@ -580,7 +580,6 @@ def _load_plan_and_suite(plan_path: Path, root: Path) -> tuple[dict[str, Any], d
     estimate = suite.get("estimated_install_bytes")
     if estimate is None and minimum is None:
         raise AcquisitionError("source acquisition needs a catalog estimate or an operator free-space threshold")
-    required_free = max(minimum or 0, estimate or 0)
     return plan, suite, actual_origin
 
 
