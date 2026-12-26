@@ -160,6 +160,8 @@ def _validate_recipe(suite: dict[str, Any]) -> None:
     by_kind = {component.get("kind"): component for component in components if isinstance(component, dict)}
     if set(by_kind) != {"runtime", "mcp-server"}:
         raise InstallationError("the selected suite must contain one Runtime and one MCP Server component")
+    if {component.get("id") for component in components if isinstance(component, dict)} != {"runtime", "mcp-server"}:
+        raise InstallationError("the selected suite uses component IDs outside the supported install recipe")
     if by_kind["runtime"].get("install_path") != "Runtime":
         raise InstallationError("the selected Runtime install path is not supported by the current environment recipe")
     if by_kind["mcp-server"].get("install_path") != "MCP_Server":
