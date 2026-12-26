@@ -256,7 +256,10 @@ def validate_catalog(data: Any) -> dict[str, Any]:
             if env_id is not None:
                 environment_members[env_id] = seen_components
         for component, component_id in component_rows:
-            for env_id in component.get("environment_ids", []):
+            component_envs = component.get("environment_ids")
+            if not isinstance(component_envs, list):
+                continue
+            for env_id in component_envs:
                 component_loc = f"{loc}.components[{component.get('id', '?')}].environment_ids"
                 if isinstance(env_id, str) and env_id not in environment_ids_seen:
                     errors.append(f"{component_loc} references unknown environment '{env_id}'")
