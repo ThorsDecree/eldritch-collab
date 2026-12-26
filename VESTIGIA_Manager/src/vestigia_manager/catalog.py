@@ -13,6 +13,7 @@ CATALOG_RESOURCE = "suite-catalog.v0.1.json"
 _ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
 _COMMIT = re.compile(r"^[a-fA-F0-9]{40,64}$")
 _PYTHON = re.compile(r"^3\.\d+$")
+_VERSION = re.compile(r"^[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.dev[0-9]+)?(?:\+[A-Za-z0-9.]+)?$")
 _PLATFORMS = {"windows", "linux", "macos"}
 
 
@@ -82,9 +83,13 @@ def _source(value: Any, location: str, errors: list[str]) -> dict[str, Any] | No
         repository = _nonempty(record.get("repository"), f"{location}.repository", errors)
         commit = _nonempty(record.get("commit"), f"{location}.commit", errors)
         if repository is not None:
-            parsed = urlsplit(repository)
+            try:
+                parsed = urlsplit(repository)
+            except ValueError:
+                parsed = None
             if (
-                parsed.scheme != "https"
+                parsed is None
+                or parsed.scheme != "https"
                 or not parsed.netloc
                 or parsed.username is not None
                 or parsed.password is not None
@@ -101,8 +106,11 @@ def _source(value: Any, location: str, errors: list[str]) -> dict[str, Any] | No
         url = _nonempty(record.get("url"), f"{location}.url", errors)
         digest = _nonempty(record.get("sha256"), f"{location}.sha256", errors)
         if url is not None:
-            parsed = urlsplit(url)
-            if parsed.scheme != "https" or not parsed.netloc or parsed.username is not None or parsed.password is not None:
+            try:
+                parsed = urlsplit(url)
+            except ValueError:
+                parsed = None
+            if parsed is None or parsed.scheme != "https" or not parsed.netloc or parsed.username is not None or parsed.password is not None:
                 errors.append(f"{location}.url must be a credential-free HTTPS URL")
         if digest is not None and not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
             errors.append(f"{location}.sha256 must be 64 hexadecimal characters")
@@ -147,7 +155,7 @@ def validate_catalog(data: Any) -> dict[str, Any]:
                 errors.append(f"{loc}.id duplicates catalog suite id '{suite_id}'")
             suite_ids.add(suite_id)
         channel = suite.get("channel")
-        if channel not in {"stable", "preview", "development"}:
+        if not isinstance(channel, str) or channel not in {"stable", "preview", "development"}:
             errors.append(f"{loc}.channel must be stable, preview, or development")
         label = _nonempty(suite.get("label"), f"{loc}.label", errors)
 
@@ -176,11 +184,13 @@ def validate_catalog(data: Any) -> dict[str, Any]:
                     errors.append(f"{component_loc}.id duplicates component id '{component_id}'")
                 component_ids.add(component_id)
             kind = component.get("kind")
-            if kind not in {"runtime", "mcp-server", "module"}:
+            if not isinstance(kind, str) or kind not in {"runtime", "mcp-server", "module"}:
                 errors.append(f"{component_loc}.kind must be runtime, mcp-server, or module")
             elif component_id is not None:
                 component_kinds[component_id] = kind
             version = _nonempty(component.get("version"), f"{component_loc}.version", errors)
+            if version is not None and not _VERSION.fullmatch(version):
+                errors.append(f"{component_loc}.version must be a supported numeric development or release version")
             _source(component.get("source"), f"{component_loc}.source", errors)
             _relative_path(component.get("project_path"), f"{component_loc}.project_path", errors)
             _relative_path(component.get("install_path"), f"{component_loc}.install_path", errors)
@@ -196,7 +206,10 @@ def validate_catalog(data: Any) -> dict[str, Any]:
                         errors.append(f"{component_loc}.environment_ids contains a duplicate")
                     seen_envs.add(validated_env_id)
             extras = component.get("extras")
-            if not isinstance(extras, list) or any(not isinstance(item, str) or not item for item in extras):
+            if not isinstance(extras, list) or any(
+                not isinstance(item, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", item)
+                for item in extras
+            ):
                 errors.append(f"{component_loc}.extras must be an array of non-empty strings")
             if component_id is not None and version is not None:
                 component_versions.append({"id": component_id, "version": version})
@@ -252,14 +265,15 @@ def validate_catalog(data: Any) -> dict[str, Any]:
                 continue
             target_platform = target.get("platform")
             target_python = target.get("python")
-            if target_platform not in _PLATFORMS:
+            if not isinstance(target_platform, str) or target_platform not in _PLATFORMS:
                 errors.append(f"{target_loc}.platform must be one of {', '.join(sorted(_PLATFORMS))}")
             if not isinstance(target_python, str) or not _PYTHON.fullmatch(target_python):
                 errors.append(f"{target_loc}.python must use a major.minor version such as 3.11")
-            pair = (target_platform, target_python)
-            if pair in seen_matrix:
-                errors.append(f"{target_loc} duplicates a tested platform/Python pair")
-            seen_matrix.add(pair)
+            if isinstance(target_platform, str) and isinstance(target_python, str) and _PYTHON.fullmatch(target_python):
+                pair = (target_platform, target_python)
+                if pair in seen_matrix:
+                    errors.append(f"{target_loc} duplicates a tested platform/Python pair")
+                seen_matrix.add(pair)
 
         evidence = _record(
             suite.get("evidence"),
@@ -271,9 +285,17 @@ def validate_catalog(data: Any) -> dict[str, Any]:
         if evidence is not None:
             if evidence.get("kind") != "github-actions":
                 errors.append(f"{loc}.evidence.kind must be 'github-actions'")
-            if not isinstance(evidence.get("pull_request"), int) or evidence.get("pull_request", 0) <= 0:
+            if (
+                not isinstance(evidence.get("pull_request"), int)
+                or isinstance(evidence.get("pull_request"), bool)
+                or evidence.get("pull_request", 0) <= 0
+            ):
                 errors.append(f"{loc}.evidence.pull_request must be a positive integer")
-            if not isinstance(evidence.get("run_id"), int) or evidence.get("run_id", 0) <= 0:
+            if (
+                not isinstance(evidence.get("run_id"), int)
+                or isinstance(evidence.get("run_id"), bool)
+                or evidence.get("run_id", 0) <= 0
+            ):
                 errors.append(f"{loc}.evidence.run_id must be a positive integer")
             tested_commit = evidence.get("tested_commit")
             if not isinstance(tested_commit, str) or not _COMMIT.fullmatch(tested_commit):
