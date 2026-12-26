@@ -359,7 +359,7 @@ class OperationRegistry:
             "error_code": operation["error_code"],
         }
         if operation["phase"] in {"awaiting_install", "installing", "complete"} and operation["preview"] is not None:
-            snapshot["preview"] = operation["preview"]
+            snapshot["preview"] = json.loads(json.dumps(operation["preview"], ensure_ascii=False))
             snapshot["preview_digest"] = operation["preview_digest"]
         return snapshot
 
