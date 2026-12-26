@@ -13,6 +13,7 @@ from typing import Any
 from . import __version__
 from .catalog import catalog_report, load_catalog
 from .layout import ManagedLayout
+from .operations import OperationError, OperationRegistry
 from .planning import build_install_plan
 
 
@@ -34,6 +35,7 @@ _CONTENT_SECURITY_POLICY = (
     "form-action 'none'; "
     "frame-ancestors 'none'"
 )
+_MAX_OPERATION_BODY_BYTES = 2 * 1024 * 1024
 
 
 class _ManagerUiHandler(BaseHTTPRequestHandler):
@@ -131,6 +133,7 @@ class _ManagerUiHandler(BaseHTTPRequestHandler):
                 "read_only": True,
                 "bind": "127.0.0.1",
                 "available_views": ["catalog", "layout"],
+                "available_actions": ["acquire_pinned_sources", "install_verified_sources"],
             })
             return
 
@@ -207,6 +210,16 @@ class _ManagerUiHandler(BaseHTTPRequestHandler):
             self._send_json(200, plan)
             return
 
+        if parsed.path.startswith("/api/operations/"):
+            operation_id = parsed.path.removeprefix("/api/operations/")
+            try:
+                snapshot = self.server.operations.get(operation_id)
+            except OperationError as exc:
+                self._send_json(exc.status, {"error": exc.code, "message": str(exc)})
+                return
+            self._send_json(200, snapshot)
+            return
+
         if parsed.path == "/api/layout":
             values = parse_qs(parsed.query, keep_blank_values=True).get("root", [])
             if len(values) != 1 or not values[0] or len(values[0]) > 4096:
@@ -243,12 +256,58 @@ class _ManagerUiHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"error": "not_found"})
 
+    def do_POST(self) -> None:
+        if len(self.path) > 8192:
+            self._send_json(414, {"error": "request_too_long"})
+            return
+        if not self._valid_host() or not self._valid_origin() or not self._valid_session():
+            return
+        parsed = urlsplit(self.path)
+        if parsed.query or parsed.path not in {"/api/operations/acquire", "/api/operations/install"}:
+            self._send_json(404, {"error": "not_found"})
+            return
+        if self.headers.get_content_type() != "application/json":
+            self._send_json(415, {"error": "json_required", "message": "Send the confirmed operation as JSON."})
+            return
+        raw_length = self.headers.get("Content-Length", "")
+        if not raw_length.isdecimal():
+            self._send_json(411, {"error": "content_length_required"})
+            return
+        length = int(raw_length)
+        if length <= 0 or length > _MAX_OPERATION_BODY_BYTES:
+            self._send_json(413, {"error": "request_body_too_large"})
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"error": "invalid_json", "message": "The operation request must be valid JSON."})
+            return
+        if not isinstance(payload, dict):
+            self._send_json(400, {"error": "invalid_operation_request"})
+            return
+        try:
+            if parsed.path == "/api/operations/acquire":
+                if set(payload) != {"operation_id", "plan", "confirm"}:
+                    raise OperationError("invalid_operation_request", "Review the plan and confirm source acquisition.")
+                if payload["confirm"] is not True:
+                    raise OperationError("confirmation_required", "Check the source-acquisition confirmation before continuing.")
+                snapshot = self.server.operations.start_acquisition(payload["operation_id"], payload["plan"])
+            else:
+                if set(payload) != {"operation_id", "preview_digest", "confirm"}:
+                    raise OperationError("invalid_operation_request", "Review the install preview and confirm installation.")
+                if payload["confirm"] is not True:
+                    raise OperationError("confirmation_required", "Check the install confirmation after reviewing its effects.")
+                snapshot = self.server.operations.start_install(payload["operation_id"], payload["preview_digest"])
+        except OperationError as exc:
+            self._send_json(exc.status, {"error": exc.code, "message": str(exc)})
+            return
+        self._send_json(202, snapshot)
+
     def _method_not_allowed(self) -> None:
         if self._valid_host():
-            self._send_json(405, {"error": "method_not_allowed", "message": "This slice exposes read-only GET routes."},
-                            extra_headers={"Allow": "GET"})
+            self._send_json(405, {"error": "method_not_allowed", "message": "This route does not accept that method."},
+                            extra_headers={"Allow": "GET, POST"})
 
-    do_POST = _method_not_allowed
     do_PUT = _method_not_allowed
     do_PATCH = _method_not_allowed
     do_DELETE = _method_not_allowed
@@ -268,6 +327,7 @@ class _ManagerUiServer(ThreadingHTTPServer):
 
     def __init__(self, port: int):
         self.session_token = secrets.token_urlsafe(32)
+        self.operations = OperationRegistry()
         super().__init__(("127.0.0.1", port), _ManagerUiHandler)
 
     @property
