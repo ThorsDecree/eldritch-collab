@@ -133,6 +133,8 @@ def validate_catalog(data: Any) -> dict[str, Any]:
     if not isinstance(suites_raw, list):
         errors.append("catalog.suites must be an array")
         suites_raw = []
+    elif not suites_raw:
+        errors.append("catalog.suites must contain at least one suite")
     suite_ids: set[str] = set()
     suite_summaries: list[dict[str, Any]] = []
     for suite_index, raw_suite in enumerate(suites_raw):
@@ -224,6 +226,7 @@ def validate_catalog(data: Any) -> dict[str, Any]:
             errors.append(f"{loc}.environments must be an array")
             environments_raw = []
         environment_ids_seen: set[str] = set()
+        environment_members: dict[str, set[str]] = {}
         for env_index, raw_environment in enumerate(environments_raw):
             env_loc = f"{loc}.environments[{env_index}]"
             environment = _record(raw_environment, env_loc, {"id", "path", "component_ids"}, set(), errors)
@@ -248,10 +251,19 @@ def validate_catalog(data: Any) -> dict[str, Any]:
                     seen_components.add(component_ref)
                     if component_ref not in component_ids:
                         errors.append(f"{env_loc}.component_ids references unknown component '{component_ref}'")
+            if env_id is not None:
+                environment_members[env_id] = seen_components
         for component, component_id in component_rows:
             for env_id in component.get("environment_ids", []):
+                component_loc = f"{loc}.components[{component.get('id', '?')}].environment_ids"
                 if isinstance(env_id, str) and env_id not in environment_ids_seen:
-                    errors.append(f"{loc}.components[{component.get('id', '?')}].environment_ids references unknown environment '{env_id}'")
+                    errors.append(f"{component_loc} references unknown environment '{env_id}'")
+                elif (
+                    isinstance(env_id, str)
+                    and component_id is not None
+                    and component_id not in environment_members.get(env_id, set())
+                ):
+                    errors.append(f"{component_loc} does not match the environment's component_ids for '{env_id}'")
 
         matrix = suite.get("tested_matrix")
         if not isinstance(matrix, list) or not matrix:
