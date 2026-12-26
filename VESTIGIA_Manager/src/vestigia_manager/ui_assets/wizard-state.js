@@ -54,6 +54,14 @@
     return Boolean(state.plan && state.planKey === planKey(state));
   }
 
+  function canAdvance(state) {
+    if (state.step === 0) return true;
+    if (state.step === 1) return typeof state.root === "string" && state.root.trim().length > 0;
+    if (state.step === 2) return typeof state.suiteId === "string" && state.suiteId.trim().length > 0;
+    if (state.step === 3) return isPlanCurrent(state);
+    return false;
+  }
+
   function canExportPlan(state) {
     if (!isPlanCurrent(state)) return false;
     const plan = state.plan;
@@ -74,7 +82,8 @@
     setInput,
     acceptPlan,
     isPlanCurrent,
-    canExportPlan
+    canExportPlan,
+    canAdvance
   });
 
   if (typeof module === "object" && module.exports) {
