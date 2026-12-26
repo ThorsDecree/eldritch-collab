@@ -76,6 +76,14 @@ def test_catalog_rejects_malformed_matrix_types_without_crashing() -> None:
         validate_catalog(invalid)
 
 
+def test_catalog_reports_malformed_component_environment_ids_without_crashing() -> None:
+    catalog, _origin = load_catalog()
+    invalid = copy.deepcopy(catalog)
+    invalid["suites"][0]["components"][0]["environment_ids"] = None
+
+    with pytest.raises(CatalogValidationError, match="environment_ids must be a non-empty array"):
+        validate_catalog(invalid)
+
 def test_unknown_suite_error_lists_available_suite_ids() -> None:
     catalog, _origin = load_catalog()
 
