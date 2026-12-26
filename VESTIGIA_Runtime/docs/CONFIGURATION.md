@@ -16,7 +16,6 @@ Add `--env-file "C:\path\to\runtime.env"` when the Home uses an explicit Runtime
 
 The regular `doctor` report also includes an MCP preflight summary alongside database and Home health.
 
-
 The short version:
 
 ```text
