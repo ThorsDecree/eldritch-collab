@@ -52,6 +52,13 @@ class PrepareEnvironmentTests(unittest.TestCase):
         self.assertIn("import keyring, vestigia_mcp.cli", probe)
         self.assertIn("is_relative_to(mcp_root / 'src')", probe)
 
+    def test_standalone_mcp_probe_checks_console_entry_point(self) -> None:
+        probe = prepare_environment._mcp_probe(
+            Path("/suite/Runtime"), Path("/suite/MCP_Server")
+        )
+        self.assertIn("vestigia-mcp.exe", probe)
+        self.assertIn("assert script.is_file()", probe)
+
     def test_project_metadata_change_invalidates_preparation_fingerprint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
