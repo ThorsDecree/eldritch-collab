@@ -241,6 +241,52 @@ def test_release_digest_mismatch_is_rejected_and_partial_file_removed(monkeypatc
     assert not archive_path.exists()
 
 
+
+def test_release_redirect_away_from_https_is_rejected(monkeypatch, tmp_path) -> None:
+    class RedirectResponse(_Response):
+        def geturl(self) -> str:
+            return "http://example.com/release.zip"
+
+    monkeypatch.setattr(
+        acquisition.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: RedirectResponse(b"payload"),
+    )
+
+    with pytest.raises(acquisition.AcquisitionError, match="unsafe URL"):
+        acquisition._download_release("https://example.com/release.zip", "0" * 64, tmp_path / "release.zip")
+
+
+def test_acquire_cli_requires_confirmation_unless_yes_is_supplied(monkeypatch, tmp_path) -> None:
+    from vestigia_manager.cli import _acquire, build_parser
+
+    root = tmp_path / "install"
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(
+        json.dumps({
+            "candidate_sources": {
+                "suite_id": "test-suite",
+                "components": [{
+                    "id": "runtime",
+                    "version": "1.2.3",
+                    "source_kind": "git-commit",
+                    "repository": _REPOSITORY,
+                    "commit": _COMMIT,
+                }],
+            },
+        }),
+        encoding="utf-8",
+    )
+    args = build_parser().parse_args([
+        "install", "acquire", "--root", str(root), "--plan", str(plan_path)
+    ])
+    monkeypatch.setattr("builtins.input", lambda _prompt: "no")
+    monkeypatch.setattr(acquisition, "acquire_plan", lambda *_args: pytest.fail("cancelled acquisition ran"))
+
+    assert _acquire(args) == 1
+    assert not root.exists()
+
+
 def test_failed_version_verification_leaves_a_failure_receipt(monkeypatch, tmp_path) -> None:
     catalog = _catalog()
     validate_catalog(catalog)
