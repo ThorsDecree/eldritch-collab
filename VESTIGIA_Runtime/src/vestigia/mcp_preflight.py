@@ -96,6 +96,7 @@ def build_mcp_preflight(config: Any) -> dict[str, Any]:
         ))
 
     base = {
+        "schema_version": "vestigia.mcp-preflight.v0.1",
         "runtime_interpreter": {"path": str(Path(sys.executable).resolve())},
         "resident_binding": {
             "status": "valid" if identity_valid else "invalid",
