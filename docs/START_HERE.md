@@ -20,6 +20,8 @@ A Home folder name is not necessarily its stable resident ID. Keep Homes and the
 
 ## I want to connect a Runtime to MCP
 
+See the [Composable deployment recipes](OPERATION_WELCOME_HOME_1C.2_DEPLOYMENT_RECIPES.md) for configuration ownership, sample profiles, and the difference between Runtime Archive context and MCP deployment tools.
+
 First decide whether you need a private local Runtime-to-MCP connection or the Windows suite pilot launcher:
 
 - For a Runtime's private stdio connection, follow the [Runtime MCP Archive client guide](../VESTIGIA_Runtime/docs/MCP_ARCHIVE_CLIENT.md) and [suite configuration guide](OPERATION_WELCOME_HOME_1A_CONFIGURATION.md). This route requires the MCP package in the Runtime's Python environment and an explicit deployment profile with its required absolute paths and deployment ID. Configure the exact resident binding when Mailroom is enabled. A tunnel is not required for this local stdio route.
@@ -48,5 +50,6 @@ Use the [VESTIGIA Updater guide](../VESTIGIA_Updater/README.md). Preview first, 
 - [Operation Welcome Home roadmap](../WELCOME_HOME_ROADMAP.md)
 - [Phase 0.1 inventory](OPERATION_WELCOME_HOME_INVENTORY.md)
 - [Phase 1A configuration and environment preparation](OPERATION_WELCOME_HOME_1A_CONFIGURATION.md)
+- [Composable deployment recipes](OPERATION_WELCOME_HOME_1C.2_DEPLOYMENT_RECIPES.md)
 
 Keep credentials out of Git. If instructions for two revisions differ, follow the documentation shipped with the component revision you actually installed.
