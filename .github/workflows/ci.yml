@@ -256,6 +256,17 @@ jobs:
       - name: Run Manager tests
         run: python -m pytest -q
 
+      - name: Set up Node for Manager UI state tests
+        if: matrix.os == 'ubuntu-latest' && matrix.python_version == '3.11'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Test Manager UI state and export gating
+        if: matrix.os == 'ubuntu-latest' && matrix.python_version == '3.11'
+        run: node --test tests/ui_state.test.cjs
+
       - name: Build package
         run: |
           python -m pip install build
@@ -267,4 +278,4 @@ jobs:
           python -m vestigia_manager --version
           python -m vestigia_manager catalog list --format json
           python -m vestigia_manager ui --help
-          python -c "from importlib.resources import files; assets=files('vestigia_manager').joinpath('ui_assets'); assert all(assets.joinpath(name).is_file() for name in ('index.html', 'app.js', 'styles.css'))"
+          python -c "from importlib.resources import files; assets=files('vestigia_manager').joinpath('ui_assets'); assert all(assets.joinpath(name).is_file() for name in ('index.html', 'app.js', 'styles.css', 'wizard-state.js'))"
