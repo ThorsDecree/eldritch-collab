@@ -1,6 +1,6 @@
 # VESTIGIA Manager
 
-The Manager is the shared local management core for the eventual guided installer and graphical interface. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a added an offline, versioned suite catalog; Slice 2A.3b now acquires pinned sources and stages verified projects.
+The Manager is the shared local management core for the eventual guided installer and graphical interface. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a added an offline, versioned suite catalog; Slice 2A.3b added pinned source acquisition and staging; Slice 2A.3c adds verified fresh installation and software-only manifest commit.
 
 ## Current scope
 
@@ -11,9 +11,10 @@ The Manager is the shared local management core for the eventual guided installe
 - \`vestigia-manager install plan --root PATH --suite SUITE_ID [--format text|json]\` resolves an explicitly selected suite from the bundled catalog. The operator may use \`--catalog PATH\` to select a different local catalog.
 - \`vestigia-manager install plan --root PATH --candidate-manifest PATH\` remains available for an explicit manifest override; compatibility is left unverified unless a catalog suite is selected.
 - **vestigia-manager install acquire --root PATH --plan install-plan.json** revalidates a ready suite plan, fetches pinned sources, and stages verified Python projects inside a new recovery transaction. It displays the network/filesystem effects and asks the operator to type ACQUIRE; **--yes** is available for an explicitly confirmed automation path.
+- **vestigia-manager install apply --root PATH --receipt acquisition.json** revalidates a staged transaction, installs the pinned Runtime + MCP pair, checks both environments, and writes the software-only manifest last. It displays the exact source pins and asks the operator to type INSTALL; **--yes** is available for an explicitly confirmed automation path.
 - \`python -m vestigia_manager\` works after installing the package. For local development, run \`python -m pip install -e .\` from this directory.
 
-This is not yet a complete installer. The acquisition command fetches and stages a selected suite but does not create virtual environments, install packages, write the installation manifest or configuration, create or adopt Homes, enroll accounts, start processes, or repair/update installations. The bundled catalog contains one development snapshot, not a stable release. Its exact commit and Runtime/MCP versions come from the reviewed source tree; its compatibility evidence covers only Windows with Python 3.11 and 3.14. Other platform/Python combinations remain blocked until the catalog records tested evidence. Free space is measured, but no artifact-size estimate is claimed.
+This is not yet a complete guided installer. The bundled catalog contains one development snapshot, not a stable release. Its exact commit and Runtime/MCP versions come from the reviewed source tree; its compatibility evidence covers only Windows with Python 3.11 and 3.14. Other platform/Python combinations remain blocked until the catalog records tested evidence. Free space is measured, but no artifact-size estimate is claimed.
 
 ## Managed layout
 
@@ -84,7 +85,19 @@ Git sources are fetched at the exact full commit and exported without checking o
 
 Sources shared by several components are fetched and extracted once. The transaction stores the saved plan, source archives, source snapshots, verified component copies and acquisition.json under Recovery/transactions/<transaction-id>/. The receipt schema is at ../docs/operation-welcome-home/acquisition-receipt.v0.1.schema.json. A failed run keeps its transaction and failure receipt for inspection; rerunning creates a new transaction.
 
-Staging is deliberately not installation. It does not prepare environments, run pip, write Config/installation.json, change Homes or data, or launch processes. Environment creation and manifest commit belong to later slices. Git archives containing links or special files are refused, and repository submodules or Git LFS payloads are not materialized by this slice.
+Staging is deliberately not installation. It does not prepare environments, run pip, write Config/installation.json, change Homes or data, or launch processes. Git archives containing links or special files are refused, and repository submodules or Git LFS payloads are not materialized by this slice.
+
+## Verified fresh installation
+
+Apply only the acquisition receipt shown by the previous command:
+
+~~~powershell
+vestigia-manager install apply --root "C:\VESTIGIA" --receipt "C:\VESTIGIA\Recovery\transactions\txn-...\acquisition.json"
+~~~
+
+Before applying, the Manager rechecks the selected catalog, immutable source pins, source archive digests, staged project metadata and staged/source tree digests. The target must still contain only its Recovery workspace; newly appeared paths are preserved and cause a stop. The preview names every component source and the operation asks for INSTALL before network access or package installation. Applying executes the pinned Runtime environment-preparation helper with the selected Manager Python, which creates the declared Runtime and house-MCP environments and installs the packages and dependencies. The Manager then runs dependency, import-origin and CLI checks in both environments.
+
+Only after all checks pass does the Manager validate and atomically publish Config/installation.json. The manifest records source pins, selected package extras, managed paths and environments; Homes, deployments, credentials and Runtime instances remain empty. A transaction-local installation-receipt.json records steps and bounded diagnostics. Failed work is retained for review and is not automatically rolled back in this slice; use the receipt and Recovery workspace for inspection. Interrupted-work recovery and rollback acceptance are 2A.3d.
 
 ## Manifest validation
 
@@ -101,7 +114,7 @@ The CLI never prints environment variables, credentials, provider settings, or m
 
 ## Next slices
 
-- 2A.3c prepares environments, installs, and verifies components.
-- 2A.3d handles recovery and acceptance tests.
+- 2A.3c installs and verifies the catalogued Runtime + MCP suite, then commits the software-only manifest.
+- 2A.3d handles interrupted-work recovery, rollback behavior, repeat runs, conflicts, and acceptance tests.
 - 2A.4 builds a friendly interface over the same management functions.
 - 2A.5 performs clean-machine and operator acceptance, including Windows.

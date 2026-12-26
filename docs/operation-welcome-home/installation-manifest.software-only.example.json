@@ -15,7 +15,11 @@
       "install_path": {
         "kind": "managed",
         "path": "Runtime"
-      }
+      },
+      "extras": [
+        "web-ui",
+        "mcp-context"
+      ]
     },
     {
       "id": "mcp-server",
@@ -29,7 +33,8 @@
       "install_path": {
         "kind": "managed",
         "path": "MCP_Server"
-      }
+      },
+      "extras": []
     }
   ],
   "environments": [

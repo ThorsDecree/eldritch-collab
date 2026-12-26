@@ -1,6 +1,6 @@
 # Operation Welcome Home — suite installation and ergonomics roadmap
 
-**Status:** Phase 0 and Phase 1 slices through 1C.3 and Slices 2A.1–2A.3a are merged to `main`; Slice 2A.3b is in progress on [issue #201](https://github.com/ThorsDecree/eldritch-collab/issues/201). Clean-machine Windows and independent operator acceptance remain outstanding.  
+**Status:** Phase 0 and Phase 1 slices through 1C.3 and Slices 2A.1–2A.3b are merged to `main`; Slice 2A.3c is in progress on [issue #202](https://github.com/ThorsDecree/eldritch-collab/issues/202). Clean-machine Windows and independent operator acceptance remain outstanding.  
 **Scope:** Runtime, MCP Server, optional modules, and operator lifecycle tooling.  
 **Relationship to [repository roadmap](ROADMAP.md):** cross-component operational confidence and distribution track, not a change to component release numbering or the resident capability contract.
 
@@ -121,4 +121,4 @@ Every phase is planned. Open and discuss a focused issue before its implementati
 
 No forced cloud account, centralized hosting, always-on admin service, wholesale installer rewrite before inventory, automatic mail sending/read-state mutation, default public exposure, unreviewed provider enrollment, hardcoded resident/machine paths, or weakening resident-level authority. This track does not promise hardened inter-process isolation under a shared OS account, solve global identity questions, or supersede the Workbench/Plurality roadmaps.
 
-**Next action:** Finish and review 2A.3b source acquisition and transaction-scoped staging. Keep the development snapshot distinct from stable release claims; keep artifact-size uncertainty explicit; and preserve Homes, Archives, credentials and existing software. Follow with 2A.3c environment preparation and installation. Use the [symptom-led troubleshooting guide](docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md) for safe local checks; component CI does not substitute for field acceptance.
+**Next action:** Finish and review 2A.3c's confirmed environment preparation, package verification and software-only manifest commit. Keep the development snapshot distinct from stable release claims; keep artifact-size uncertainty explicit; and preserve Homes, Archives, credentials and existing software. Follow with 2A.3d interrupted-work recovery and synthetic acceptance. Use the [symptom-led troubleshooting guide](docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md) for safe local checks; component CI does not substitute for field acceptance.

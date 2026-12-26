@@ -349,6 +349,16 @@
         },
         "install_path": {
           "$ref": "#/$defs/managed_path"
+        },
+        "extras": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "description": "Selected PEP 621 package extras for this component."
         }
       }
     }
