@@ -93,15 +93,15 @@ def _archive(path: Path) -> None:
     runtime.mkdir(parents=True)
     mcp.mkdir(parents=True)
     (runtime / "pyproject.toml").write_text(
-        '[project]\\nname = "vestigia-runtime"\\nversion = "1.2.3"\\n',
+        '[project]\nname = "vestigia-runtime"\nversion = "1.2.3"\n',
         encoding="utf-8",
     )
     (runtime / "src.txt").write_text("runtime fixture", encoding="utf-8")
     helper = runtime / "tools" / "prepare_environment.py"
     helper.parent.mkdir()
-    helper.write_text("raise SystemExit('the test must mock this helper')\\n", encoding="utf-8")
+    helper.write_text("raise SystemExit('the test must mock this helper')\n", encoding="utf-8")
     (mcp / "pyproject.toml").write_text(
-        '[project]\\nname = "vestigia-mcp-server"\\nversion = "1.2.3"\\n',
+        '[project]\nname = "vestigia-mcp-server"\nversion = "1.2.3"\n',
         encoding="utf-8",
     )
     (mcp / "src.txt").write_text("MCP fixture", encoding="utf-8")
