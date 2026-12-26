@@ -185,6 +185,31 @@ def test_missing_mcp_dependency_fails_preflight(monkeypatch, tmp_path: Path) -> 
     )
 
 
+def test_state_inside_archive_and_invalid_bell_settings_are_reported(
+    monkeypatch, tmp_path: Path
+) -> None:
+    profile = tmp_path / "liora.env"
+    profile.write_text("# synthetic profile\\n", encoding="utf-8")
+    archive = tmp_path / "Archive"
+    archive.mkdir()
+    environment = _valid_profile(tmp_path)
+    environment["VESTIGIA_MCP_STATE_DIR"] = str(archive / "state")
+    monkeypatch.setattr(mcp_preflight, "_load_profile", lambda path: environment)
+    _healthy_dependencies(monkeypatch)
+    config = _config(
+        profile,
+        **{
+            "context_sources.mcp_archive.mail_bells_enabled": 1,
+            "context_sources.mcp_archive.mail_bell_account": "liora-test",
+        },
+    )
+
+    report = mcp_preflight.build_mcp_preflight(config)
+
+    codes = {item["code"] for item in report["issues"]}
+    assert {"state_inside_archive", "mail_bell_setting_invalid"} <= codes
+
+
 def test_dependency_check_failure_is_actionable(monkeypatch, tmp_path: Path) -> None:
     profile = tmp_path / "liora.env"
     profile.write_text("# synthetic profile\n", encoding="utf-8")
