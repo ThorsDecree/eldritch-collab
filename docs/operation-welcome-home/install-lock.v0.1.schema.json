@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ThorsDecree/eldritch-collab/blob/main/docs/operation-welcome-home/install-lock.v0.1.schema.json",
+  "title": "VESTIGIA Manager installation lock v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "transaction_id",
+    "token",
+    "hostname",
+    "pid",
+    "started_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "vestigia.install-lock.v0.1"
+    },
+    "transaction_id": {
+      "type": "string",
+      "pattern": "^txn-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$"
+    },
+    "token": {
+      "type": "string",
+      "minLength": 1
+    },
+    "hostname": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pid": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}
