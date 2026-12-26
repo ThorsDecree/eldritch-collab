@@ -174,7 +174,7 @@ def validate_catalog(data: Any) -> dict[str, Any]:
             component = _record(
                 raw_component,
                 component_loc,
-                {"id", "kind", "version", "source", "project_path", "install_path", "environment_ids", "extras"},
+                {"id", "kind", "version", "source", "project_path", "install_path", "environment_ids", "extras", "install_method"},
                 set(),
                 errors,
             )
@@ -207,6 +207,8 @@ def validate_catalog(data: Any) -> dict[str, Any]:
                     if validated_env_id in seen_envs:
                         errors.append(f"{component_loc}.environment_ids contains a duplicate")
                     seen_envs.add(validated_env_id)
+            if component.get("install_method") != "python-package":
+                errors.append(f"{component_loc}.install_method must be 'python-package'")
             extras = component.get("extras")
             if not isinstance(extras, list) or any(
                 not isinstance(item, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", item)
