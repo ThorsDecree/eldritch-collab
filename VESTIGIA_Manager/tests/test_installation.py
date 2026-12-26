@@ -96,6 +96,7 @@ def _archive(path: Path) -> None:
         '[project]\\nname = "vestigia-runtime"\\nversion = "1.2.3"\\n',
         encoding="utf-8",
     )
+    (runtime / "src.txt").write_text("runtime fixture", encoding="utf-8")
     helper = runtime / "tools" / "prepare_environment.py"
     helper.parent.mkdir()
     helper.write_text("raise SystemExit('the test must mock this helper')\\n", encoding="utf-8")
@@ -103,6 +104,7 @@ def _archive(path: Path) -> None:
         '[project]\\nname = "vestigia-mcp-server"\\nversion = "1.2.3"\\n',
         encoding="utf-8",
     )
+    (mcp / "src.txt").write_text("MCP fixture", encoding="utf-8")
     with tarfile.open(path, "w") as bundle:
         bundle.add(runtime, arcname="VESTIGIA_Runtime")
         bundle.add(mcp, arcname="VESTIGIA_MCP_Server")
