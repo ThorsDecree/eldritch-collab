@@ -23,6 +23,7 @@ def test_bundled_catalog_is_versioned_pinned_and_reviewable() -> None:
     assert suite["channel"] == "development"
     assert {item["version"] for item in suite["components"]} == {"0.8.0.dev0", "0.10.0.dev0"}
     assert all(item["source"]["commit"] == suite["evidence"]["tested_commit"] for item in suite["components"])
+    assert {item["install_method"] for item in suite["components"]} == {"python-package"}
     assert suite["estimated_install_bytes"] is None
 
 
