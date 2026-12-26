@@ -107,6 +107,8 @@ def _runtime_probe(runtime_root: Path, mcp_root: Path | None, *, discord: bool) 
                     "from mcp import Client, StdioServerParameters",
                     "import keyring, vestigia_mcp.cli",
                     "assert Path(vestigia_mcp.cli.__file__).resolve().is_relative_to(mcp_root / 'src')",
+            "script = Path(sys.executable).parent / ('vestigia-mcp.exe' if sys.platform == 'win32' else 'vestigia-mcp')",
+            "assert script.is_file()",
                 )
                 if mcp_root is not None
                 else ()
