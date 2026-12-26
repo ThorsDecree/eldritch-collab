@@ -240,11 +240,11 @@
         "evidence": {
           "type": "object",
           "additionalProperties": false,
+          "description": "Git-pinned suites require tested_commit matching their source commit. Release-only suites use their artifact SHA-256 pins and may omit tested_commit.",
           "required": [
             "kind",
             "pull_request",
             "run_id",
-            "tested_commit",
             "summary"
           ],
           "properties": {

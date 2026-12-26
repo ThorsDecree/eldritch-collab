@@ -84,6 +84,33 @@ def test_catalog_reports_malformed_component_environment_ids_without_crashing() 
     with pytest.raises(CatalogValidationError, match="environment_ids must be a non-empty array"):
         validate_catalog(invalid)
 
+
+def test_catalog_accepts_release_only_suite_evidence_without_git_commit() -> None:
+    catalog, _origin = load_catalog()
+    release_catalog = copy.deepcopy(catalog)
+    suite = release_catalog["suites"][0]
+    suite["evidence"].pop("tested_commit")
+    for component in suite["components"]:
+        component["source"] = {
+            "kind": "release",
+            "url": "https://example.com/releases/component.zip",
+            "sha256": "c" * 64,
+        }
+
+    summary = validate_catalog(release_catalog)
+
+    assert summary["valid"] is True
+
+
+def test_catalog_requires_matching_evidence_for_git_pinned_suite() -> None:
+    catalog, _origin = load_catalog()
+    invalid = copy.deepcopy(catalog)
+    invalid["suites"][0]["evidence"].pop("tested_commit")
+
+    with pytest.raises(CatalogValidationError, match="tested_commit is required"):
+        validate_catalog(invalid)
+
+
 def test_unknown_suite_error_lists_available_suite_ids() -> None:
     catalog, _origin = load_catalog()
 

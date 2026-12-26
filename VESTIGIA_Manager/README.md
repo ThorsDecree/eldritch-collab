@@ -1,6 +1,6 @@
 # VESTIGIA Manager
 
-The Manager is the shared local management core for the eventual guided installer and graphical interface. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a adds an offline, versioned suite catalog for deterministic source and compatibility resolution.
+The Manager is the shared local management core for the eventual guided installer and graphical interface. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a added an offline, versioned suite catalog; Slice 2A.3b now acquires pinned sources and stages verified projects.
 
 ## Current scope
 
@@ -10,10 +10,10 @@ The Manager is the shared local management core for the eventual guided installe
 - \`vestigia-manager catalog list [--format text|json]\` lists the bundled suite catalog. \`catalog validate PATH\` validates an operator-selected local catalog.
 - \`vestigia-manager install plan --root PATH --suite SUITE_ID [--format text|json]\` resolves an explicitly selected suite from the bundled catalog. The operator may use \`--catalog PATH\` to select a different local catalog.
 - \`vestigia-manager install plan --root PATH --candidate-manifest PATH\` remains available for an explicit manifest override; compatibility is left unverified unless a catalog suite is selected.
-- \`vestigia-manager manifest validate PATH [--root PATH]\` checks a v0.1 installation manifest and its managed-path boundary without changing files.
+- **vestigia-manager install acquire --root PATH --plan install-plan.json** revalidates a ready suite plan, fetches pinned sources, and stages verified Python projects inside a new recovery transaction. It displays the network/filesystem effects and asks the operator to type ACQUIRE; **--yes** is available for an explicitly confirmed automation path.
 - \`python -m vestigia_manager\` works after installing the package. For local development, run \`python -m pip install -e .\` from this directory.
 
-This is not yet an installer. It does not fetch component sources, create directories or environments, create or adopt Homes, write configuration, enroll accounts, start processes, or repair/update installations. The bundled catalog contains one development snapshot, not a stable release. Its exact commit and Runtime/MCP versions come from the reviewed source tree; its compatibility evidence covers only Windows with Python 3.11 and 3.14. Other platform/Python combinations remain blocked until the catalog records tested evidence. Free space is measured, but no artifact-size estimate is claimed.
+This is not yet a complete installer. The acquisition command fetches and stages a selected suite but does not create virtual environments, install packages, write the installation manifest or configuration, create or adopt Homes, enroll accounts, start processes, or repair/update installations. The bundled catalog contains one development snapshot, not a stable release. Its exact commit and Runtime/MCP versions come from the reviewed source tree; its compatibility evidence covers only Windows with Python 3.11 and 3.14. Other platform/Python combinations remain blocked until the catalog records tested evidence. Free space is measured, but no artifact-size estimate is claimed.
 
 ## Managed layout
 
@@ -39,7 +39,7 @@ The operator chooses the root. The Manager owns these locations beneath it:
   Start VESTIGIA.cmd
 \`\`\`
 
-The layout, discovery, catalog, and plan commands are descriptive and read-only. No entry is created by these slices. Discovery lists only top-level entry names and types; it does not read unknown file contents.
+The layout, discovery, catalog, and plan commands are descriptive and read-only. Source acquisition creates only its transaction workspace beneath Recovery/transactions. Discovery lists only top-level entry names and types; it does not read unknown file contents.
 
 ## Ownership boundary
 
@@ -69,6 +69,23 @@ Planning checks the host against catalogued test evidence. It reports the select
 
 These commands do not create directories, install packages, fetch sources, enroll credentials, start processes, or write a manifest. Populated roots are preserved and directed to future adoption/repair work.
 
+## Source acquisition and staging
+
+Create a JSON plan, then use that saved plan to acquire sources:
+
+~~~powershell
+vestigia-manager install plan --root "C:\VESTIGIA" --suite "development-a4ab618" --minimum-free-bytes 4294967296 --format json | Set-Content -Encoding utf8 ".\install-plan.json"
+vestigia-manager install acquire --root "C:\VESTIGIA" --plan ".\install-plan.json"
+~~~
+
+The free-space threshold is an operator decision, not an artifact-size claim. The current catalog does not estimate installation size, so acquisition refuses a plan without a threshold. Before network or staging work, the CLI states what it will fetch and write and asks for the exact word ACQUIRE; --yes records explicit confirmation for automation.
+
+Git sources are fetched at the exact full commit and exported without checking out a worktree. Release archives are downloaded over HTTPS, bounded to 1 GiB, and SHA-256 checked before extraction. Extraction accepts regular files and directories only, checks normalized paths against traversal, symlinks, special files, Windows device names and case/Unicode collisions, and caps expanded content at 2 GiB. Each Python project must contain a static PEP 621 name and a version matching the selected suite.
+
+Sources shared by several components are fetched and extracted once. The transaction stores the saved plan, source archives, source snapshots, verified component copies and acquisition.json under Recovery/transactions/<transaction-id>/. The receipt schema is at ../docs/operation-welcome-home/acquisition-receipt.v0.1.schema.json. A failed run keeps its transaction and failure receipt for inspection; rerunning creates a new transaction.
+
+Staging is deliberately not installation. It does not prepare environments, run pip, write Config/installation.json, change Homes or data, or launch processes. Environment creation and manifest commit belong to later slices. Git archives containing links or special files are refused, and repository submodules or Git LFS payloads are not materialized by this slice.
+
 ## Manifest validation
 
 The v0.1 contract and JSON Schema live in [the Welcome Home contract](../docs/OPERATION_WELCOME_HOME_CONTRACT.md). A redacted software-only example is at [installation-manifest.software-only.example.json](../docs/operation-welcome-home/installation-manifest.software-only.example.json).
@@ -84,7 +101,6 @@ The CLI never prints environment variables, credentials, provider settings, or m
 
 ## Next slices
 
-- 2A.3b builds the transaction engine and safe staging.
 - 2A.3c prepares environments, installs, and verifies components.
 - 2A.3d handles recovery and acceptance tests.
 - 2A.4 builds a friendly interface over the same management functions.

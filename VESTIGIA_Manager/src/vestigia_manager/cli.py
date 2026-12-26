@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .acquisition import acquire_plan
 from .catalog import catalog_report, load_catalog
 from .discovery import discover_host, format_discovery
 from .layout import LayoutError, ManagedLayout
@@ -60,6 +61,53 @@ def _install_plan(args: argparse.Namespace) -> int:
         minimum_free_bytes=args.minimum_free_bytes,
     )
     _print_document(plan, args.format, format_install_plan(plan))
+    return 0
+
+
+def _acquire(args: argparse.Namespace) -> int:
+    try:
+        plan = json.loads(args.plan.expanduser().read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("cannot read the selected install plan as JSON") from exc
+    if not isinstance(plan, dict):
+        raise ValueError("the selected file is not an install plan")
+    selected = plan.get("candidate_sources", {})
+    if not isinstance(selected, dict):
+        selected = {}
+    print("VESTIGIA Manager source acquisition")
+    print(f"Target root: {args.root.expanduser().resolve(strict=False)}")
+    print(f"Suite: {selected.get('suite_id', 'unverified')}")
+    print("Pinned components:")
+    for component in selected.get("components", []):
+        if not isinstance(component, dict):
+            continue
+        source_kind = component.get("source_kind")
+        if source_kind == "git-commit":
+            source_label = f"{component.get('repository')} at {component.get('commit')}"
+        elif source_kind == "release":
+            source_label = f"{component.get('url')} (SHA-256 {component.get('artifact_sha256')})"
+        else:
+            source_label = "unsupported source"
+        print(f"  {component.get('id')} {component.get('version')}: {source_label}")
+    print("Network: fetch the listed pinned Git commits or HTTPS release artifacts.")
+    print("Writes: a new transaction under Recovery/transactions with source snapshots, staged packages, plan, and receipt.")
+    print("Does not install packages, create environments, write installation configuration, or start services.")
+    if not args.yes:
+        try:
+            response = input("Type ACQUIRE to continue: ")
+        except EOFError:
+            response = ""
+        if response != "ACQUIRE":
+            print("Acquisition cancelled.")
+            return 1
+
+    receipt = acquire_plan(args.plan, args.root)
+    print(f"Acquisition status: {receipt['status']}")
+    print(f"Transaction: {receipt['transaction_id']}")
+    print(f"Receipt: {Path(receipt['transaction_path']) / 'acquisition.json'}")
+    for component in receipt["components"]:
+        print(f"  staged {component['id']} {component['version']} -> {component['staged_path']}")
+    print("No installation environments or running services were changed.")
     return 0
 
 
@@ -163,6 +211,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     plan.add_argument("--format", choices=("text", "json"), default="text")
     plan.set_defaults(handler=_install_plan)
+
+    acquire = install_commands.add_parser(
+        "acquire",
+        help="fetch and verify a selected suite into a new transaction staging area",
+    )
+    acquire.add_argument("--root", type=Path, required=True, help="operator-selected installation root")
+    acquire.add_argument("--plan", type=Path, required=True, help="saved JSON output from install plan --format json")
+    acquire.add_argument("--yes", action="store_true", help="confirm the displayed network and staging operation")
+    acquire.set_defaults(handler=_acquire)
 
     manifest = commands.add_parser("manifest", help="inspect the installation manifest")
     manifest_commands = manifest.add_subparsers(dest="manifest_command", required=True)
