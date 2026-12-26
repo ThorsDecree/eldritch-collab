@@ -10,7 +10,6 @@ The Manager is the shared local management core for the eventual guided installe
 - \`vestigia-manager catalog list [--format text|json]\` lists the bundled suite catalog. \`catalog validate PATH\` validates an operator-selected local catalog.
 - \`vestigia-manager install plan --root PATH --suite SUITE_ID [--format text|json]\` resolves an explicitly selected suite from the bundled catalog. The operator may use \`--catalog PATH\` to select a different local catalog.
 - \`vestigia-manager install plan --root PATH --candidate-manifest PATH\` remains available for an explicit manifest override; compatibility is left unverified unless a catalog suite is selected.
-- \vestigia-manager install plan --root PATH --candidate-manifest PATH\ remains available for an explicit manifest override; compatibility is left unverified unless a catalog suite is selected.
 - **vestigia-manager install acquire --root PATH --plan install-plan.json** revalidates a ready suite plan, fetches pinned sources, and stages verified Python projects inside a new recovery transaction. It displays the network/filesystem effects and asks the operator to type ACQUIRE; **--yes** is available for an explicitly confirmed automation path.
 - \`python -m vestigia_manager\` works after installing the package. For local development, run \`python -m pip install -e .\` from this directory.
 
