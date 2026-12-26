@@ -22,3 +22,4 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 vestigia_manager = ["py.typed"]
+"vestigia_manager.catalogs" = ["*.json"]
