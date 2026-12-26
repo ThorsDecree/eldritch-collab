@@ -16,7 +16,10 @@
           "environment_ids": [
             "runtime"
           ],
-          "extras": [],
+          "extras": [
+            "web-ui",
+            "mcp-context"
+          ],
           "source": {
             "kind": "git-commit",
             "repository": "https://github.com/ThorsDecree/eldritch-collab.git",
