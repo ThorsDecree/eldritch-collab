@@ -116,6 +116,8 @@ def test_operation_is_idempotent_and_requires_separate_install_confirmation(monk
     assert calls["acquire"] == 1
     assert ready["acquisition"]["sources"] == [{"kind": "git-commit", "status": "verified"}]
     assert ready["preview"]["suite_id"] == "test-suite"
+    ready["preview"]["suite_id"] = "changed-by-client"
+    assert registry.get(operation_id)["preview"]["suite_id"] == "test-suite"
 
     with pytest.raises(OperationError, match="install preview changed"):
         registry.start_install(operation_id, "0" * 64)
