@@ -1,6 +1,6 @@
 # Operation Welcome Home — suite installation and ergonomics roadmap
 
-**Status:** Phase 0 and Phase 1 slices through 1C.3 are merged to `main`; Slice 2A.1 is in progress. Clean-machine Windows and independent operator acceptance remain outstanding.  
+**Status:** Phase 0 and Phase 1 slices through 1C.3 are merged to `main`; Slice 2A.1 is merged and Slice 2A.2 is in progress on [issue #199](https://github.com/ThorsDecree/eldritch-collab/issues/199). Clean-machine Windows and independent operator acceptance remain outstanding.  
 **Scope:** Runtime, MCP Server, optional modules, and operator lifecycle tooling.  
 **Relationship to [repository roadmap](ROADMAP.md):** cross-component operational confidence and distribution track, not a change to component release numbering or the resident capability contract.
 
@@ -62,7 +62,7 @@ Every phase is planned. Open and discuss a focused issue before its implementati
 - **2A Fresh install:** Windows-first click-to-open bootstrap with one management core beneath CLI and future local graphical UI.
   - Manager implementation entry point: [VESTIGIA Manager foundation](VESTIGIA_Manager/README.md).
   - **2A.1 Manager foundation:** package, CLI entry point, standard managed layout, versioned manifest validation, explicit software/data/authority ownership, and a valid software-only state before Homes exist.
-  - **2A.2 Discovery and plan:** check Python, platform, disk space, paths, existing files, and component sources; show a no-change plan.
+  - **2A.2 Discovery and plan:** read-only host/platform, Python, Git, disk, path-permission, existing-root and conflict discovery; render human-readable and JSON installation plans from one shared model. Require explicit immutable candidate sources, report compatibility and artifact-size uncertainty, and do not fetch or invent pins. Tracked by [issue #199](https://github.com/ThorsDecree/eldritch-collab/issues/199).
   - **2A.3 Installation execution:** acquire pinned compatible sources, stage components, prepare environments, verify imports, write manifest, and preserve recovery evidence after interruption.
   - **2A.4 Guided installer interface:** build the friendly wizard over the same management core.
   - **2A.5 Fresh-install acceptance:** exercise clean installs, interruption, repeat runs, unavailable prerequisites, conflicts, Unicode/spaced paths, and Windows field acceptance.
@@ -118,4 +118,4 @@ Every phase is planned. Open and discuss a focused issue before its implementati
 
 No forced cloud account, centralized hosting, always-on admin service, wholesale installer rewrite before inventory, automatic mail sending/read-state mutation, default public exposure, unreviewed provider enrollment, hardcoded resident/machine paths, or weakening resident-level authority. This track does not promise hardened inter-process isolation under a shared OS account, solve global identity questions, or supersede the Workbench/Plurality roadmaps.
 
-**Next action:** Build 2A.1 against synthetic/software-only manifests. Keep clean-machine Windows and independent novice acceptance outstanding; complete those before applying installer execution to valuable installations. Use the [symptom-led troubleshooting guide](docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md) for safe local checks; component CI does not substitute for field acceptance.
+**Next action:** Finish 2A.2 discovery and planning against synthetic roots and explicit candidate manifests. Keep compatibility-catalog work, clean-machine Windows acceptance, and independent novice acceptance visible; do not apply installer execution to valuable installations before 2A.3 and its recovery checks are reviewed. Use the [symptom-led troubleshooting guide](docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md) for safe local checks; component CI does not substitute for field acceptance.
