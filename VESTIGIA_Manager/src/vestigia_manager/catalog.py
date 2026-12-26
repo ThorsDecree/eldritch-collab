@@ -315,17 +315,21 @@ def validate_catalog(data: Any) -> dict[str, Any]:
             ):
                 errors.append(f"{loc}.evidence.run_id must be a positive integer")
             tested_commit = evidence.get("tested_commit")
-            if not isinstance(tested_commit, str) or not _COMMIT.fullmatch(tested_commit):
-                errors.append(f"{loc}.evidence.tested_commit must be a full commit SHA")
+            if tested_commit is not None and (
+                not isinstance(tested_commit, str) or not _COMMIT.fullmatch(tested_commit)
+            ):
+                errors.append(f"{loc}.evidence.tested_commit must be a full commit SHA when present")
             _nonempty(evidence.get("summary"), f"{loc}.evidence.summary", errors)
-            sources = [
+            git_sources = [
                 component.get("source", {})
                 for component, _component_id in component_rows
                 if isinstance(component.get("source"), dict)
+                and component["source"].get("kind") == "git-commit"
             ]
-            if tested_commit and sources and any(
-                source.get("kind") != "git-commit" or source.get("commit") != tested_commit
-                for source in sources
+            if git_sources and tested_commit is None:
+                errors.append(f"{loc}.evidence.tested_commit is required for Git-pinned component sources")
+            if isinstance(tested_commit, str) and any(
+                source.get("commit") != tested_commit for source in git_sources
             ):
                 errors.append(f"{loc}.evidence.tested_commit must match every Git-pinned component source")
 
