@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:vestigia:installation-manifest:v0.1",
   "title": "VESTIGIA Installation Manifest v0.1",
-  "description": "Proposed local description of managed VESTIGIA components, environments, homes, deployments and module selections. It is not an authority or credential store.",
+  "description": "Versioned local description of managed VESTIGIA components, environments, homes, deployments and module selections. It is not an authority or credential store.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -24,7 +24,11 @@
       "$ref": "#/$defs/id"
     },
     "release_channel": {
-      "enum": ["stable", "preview", "development"]
+      "enum": [
+        "stable",
+        "preview",
+        "development"
+      ]
     },
     "components": {
       "type": "array",
@@ -41,7 +45,11 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "path", "component_ids"],
+        "required": [
+          "id",
+          "path",
+          "component_ids"
+        ],
         "properties": {
           "id": {
             "$ref": "#/$defs/id"
@@ -62,12 +70,14 @@
     },
     "homes": {
       "type": "array",
-      "minItems": 1,
       "uniqueItems": true,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "path"],
+        "required": [
+          "id",
+          "path"
+        ],
         "properties": {
           "id": {
             "$ref": "#/$defs/id"
@@ -88,7 +98,6 @@
     },
     "deployments": {
       "type": "array",
-      "minItems": 1,
       "uniqueItems": true,
       "items": {
         "type": "object",
@@ -107,7 +116,11 @@
             "$ref": "#/$defs/id"
           },
           "kind": {
-            "enum": ["private-stdio", "standalone-stdio", "shared-http"]
+            "enum": [
+              "private-stdio",
+              "standalone-stdio",
+              "shared-http"
+            ]
           },
           "component_id": {
             "$ref": "#/$defs/id"
@@ -129,7 +142,6 @@
     },
     "runtime_instances": {
       "type": "array",
-      "minItems": 1,
       "uniqueItems": true,
       "items": {
         "type": "object",
@@ -159,7 +171,11 @@
             "$ref": "#/$defs/id"
           },
           "interface": {
-            "enum": ["web", "discord", "cli"]
+            "enum": [
+              "web",
+              "discord",
+              "cli"
+            ]
           },
           "start_on_login": {
             "type": "boolean",
@@ -192,7 +208,10 @@
             "$ref": "#/$defs/id"
           },
           "delivery": {
-            "enum": ["bundled", "separate"]
+            "enum": [
+              "bundled",
+              "separate"
+            ]
           },
           "component_id": {
             "$ref": "#/$defs/id"
@@ -215,30 +234,40 @@
     "managed_path": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "path"],
+      "required": [
+        "kind",
+        "path"
+      ],
       "properties": {
         "kind": {
           "const": "managed"
         },
         "path": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Normalized root-relative path using forward slashes."
         }
-      }
+      },
+      "description": "Canonical forward-slash path relative to the installation root. It cannot use a drive, root, backslash, empty segment, '.' segment, or '..' segment."
     },
     "external_path": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "path"],
+      "required": [
+        "kind",
+        "path"
+      ],
       "properties": {
         "kind": {
           "const": "external"
         },
         "path": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Absolute POSIX or Windows filesystem path."
         }
-      }
+      },
+      "description": "Absolute operator-selected path outside or independent of the managed layout; it is never silently rewritten or moved."
     },
     "path_ref": {
       "oneOf": [
@@ -265,7 +294,11 @@
           "$ref": "#/$defs/id"
         },
         "kind": {
-          "enum": ["runtime", "mcp-server", "module"]
+          "enum": [
+            "runtime",
+            "mcp-server",
+            "module"
+          ]
         },
         "version": {
           "type": "string",
@@ -276,7 +309,10 @@
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["kind", "artifact_sha256"],
+              "required": [
+                "kind",
+                "artifact_sha256"
+              ],
               "properties": {
                 "kind": {
                   "const": "release"
@@ -290,7 +326,11 @@
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["kind", "repository", "commit"],
+              "required": [
+                "kind",
+                "repository",
+                "commit"
+              ],
               "properties": {
                 "kind": {
                   "const": "git-commit"

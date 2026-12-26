@@ -1,6 +1,6 @@
 # Operation Welcome Home — Slice 0.2 contract
 
-**Status:** proposed contract for maintainer review  
+**Status:** accepted architectural baseline for implementation; each implementation slice must preserve these ownership and safety boundaries  
 **Tracking:** [Slice 0.2 issue #186](https://github.com/ThorsDecree/eldritch-collab/issues/186)  
 **Parent:** [Operation Welcome Home](WELCOME_HOME_ROADMAP.md)
 
@@ -44,12 +44,12 @@ Homes, Archives and other resident-owned files can use `Data/` defaults or an ex
 
 ## Installation manifest
 
-The manifest is a machine-local description of the installation the operator intends to manage. Its schema is explicitly versioned. This proposal is:
+The manifest is a machine-local description of the installation the operator intends to manage. Its schema is explicitly versioned. The v0.1 contract is:
 
 - [Manifest schema v0.1](operation-welcome-home/installation-manifest.v0.1.schema.json)
-- [Illustrative example](operation-welcome-home/installation-manifest.example.json)
+- [Illustrative configured example](operation-welcome-home/installation-manifest.example.json)\n- [Software-only example](operation-welcome-home/installation-manifest.software-only.example.json)
 
-The example pins development source to an immutable commit. It is illustrative; it is not a claim that development builds are the right install for a general user.
+The examples pin development source to an immutable commit. They are illustrative; they are not a claim that development builds are the right install for a general user. A software-only state includes the Runtime and MCP Server components and at least one environment containing both, while `homes`, `deployments`, `runtime_instances`, and `module_selections` may be empty. Installing software does not create a Home or configure a deployment.
 
 ### Manifest owns
 
