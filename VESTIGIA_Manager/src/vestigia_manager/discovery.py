@@ -109,7 +109,7 @@ def _inspect_root(layout: ManagedLayout, requested: Path) -> dict[str, Any]:
         expected_name, expected_kind = match
         if name != expected_name:
             conflicts.append(f"existing entry {name!r} differs in case from managed path {expected_name!r}")
-        if item["kind"] not in {expected_kind, "symlink"}:
+        if item["kind"] != expected_kind:
             conflicts.append(f"managed path {name!r} is a {item['kind']}; expected a {expected_kind}")
 
     manifest_summary = None
@@ -127,13 +127,14 @@ def _inspect_root(layout: ManagedLayout, requested: Path) -> dict[str, Any]:
     for kind_name, relative, _absolute in layout.planned_paths():
         if kind_name != "directory":
             continue
+        lexical_path = root.joinpath(*relative.split("/"))
+        if lexical_path.is_symlink():
+            conflicts.append(f"managed directory {relative!r} is a symbolic link; review it before installation")
+            continue
         try:
-            path = layout.resolve_managed(relative)
+            layout.resolve_managed(relative)
         except LayoutError as exc:
             conflicts.append(f"managed directory {relative!r} is unsafe: {exc}")
-            continue
-        if path.is_symlink():
-            conflicts.append(f"managed directory {relative!r} is a symbolic link; review it before installation")
 
     if conflicts:
         status = "conflicting"
