@@ -1,6 +1,6 @@
 # Operation Welcome Home — suite installation and ergonomics roadmap
 
-**Status:** Phase 0 and Phase 1 slices through 1C.3 are merged to \`main\`; Slice 2A.1 is merged and Slice 2A.2 is in progress on [issue #199](https://github.com/ThorsDecree/eldritch-collab/issues/199). Clean-machine Windows and independent operator acceptance remain outstanding.  
+**Status:** Phase 0 and Phase 1 slices through 1C.3 are merged to `main`; Slice 2A.1 is merged and Slice 2A.2 is in progress on [issue #199](https://github.com/ThorsDecree/eldritch-collab/issues/199). Clean-machine Windows and independent operator acceptance remain outstanding.  
 **Scope:** Runtime, MCP Server, optional modules, and operator lifecycle tooling.  
 **Relationship to [repository roadmap](ROADMAP.md):** cross-component operational confidence and distribution track, not a change to component release numbering or the resident capability contract.
 
@@ -14,7 +14,7 @@ Ease of use is not increased authority. A resident home, its Archive, identity r
 
 ## Starting evidence and constraints
 
-- [Runtime beginner guide](VESTIGIA_Runtime/ELI5_SETUP.md) and its \`Start VESTIGIA.cmd\` already provide a local-web-first path. [Suite pilot launcher](Start-VESTIGIA-Suite.ps1) already prepares two environments and accepts an existing home, environment and tunnel profile. Reuse these routes rather than create a second independent setup system.
+- [Runtime beginner guide](VESTIGIA_Runtime/ELI5_SETUP.md) and its `Start VESTIGIA.cmd` already provide a local-web-first path. [Suite pilot launcher](Start-VESTIGIA-Suite.ps1) already prepares two environments and accepts an existing home, environment and tunnel profile. Reuse these routes rather than create a second independent setup system.
 - [Mailroom PR #182](https://github.com/ThorsDecree/eldritch-collab/pull/182) and [updater template PR #183](https://github.com/ThorsDecree/eldritch-collab/pull/183) are merged as of this planning checkpoint. Their scope and the current source, rather than their PR numbers, determine implementation compatibility.
 - December operator field reports: older editable source/install paths and a launcher pointing at the wrong repository context complicated upgrades; managed-tree baseline detection halted where installed sources varied; standalone MCP profiles were missing required paths/IDs; a resident slug differed from the home folder name; MCP stdio startup failures were surfaced as opaque task-group/connection-closed errors; the Runtime interpreter needed its own credential backend dependency. Gmail OAuth enrollment initially returned a 403 until the provider data-access configuration was corrected. The operator subsequently reported a successful private inbox read. These are field observations to reproduce, not proof of universal failure or complete acceptance.
 - [Mailroom](VESTIGIA_MCP_Server/docs/MAILROOM.md) is opt-in; provider scopes, account grants, invocation identity, send policy and Runtime/HTTP capability policy remain independent. OS credential references and separate deployment IDs alone do not create an OS security boundary. Do not claim isolation between mutually untrusted processes under the same user account.
