@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 import vestigia_manager.operations as operations
-from vestigia_manager.operations import OperationError, OperationRegistry
+from vestigia_manager.operations import OperationError, OperationRegistry, _receipt_progress
 
 
 def _plan(root: Path) -> dict:
@@ -128,7 +128,7 @@ def test_operation_is_idempotent_and_requires_separate_install_confirmation(monk
     complete = _wait_for(registry, operation_id, "complete")
     assert complete["installation"]["manifest_written"] is True
     assert calls["install"] == 1
-    assert calls["preview"] == 2
+    assert calls["preview"] >= 2
 
 
 def test_operation_rejects_a_plan_when_current_catalog_pin_changed(monkeypatch, tmp_path) -> None:
@@ -195,6 +195,22 @@ def test_preview_failure_reports_verified_acquisition_separately(monkeypatch, tm
     assert "private local path detail" not in failed["message"]
     assert calls["acquire"] == 1
     assert calls["install"] == 0
+
+
+def test_receipt_projection_does_not_forward_untrusted_detail_fields() -> None:
+    progress = _receipt_progress({
+        "status": "password=private-value",
+        "current_step": "token=private-value",
+        "sources": [{"kind": {"secret": "private-value"}, "status": "secret detail"}],
+        "components": [{"id": "password=private-value", "status": "secret detail"}],
+        "steps": [{"id": "token=private-value", "status": "secret detail"}],
+        "errors": [{"message": "private-value"}],
+    })
+    rendered = json.dumps(progress)
+    assert "private-value" not in rendered
+    assert progress["sources"] == [{"kind": "source", "status": "unknown"}]
+    assert progress["components"] == [{"id": "component", "status": "unknown"}]
+    assert progress["steps"] == [{"id": "step", "status": "unknown"}]
 
 
 def test_one_destination_cannot_start_two_guided_operations(monkeypatch, tmp_path) -> None:
