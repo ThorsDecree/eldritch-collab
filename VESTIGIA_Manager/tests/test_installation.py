@@ -189,6 +189,20 @@ def test_apply_installs_verified_components_and_commits_software_manifest(monkey
     assert stored_receipt["steps"][-1]["id"] == "commit-manifest"
 
 
+def test_repeated_install_does_not_replace_existing_manifest(monkeypatch, tmp_path) -> None:
+    root, acquisition_receipt = _acquired(monkeypatch, tmp_path)
+    monkeypatch.setattr(installation.subprocess, "run", lambda command, **_kwargs: _fake_prepare(command))
+    first = installation.apply_acquisition(acquisition_receipt, root)
+    manifest_path = root / "Config" / "installation.json"
+    original = manifest_path.read_bytes()
+
+    with pytest.raises(installation.InstallationError, match="root changed after acquisition"):
+        installation.apply_acquisition(acquisition_receipt, root)
+
+    assert manifest_path.read_bytes() == original
+    assert first["manifest_written"] is True
+
+
 def test_prepare_failure_keeps_failure_receipt_and_does_not_commit_manifest(monkeypatch, tmp_path) -> None:
     root, acquisition_receipt = _acquired(monkeypatch, tmp_path)
     monkeypatch.setattr(
