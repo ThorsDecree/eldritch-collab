@@ -127,6 +127,8 @@ def _mcp_probe(runtime_root: Path, mcp_root: Path) -> str:
             "import keyring, vestigia, vestigia_mcp.cli",
             "assert Path(vestigia.__file__).resolve().is_relative_to(runtime_root / 'src')",
             "assert Path(vestigia_mcp.cli.__file__).resolve().is_relative_to(mcp_root / 'src')",
+            "script = Path(sys.executable).parent / ('vestigia-mcp.exe' if sys.platform == 'win32' else 'vestigia-mcp')",
+            "assert script.is_file()",
         )
     )
 
