@@ -328,7 +328,14 @@
   }
 
   function renderPreflightStep(content) {
-    content.append(node("p", "", "The selected suite has no reviewed installation-size estimate. You may set your own minimum free-space threshold, or leave it blank and see that review requirement reported."));
+    const selectedSuite = (wizard.suites || []).find((suite) => suite.id === wizard.suiteId);
+    const estimate = selectedSuite && Number.isSafeInteger(selectedSuite.estimated_install_bytes)
+      ? selectedSuite.estimated_install_bytes
+      : null;
+    const estimateNote = estimate === null
+      ? "The selected suite has no reviewed installation-size estimate. You may set your own minimum free-space threshold, or leave it blank and see that review requirement reported."
+      : "The catalog's reviewed estimate is " + formatBytes(estimate) + ". You may set a higher operator threshold if your needs require it.";
+    content.append(node("p", "", estimateNote));
     const thresholdLabel = node("label", "wizard-label", "Your minimum free-space threshold (GiB)");
     thresholdLabel.htmlFor = "wizard-threshold";
     const threshold = document.createElement("input");
@@ -493,8 +500,16 @@
 
     const disk = plan.disk || {};
     const freeText = Number.isFinite(disk.free_bytes) ? formatBytes(disk.free_bytes) : "not available";
-    const thresholdText = Number.isFinite(disk.minimum_free_bytes) ? formatBytes(disk.minimum_free_bytes) : "not set";
-    content.append(node("p", "wizard-help", "Free space found: " + freeText + " · Your threshold: " + thresholdText));
+    const estimate = Number.isSafeInteger(plan.candidate_sources.estimated_install_bytes)
+      ? formatBytes(plan.candidate_sources.estimated_install_bytes)
+      : "not catalogued";
+    const operatorThreshold = wizard.thresholdGiB
+      ? formatBytes(Number(wizard.thresholdGiB) * 1024 * 1024 * 1024)
+      : "not set";
+    const effectiveMinimum = Number.isFinite(disk.minimum_free_bytes)
+      ? formatBytes(disk.minimum_free_bytes)
+      : "not established";
+    content.append(node("p", "wizard-help", "Free space found: " + freeText + " · Catalog estimate: " + estimate + " · Your threshold: " + operatorThreshold + " · Effective check: " + effectiveMinimum));
     const actions = node("div", "wizard-note");
     actions.append(node("strong", "", "Proposed actions are not run."));
     (plan.actions || []).forEach((action) => {
