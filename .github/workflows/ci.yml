@@ -266,3 +266,5 @@ jobs:
           python -c "import glob, subprocess, sys; wheels=glob.glob('dist/*.whl'); assert len(wheels) == 1, wheels; subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--force-reinstall', '--no-deps', wheels[0]])"
           python -m vestigia_manager --version
           python -m vestigia_manager catalog list --format json
+          python -m vestigia_manager ui --help
+          python -c "from importlib.resources import files; assets=files('vestigia_manager').joinpath('ui_assets'); assert all(assets.joinpath(name).is_file() for name in ('index.html', 'app.js', 'styles.css'))"
