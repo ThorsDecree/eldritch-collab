@@ -295,8 +295,8 @@ def validate_catalog(data: Any) -> dict[str, Any]:
         evidence = _record(
             suite.get("evidence"),
             f"{loc}.evidence",
-            {"kind", "pull_request", "run_id", "tested_commit", "summary"},
-            set(),
+            {"kind", "pull_request", "run_id", "summary"},
+            {"tested_commit"},
             errors,
         )
         if evidence is not None:
