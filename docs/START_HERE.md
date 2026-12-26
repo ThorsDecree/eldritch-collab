@@ -22,7 +22,7 @@ A Home folder name is not necessarily its stable resident ID. Keep Homes and the
 
 First decide whether you need a private local Runtime-to-MCP connection or the Windows suite pilot launcher:
 
-- For a Runtime's private stdio connection, follow the [Runtime MCP Archive client guide](../VESTIGIA_Runtime/docs/MCP_ARCHIVE_CLIENT.md) and [suite configuration guide](OPERATION_WELCOME_HOME_1A_CONFIGURATION.md). Configure the exact resident binding and deployment profile explicitly. A tunnel is not required for this local stdio route.
+- For a Runtime's private stdio connection, follow the [Runtime MCP Archive client guide](../VESTIGIA_Runtime/docs/MCP_ARCHIVE_CLIENT.md) and [suite configuration guide](OPERATION_WELCOME_HOME_1A_CONFIGURATION.md). This route requires the MCP package in the Runtime's Python environment and an explicit deployment profile with its required absolute paths and deployment ID. Configure the exact resident binding when Mailroom is enabled. A tunnel is not required for this local stdio route.
 - For the repository's Windows combined pilot launcher, see [Start a Windows pilot](../README.md#start-a-windows-pilot) and the [suite configuration guide](OPERATION_WELCOME_HOME_1A_CONFIGURATION.md). This route expects an existing Home, Runtime environment file, and tunnel profile; it is a pilot launcher, not a guided installer.
 - For a standalone MCP deployment, begin with the [MCP Server setup guide](../VESTIGIA_MCP_Server/README.md#setup).
 
