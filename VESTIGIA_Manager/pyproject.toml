@@ -11,6 +11,9 @@ license = "MPL-2.0"
 requires-python = ">=3.11"
 dependencies = []
 
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
 [project.scripts]
 vestigia-manager = "vestigia_manager.cli:main"
 
