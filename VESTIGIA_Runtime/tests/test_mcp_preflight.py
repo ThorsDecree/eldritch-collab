@@ -87,6 +87,31 @@ def test_email_bells_require_profile_and_account(monkeypatch) -> None:
     assert {"mail_bell_account_invalid", "deployment_profile_required"} <= codes
 
 
+def test_email_bells_require_mailroom_in_deployment_profile(
+    monkeypatch, tmp_path: Path
+) -> None:
+    profile = tmp_path / "liora.env"
+    profile.write_text("# synthetic profile\\n", encoding="utf-8")
+    environment = _valid_profile(tmp_path)
+    environment.pop("VESTIGIA_MCP_MAIL_CONFIG_FILE")
+    environment.pop("VESTIGIA_MCP_MAIL_PRINCIPAL_ID")
+    monkeypatch.setattr(mcp_preflight, "_load_profile", lambda path: environment)
+    _healthy_dependencies(monkeypatch)
+    config = _config(
+        profile,
+        **{
+            "context_sources.mcp_archive.mail_bells_enabled": True,
+            "context_sources.mcp_archive.mail_bell_account": "liora-test",
+        },
+    )
+
+    report = mcp_preflight.build_mcp_preflight(config)
+
+    assert "mail_bells_require_mailroom" in {
+        item["code"] for item in report["issues"]
+    }
+
+
 def test_relative_and_missing_profile_paths_are_reported(tmp_path: Path) -> None:
     relative = mcp_preflight.build_mcp_preflight(_config("profiles/liora.env"))
     missing = mcp_preflight.build_mcp_preflight(_config(tmp_path / "missing.env"))
