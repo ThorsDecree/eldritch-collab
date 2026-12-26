@@ -124,6 +124,7 @@ def _resolve_suite(
             "install_path": component["install_path"],
             "environment_ids": component["environment_ids"],
             "extras": component["extras"],
+            "install_method": component["install_method"],
             "immutable_pin": True,
             "locator_available": True,
         })
