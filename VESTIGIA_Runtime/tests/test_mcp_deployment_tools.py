@@ -186,3 +186,29 @@ def test_profile_controls_gametable_instead_of_ambient_mcp_environment(deploymen
     assert dispatch(house, "mcp.tools", prefix="game.")["tools"] == []
     with pytest.raises(McpToolRejected, match="game.status"):
         call(house, "game.status")
+
+
+def test_mcp_failures_cross_the_runtime_boundary_as_sanitized_diagnostics(
+    deployment, monkeypatch
+):
+    from vestigia.mcp_diagnostics import normalize_mcp_failure
+    from vestigia.mcp_stdio import McpConnectionError
+
+    house, _ = deployment
+    secret = "C:\\Users\\resident\\home token=never-show-this"
+    error = McpConnectionError(
+        normalize_mcp_failure(FileNotFoundError(secret), stage="discovery")
+    )
+    monkeypatch.setattr(
+        McpStdioClient,
+        "list_tools",
+        lambda _self: (_ for _ in ()).throw(error),
+    )
+
+    with pytest.raises(McpConnectionError) as caught:
+        dispatch(house, "mcp.tools", prefix="mail.")
+
+    assert caught.value.diagnostic["code"] == "mcp_process_missing"
+    assert "Check the MCP package installation" in str(caught.value)
+    assert secret not in str(caught.value)
+    assert "never-show-this" not in str(caught.value.diagnostic)

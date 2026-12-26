@@ -6,6 +6,7 @@ import threading
 from typing import Any, Awaitable, Callable, TypeVar
 
 from .context_sources import ContextSourceError
+from .mcp_diagnostics import BoundedTextCapture, McpFailureDiagnostic, normalize_mcp_failure
 
 
 T = TypeVar("T")
@@ -13,6 +14,14 @@ T = TypeVar("T")
 
 class McpToolRejected(ContextSourceError):
     """A tool returned an explicit MCP error response."""
+
+
+class McpConnectionError(ContextSourceError):
+    """A safe, classified failure while starting or communicating with MCP."""
+
+    def __init__(self, diagnostic: McpFailureDiagnostic) -> None:
+        self.diagnostic = diagnostic.as_dict()
+        super().__init__(diagnostic.resident_message())
 
 
 def run_async_blocking(factory: Callable[[], Awaitable[T]], timeout: float) -> T:
@@ -63,42 +72,59 @@ class McpStdioClient:
     def _child_env(self) -> dict[str, str]:
         return {}
 
-    def _client(self) -> Any:
+    def _client(self) -> tuple[Any, BoundedTextCapture]:
         try:
             from mcp import Client, StdioServerParameters
+            from mcp.client.stdio import stdio_client
         except ImportError as exc:
-            raise ContextSourceError(
-                "MCP tools are enabled but the optional MCP SDK is not installed; "
-                "install VESTIGIA Runtime with the 'mcp-context' extra"
-            ) from exc
-        return Client(StdioServerParameters(
+            raise McpConnectionError(
+                normalize_mcp_failure(exc, stage="client_setup")
+            ) from None
+        parameters = StdioServerParameters(
             command=sys.executable,
             args=list(self.args),
             env=self._child_env(),
-        ))
+        )
+        stderr = BoundedTextCapture()
+        transport = stdio_client(parameters, errlog=stderr)
+        return Client(transport), stderr
 
     def list_tools(self) -> list[dict[str, Any]]:
-        return run_async_blocking(self._list_tools_async, self.timeout_seconds)
+        try:
+            return run_async_blocking(self._list_tools_async, self.timeout_seconds)
+        except ContextSourceError:
+            raise
+        except Exception as exc:
+            raise McpConnectionError(
+                normalize_mcp_failure(exc, stage="discovery")
+            ) from None
 
     async def _list_tools_async(self) -> list[dict[str, Any]]:
-        async with self._client() as client:
-            tools = []
-            cursor = None
-            while True:
-                page = await client.list_tools(cursor=cursor)
-                tools.extend(tool.model_dump(by_alias=True, exclude_none=True) for tool in page.tools)
-                cursor = page.next_cursor
-                if cursor is None:
-                    return tools
+        client, stderr = self._client()
+        try:
+            async with client as session:
+                tools = []
+                cursor = None
+                while True:
+                    page = await session.list_tools(cursor=cursor)
+                    tools.extend(
+                        tool.model_dump(by_alias=True, exclude_none=True)
+                        for tool in page.tools
+                    )
+                    cursor = page.next_cursor
+                    if cursor is None:
+                        return tools
+        except ContextSourceError:
+            raise
+        except Exception as exc:
+            raise McpConnectionError(
+                normalize_mcp_failure(
+                    exc, stage="discovery", child_stderr=stderr
+                )
+            ) from None
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Call one MCP tool through the same credential-minimizing stdio bridge.
-
-        Resident-facing MCP capabilities use this narrow seam rather than receiving a raw
-        client. Image bytes remain separated from text/structured results so callers can put
-        them into Runtime's private content-addressed image shelf without copying base64 into
-        resident-visible receipts.
-        """
+        """Call one tool through the resident-gated, credential-minimizing stdio bridge."""
 
         tool_name = str(name).strip()
         if not tool_name:
@@ -111,30 +137,40 @@ class McpStdioClient:
         except ContextSourceError:
             raise
         except Exception as exc:
-            raise ContextSourceError(
-                f"VESTIGIA MCP tool call failed: {type(exc).__name__}: {exc}"
-            ) from exc
+            raise McpConnectionError(
+                normalize_mcp_failure(exc, stage="tool_call")
+            ) from None
 
     async def _call_tool_async(
         self,
         name: str,
         arguments: dict[str, Any],
     ) -> dict[str, Any]:
-        async with self._client() as client:
-            result = await client.call_tool(name, arguments)
-            server_metadata = {
-                "protocol_version": str(client.protocol_version or "") or None,
-                "server_name": (
-                    str(client.server_info.name or "") or None
-                    if client.server_info is not None
-                    else None
-                ),
-                "server_version": (
-                    str(client.server_info.version or "") or None
-                    if client.server_info is not None
-                    else None
-                ),
-            }
+        client, stderr = self._client()
+        try:
+            async with client as session:
+                result = await session.call_tool(name, arguments)
+                server_metadata = {
+                    "protocol_version": str(session.protocol_version or "") or None,
+                    "server_name": (
+                        str(session.server_info.name or "") or None
+                        if session.server_info is not None
+                        else None
+                    ),
+                    "server_version": (
+                        str(session.server_info.version or "") or None
+                        if session.server_info is not None
+                        else None
+                    ),
+                }
+        except ContextSourceError:
+            raise
+        except Exception as exc:
+            raise McpConnectionError(
+                normalize_mcp_failure(
+                    exc, stage="tool_call", child_stderr=stderr
+                )
+            ) from None
 
         text_blocks: list[str] = []
         image_blocks: list[dict[str, str]] = []

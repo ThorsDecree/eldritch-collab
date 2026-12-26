@@ -1,3 +1,9 @@
+
+## MCP connection diagnostics
+
+A successful preflight checks configuration and installed packages without starting the MCP process. A later startup or exchange failure is reported separately with a stable category and a safe next step. Runtime diagnostics can include bounded metadata about child stderr, but do not return raw stderr, exception messages, local paths, credentials, or mailbox content. Permission denials remain denials; diagnostics do not grant access or retry automatically.
+
+Use the preflight command above first for profile and dependency problems. For a connection failure, check the reported category and next step, then inspect the deployment profile and component compatibility. A tool-level rejection means the connection succeeded and the MCP server returned an error under its existing policy; it is distinct from a process or protocol failure.
 # Configuration and `.env` discovery
 
 For suite-level Runtime/MCP deployment profiles and launcher preparation, see the [Operation Welcome Home configuration guide](../../docs/OPERATION_WELCOME_HOME_1A_CONFIGURATION.md).
@@ -15,6 +21,12 @@ Before debugging a private MCP connection, check the selected Home and the Runti
 Add `--env-file "C:\path\to\runtime.env"` when the Home uses an explicit Runtime environment file. The preflight validates the canonical Home resident binding, the configured MCP deployment profile, required paths and deployment ID, private stdio transport, and MCP package imports in this Runtime interpreter. When Mailroom is enabled, it also checks the static resident principal and the keyring dependency. It does not launch the MCP server, contact a provider, or access a mailbox. A blocking configuration or dependency problem returns a nonzero exit code.
 
 The regular `doctor` report also includes an MCP preflight summary alongside database and Home health.
+
+## MCP connection diagnostics
+
+A successful preflight checks configuration and installed packages without starting the MCP process. A later startup or exchange failure is reported separately with a stable category and a safe next step. Runtime diagnostics can include bounded metadata about child stderr, but do not return raw stderr, exception messages, local paths, credentials, or mailbox content. Permission denials remain denials; diagnostics do not grant access or retry automatically.
+
+Use the preflight command above first for profile and dependency problems. For a connection failure, check the reported category and next step, then inspect the deployment profile and component compatibility. A tool-level rejection means the connection succeeded and the MCP server returned an error under its existing policy; it is distinct from a process or protocol failure.
 
 The short version:
 
