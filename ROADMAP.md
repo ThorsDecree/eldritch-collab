@@ -20,7 +20,7 @@ This document establishes the roadmap, milestones, and non-goals for the VESTIGI
 
 ## Cross-component operational roadmap
 
-[Operation Welcome Home](WELCOME_HOME_ROADMAP.md) (planned) covers guided suite installation, adoption, module provisioning, update/recovery, launch and independent operator acceptance. It complements Operational Confidence and the Stable House Contract without changing the component milestone numbering. Focused implementation issues and review remain required.
+[Operation Welcome Home](WELCOME_HOME_ROADMAP.md) (planned) covers guided suite installation, adoption, module provisioning, update/recovery, launch and independent operator acceptance. Its [Phase 0.1 inventory](docs/OPERATION_WELCOME_HOME_INVENTORY.md) is ready for review under [issue #185](https://github.com/ThorsDecree/eldritch-collab/issues/185). It complements Operational Confidence and the Stable House Contract without changing the component milestone numbering. Focused implementation issues and review remain required.
 
 ## Roadmap Status Definitions
 
