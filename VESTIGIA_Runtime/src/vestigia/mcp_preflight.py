@@ -86,13 +86,26 @@ def build_mcp_preflight(config: Any) -> dict[str, Any]:
 
     raw_profile = config.get("context_sources.mcp_archive.deployment_env_file", "")
     raw_profile = raw_profile.strip() if isinstance(raw_profile, str) else ""
-    bells_enabled = bool(config.get("context_sources.mcp_archive.mail_bells_enabled", False))
+    bells_value = config.get("context_sources.mcp_archive.mail_bells_enabled", False)
+    bells_enabled = bells_value is True
     mail_bell_account = config.get("context_sources.mcp_archive.mail_bell_account", "")
-    if bells_enabled and (not isinstance(mail_bell_account, str) or not mail_bell_account.strip()):
+    if not isinstance(bells_value, bool):
         issues.append(_issue(
-            "mail_bell_account_missing",
-            "Email bells are enabled without a mailbox account ID.",
-            "Set the Mailroom bell account to one configured account, or disable email bells.",
+            "mail_bell_setting_invalid",
+            "The email-bell setting must be a boolean.",
+            "Set context_sources.mcp_archive.mail_bells_enabled to true or false.",
+        ))
+    if bells_enabled and (
+        not isinstance(mail_bell_account, str)
+        or not mail_bell_account.strip()
+        or mail_bell_account != mail_bell_account.strip()
+        or len(mail_bell_account) > 128
+        or any(ord(char) < 32 or ord(char) == 127 for char in mail_bell_account)
+    ):
+        issues.append(_issue(
+            "mail_bell_account_invalid",
+            "Email bells need one valid configured mailbox account ID.",
+            "Set the Mailroom bell account to a configured account ID, or disable email bells.",
         ))
 
     base = {
@@ -154,6 +167,17 @@ def build_mcp_preflight(config: Any) -> dict[str, Any]:
 
     try:
         environment = _load_profile(profile_path)
+    except FileNotFoundError:
+        issues.append(_issue(
+            "deployment_archive_path_missing",
+            "A required Archive source referenced by the MCP deployment profile does not exist.",
+            "Check the live and snapshot Archive paths in the deployment profile.",
+        ))
+        base["deployment_profile"]["status"] = "invalid"
+        base["status"] = "error"
+        base["packages"] = []
+        base["dependency_consistency"] = {"status": "not_checked"}
+        return base
     except (OSError, UnicodeError):
         issues.append(_issue(
             "deployment_profile_unreadable",
