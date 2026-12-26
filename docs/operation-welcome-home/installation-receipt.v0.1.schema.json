@@ -36,7 +36,9 @@
       "enum": [
         "installing",
         "verified",
-        "failed"
+        "failed",
+        "rolling_back",
+        "rolled_back"
       ]
     },
     "started_at": {
@@ -216,6 +218,50 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 800
+          }
+        }
+      }
+    },
+    "manifest_candidate": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Exact software-only manifest candidate written before atomic commit."
+    },
+    "manifest_candidate_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^([a-fA-F0-9]{64})?$"
+    },
+    "environment_intents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "path",
+          "observed_absent",
+          "recorded_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "observed_absent": {
+            "const": true
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       }
