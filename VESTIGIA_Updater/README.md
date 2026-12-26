@@ -1,5 +1,7 @@
 # VESTIGIA Updater
 
+New to the suite? Start with the [repository Start Here guide](../docs/START_HERE.md). This Windows updater manages updates for configured existing installations; it does not create or adopt Homes or configure modules.
+
 This Windows updater compares ZIP style VESTIGIA Runtime and MCP installations with the configured GitHub branch. `Preview-Updates.cmd` shows the plan without writing or starting processes. `Update-and-Start.cmd` asks for the exact word `UPDATE`, saves backups, applies conflict free component plans, and opens configured launchers.
 
 Copy this folder to a private updater directory. Edit `instances.json` to name only installations you administer. Set each `root` to the installed component directory and each launcher path to an existing launcher. The included Runtime launcher is a placeholder for one resident Home. Rename it to a Windows safe name such as `Start-Alice-Runtime.cmd`, update the matching `launchers.path`, and set `HOME_DIR` to that resident's Home.
