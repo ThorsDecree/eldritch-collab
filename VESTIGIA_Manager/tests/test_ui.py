@@ -184,6 +184,27 @@ def test_ui_forwards_acquisition_and_install_as_distinct_confirmed_actions(runni
     ]
 
 
+def test_operation_status_can_be_reopened_with_the_same_id(running_server) -> None:
+    calls = []
+
+    def get_operation(operation_id):
+        calls.append(operation_id)
+        return {
+            "schema_version": "vestigia.manager-operation.v0.1",
+            "operation_id": operation_id,
+            "phase": "awaiting_install",
+            "message": "Review the install preview.",
+        }
+
+    running_server.operations.get = get_operation
+    path = "/api/operations/operation_test_0001"
+    for _ in range(2):
+        status, _, body = request(running_server, "GET", path, session_headers(running_server))
+        assert status == 200
+        assert json.loads(body)["phase"] == "awaiting_install"
+    assert calls == ["operation_test_0001", "operation_test_0001"]
+
+
 def test_ui_cli_passes_port_and_browser_preference(monkeypatch) -> None:
     from vestigia_manager import cli
 
