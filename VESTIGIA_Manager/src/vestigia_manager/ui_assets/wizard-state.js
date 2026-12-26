@@ -14,7 +14,8 @@
       catalogLoading: false,
       checking: false,
       plan: null,
-      planKey: null
+      planKey: null,
+      planError: null
     };
   }
 
@@ -25,6 +26,7 @@
   function invalidatePlan(state) {
     state.plan = null;
     state.planKey = null;
+    state.planError = null;
   }
 
   function setInput(state, field, value) {
@@ -44,6 +46,7 @@
     }
     state.plan = plan;
     state.planKey = requestedKey;
+    state.planError = null;
     return true;
   }
 
