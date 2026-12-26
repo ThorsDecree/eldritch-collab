@@ -1,15 +1,15 @@
 # Operation Welcome Home — Slice 1A configuration and preparation
 
-This is implementation documentation for [Slice 1A](https://github.com/ThorsDecree/eldritch-collab/issues/187). It records the current precedence at the Runtime and MCP boundaries and the shared Windows preparation path.
+This is implementation documentation for [Slice 1A](https://github.com/ThorsDecree/eldritch-collab/issues/187). It records the current precedence at the Runtime and MCP boundaries and the shared Windows preparation path. The tables describe current behavior, including legacy defaults; they do not create new policy.
 
 ## Configuration precedence
 
-Values are resolved per setting. A source that does not define a setting does not erase a value from an earlier source.
+Values are resolved per setting. Runtime skips empty values after merging sources; an explicitly empty process variable can mask the same key from an env file, leaving the lower home/default value in effect. Avoid setting a variable to empty when you intend to inherit its env-file value.
 
 | Context | Precedence, lowest to highest | Notes |
 |---|---|---|
 | Runtime home settings | built-in defaults → selected `home.yaml` → environment file(s) → process environment | With `--env-file PATH`, that one file replaces working-directory discovery. Without it, Runtime reads current-working-directory `.env`, then `.env.local`; process environment is applied last. CLI options override only the values they explicitly control. |
-| MCP server started with `--deployment-env PATH` | MCP defaults → explicit deployment file → explicit CLI options | The profile loader requires absolute live Archive and state paths plus a deployment ID. Before applying the profile, the CLI clears inherited `VESTIGIA_MCP_*` variables, so machine-global MCP settings cannot silently leak into this deployment. Non-MCP process variables are outside that isolation. Transport, host, port and dashboard CLI options override their corresponding environment settings. |
+| MCP server started with `--deployment-env PATH` | MCP defaults → explicit deployment file → explicit CLI options | The profile loader requires absolute live Archive and state paths plus a deployment ID. It currently seeds `VESTIGIA_MCP_GAMETABLE_ENABLED=1` for deployment profiles unless the file sets another value. Before applying the profile, the CLI clears inherited `VESTIGIA_MCP_*` variables, so machine-global MCP settings cannot silently leak into this deployment. Non-MCP process variables are outside that isolation. Transport, host, port and dashboard CLI options override their corresponding environment settings. |
 | MCP server started directly from process environment | MCP defaults → process environment → explicit CLI options | The Python CLI does not automatically read a `.env` file. Use an explicit deployment profile or launch it from a process that deliberately sets the environment. |
 | MCP tunnel batch launcher | inherited process values → local `Start VESTIGIA MCP Tunnel.local.bat` overrides → launcher defaults where unset; suite routing explicitly supplies selected Runtime values | The batch launcher is not a general `.env` reader and is not the Python server's configuration loader. Its local sidecar is ignored by Git. Tunnel profile is selected by the batch argument. |
 | One-shot `vestigia-mcp mail` admin CLI | compiled defaults → environment → explicit `--config`, `--state-dir`, and `--deployment-id` options | Enrollment and doctor use the chosen deployment ID as the keyring namespace. Use the same deployment ID as the MCP service that will resolve those credentials. |
