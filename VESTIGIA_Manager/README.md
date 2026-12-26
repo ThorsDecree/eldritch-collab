@@ -1,6 +1,6 @@
 # VESTIGIA Manager
 
-The Manager is the shared local management core for the eventual guided installer and graphical interface. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a adds an offline, versioned suite catalog for deterministic source and compatibility resolution.
+The Manager is the shared local management core for the eventual guided installer and graphical interface. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a added an offline, versioned suite catalog; Slice 2A.3b now acquires pinned sources and stages verified projects.
 
 ## Current scope
 
@@ -101,7 +101,7 @@ The CLI never prints environment variables, credentials, provider settings, or m
 
 ## Next slices
 
-- 2A.3b adds confirmed source acquisition, transaction-scoped staging, verification, and durable receipts.
+- 2A.3c prepares environments, installs, and verifies components.
 - 2A.3c prepares environments, installs, and verifies components.
 - 2A.3d handles recovery and acceptance tests.
 - 2A.4 builds a friendly interface over the same management functions.
