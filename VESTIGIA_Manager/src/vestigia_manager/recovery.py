@@ -126,8 +126,11 @@ def _assert_removable_tree(path: Path) -> None:
         raise InstallationError(f"refusing to remove an unsafe managed path: {path}")
     if os.path.ismount(path):
         raise InstallationError(f"refusing to remove a mounted managed path: {path}")
+    def fail_on_walk_error(error: OSError) -> None:
+        raise error
+
     try:
-        for current_text, directories, filenames in os.walk(path, followlinks=False):
+        for current_text, directories, filenames in os.walk(path, followlinks=False, onerror=fail_on_walk_error):
             current = Path(current_text)
             for name in directories + filenames:
                 child = current / name
