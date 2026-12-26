@@ -1,6 +1,6 @@
 # Operation Welcome Home — Slice 0.2 contract
 
-**Status:** proposed contract for maintainer review  
+**Status:** accepted architectural baseline for implementation; each implementation slice must preserve these ownership and safety boundaries  
 **Tracking:** [Slice 0.2 issue #186](https://github.com/ThorsDecree/eldritch-collab/issues/186)  
 **Parent:** [Operation Welcome Home](WELCOME_HOME_ROADMAP.md)
 
@@ -10,7 +10,7 @@
 2. **The manager does not need to support arbitrary piecemeal Runtime/MCP software locations.** A legacy checkout can be backed up and imported into a clean managed installation.
 3. **Durable data can stay elsewhere.** A home or Archive may remain at its existing operator-selected path; using a default under the managed root is optional.
 4. **Software and authority stay separate.** A manifest can describe deployments and configuration references, but cannot become the source of resident identity, mailbox grants, HTTP principals, Runtime capabilities or Archive permissions.
-5. **This is a contract proposal, not an installer implementation.** Names and schema version remain open to review before code consumes them.
+5. **This is an implementation baseline, not an installer.** Slice 2A.1 adds a read-only consumer of manifest v0.1; install, configure, and recovery operations remain later work.
 
 ## Standard managed layout
 
@@ -36,7 +36,7 @@ The operator selects a writable root. The manager creates and maintains these re
   Start VESTIGIA.cmd        optional manager-owned entry point
 ```
 
-These names are a proposed v0.1 managed layout. The root itself may be on any supported local volume the operator can write. Internal paths are relative to the root, use forward slashes in the manifest, and may not escape it through `..`, junctions, symlinks or Windows reparse points. A manager operation that encounters an unsafe path stops and explains which item needs review.
+These names form the v0.1 managed layout. The root itself may be on any supported local volume the operator can write. Internal paths are relative to the root, use forward slashes in the manifest, and may not escape it through `..`, junctions, symlinks or Windows reparse points. A manager operation that encounters an unsafe path stops and explains which item needs review.
 
 Homes, Archives and other resident-owned files can use `Data/` defaults or an explicit external absolute path. Their external location does not make the Runtime or MCP software layout arbitrary. A future separately distributed module may live beneath `Modules/<module-id>/`; current Mailroom, Porchlight and Lanternslide code is supplied by MCP and must not be copied into that folder as if it were a separate package.
 
@@ -44,12 +44,13 @@ Homes, Archives and other resident-owned files can use `Data/` defaults or an ex
 
 ## Installation manifest
 
-The manifest is a machine-local description of the installation the operator intends to manage. Its schema is explicitly versioned. This proposal is:
+The manifest is a machine-local description of the installation the operator intends to manage. Its schema is explicitly versioned. The v0.1 contract is:
 
 - [Manifest schema v0.1](operation-welcome-home/installation-manifest.v0.1.schema.json)
-- [Illustrative example](operation-welcome-home/installation-manifest.example.json)
+- [Illustrative configured example](operation-welcome-home/installation-manifest.example.json)
+- [Software-only example](operation-welcome-home/installation-manifest.software-only.example.json)
 
-The example pins development source to an immutable commit. It is illustrative; it is not a claim that development builds are the right install for a general user.
+The examples pin development source to an immutable commit. They are illustrative; they are not a claim that development builds are the right install for a general user. A software-only state includes the Runtime and MCP Server components and at least one environment containing both, while `homes`, `deployments`, `runtime_instances`, and `module_selections` may be empty. Installing software does not create a Home or configure a deployment.
 
 ### Manifest owns
 

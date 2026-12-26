@@ -1,0 +1,62 @@
+{
+  "schema_version": "vestigia.installation.v0.1",
+  "installation_id": "welcome-home-software-only",
+  "release_channel": "development",
+  "components": [
+    {
+      "id": "runtime",
+      "kind": "runtime",
+      "version": "0.8.0.dev0",
+      "source": {
+        "kind": "git-commit",
+        "repository": "https://github.com/ThorsDecree/eldritch-collab.git",
+        "commit": "9569eab8c4c29242ef568601a529fe31881f2042"
+      },
+      "install_path": {
+        "kind": "managed",
+        "path": "Runtime"
+      }
+    },
+    {
+      "id": "mcp-server",
+      "kind": "mcp-server",
+      "version": "0.10.0.dev0",
+      "source": {
+        "kind": "git-commit",
+        "repository": "https://github.com/ThorsDecree/eldritch-collab.git",
+        "commit": "9569eab8c4c29242ef568601a529fe31881f2042"
+      },
+      "install_path": {
+        "kind": "managed",
+        "path": "MCP_Server"
+      }
+    }
+  ],
+  "environments": [
+    {
+      "id": "runtime",
+      "path": {
+        "kind": "managed",
+        "path": "Runtime/.venv"
+      },
+      "component_ids": [
+        "runtime",
+        "mcp-server"
+      ]
+    },
+    {
+      "id": "house-mcp",
+      "path": {
+        "kind": "managed",
+        "path": "MCP_Server/.venv"
+      },
+      "component_ids": [
+        "mcp-server"
+      ]
+    }
+  ],
+  "homes": [],
+  "deployments": [],
+  "runtime_instances": [],
+  "module_selections": []
+}

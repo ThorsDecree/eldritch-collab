@@ -221,3 +221,45 @@ jobs:
             ${{ runner.temp }}/v061-upgrade-canary/synthetic-v061-upgraded.vestigia.zip
           if-no-files-found: error
           retention-days: 30
+
+  manager:
+    name: Manager tests (${{ matrix.os }}, Python ${{ matrix.python_version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python_version: ["3.11", "3.14"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: VESTIGIA_Manager
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python_version }}
+          cache: pip
+          cache-dependency-path: VESTIGIA_Manager/pyproject.toml
+
+      - name: Install Manager and development dependency
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+          python -m pip check
+
+      - name: Run Manager tests
+        run: python -m pytest -q
+
+      - name: Build package
+        run: |
+          python -m pip install build
+          python -m build
+
+      - name: Check installed CLI
+        run: python -m vestigia_manager --version

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77.0.3", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vestigia-manager"
+version = "0.1.0"
+description = "Local-first management foundation for VESTIGIA installations."
+readme = "README.md"
+license = "MPL-2.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+vestigia-manager = "vestigia_manager.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+vestigia_manager = ["py.typed"]

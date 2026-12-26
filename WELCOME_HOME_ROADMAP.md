@@ -1,6 +1,6 @@
 # Operation Welcome Home — suite installation and ergonomics roadmap
 
-**Status:** Phase 0 inventory/contract and Phase 1 slices through 1C.2 are merged to `main`; Slice 1C.3 is in progress. Clean-machine Windows and independent operator acceptance remain outstanding.  
+**Status:** Phase 0 and Phase 1 slices through 1C.3 are merged to `main`; Slice 2A.1 is in progress. Clean-machine Windows and independent operator acceptance remain outstanding.  
 **Scope:** Runtime, MCP Server, optional modules, and operator lifecycle tooling.  
 **Relationship to [repository roadmap](ROADMAP.md):** cross-component operational confidence and distribution track, not a change to component release numbering or the resident capability contract.
 
@@ -59,7 +59,13 @@ Every phase is planned. Open and discuss a focused issue before its implementati
 
 ### Phase 2 — Guided installer and adoption
 
-- **2A Fresh install:** Windows click-to-open bootstrap (reuse existing beginner UI/launcher where sound); detect supported Python, disk space, paths and prerequisites, prepare pinned/coherent environments, create local manifest, offer resume after interruption.
+- **2A Fresh install:** Windows-first click-to-open bootstrap with one management core beneath CLI and future local graphical UI.
+  - Manager implementation entry point: [VESTIGIA Manager foundation](VESTIGIA_Manager/README.md).
+  - **2A.1 Manager foundation:** package, CLI entry point, standard managed layout, versioned manifest validation, explicit software/data/authority ownership, and a valid software-only state before Homes exist.
+  - **2A.2 Discovery and plan:** check Python, platform, disk space, paths, existing files, and component sources; show a no-change plan.
+  - **2A.3 Installation execution:** acquire pinned compatible sources, stage components, prepare environments, verify imports, write manifest, and preserve recovery evidence after interruption.
+  - **2A.4 Guided installer interface:** build the friendly wizard over the same management core.
+  - **2A.5 Fresh-install acceptance:** exercise clean installs, interruption, repeat runs, unavailable prerequisites, conflicts, Unicode/spaced paths, and Windows field acceptance.
 - **2B Onboarding:** guide home creation/import, hosted/local provider selection, private browser test; explain provider costs and data boundaries. Discord setup optional, guided and testable.
 - **2C Adopt:** discover legacy checkout, ZIP-style and component-only installations without guessing desired source; preview/confirm adoption, protect existing paths and data, back up before any migration, keep unknown files for review. Do not require moving a working home or Archive.
 - **Exit:** clean Windows VM and legacy fixture can reach first private turn from a guided flow; repeated installer run is idempotent; cancellation leaves a recoverable state.
@@ -112,4 +118,4 @@ Every phase is planned. Open and discuss a focused issue before its implementati
 
 No forced cloud account, centralized hosting, always-on admin service, wholesale installer rewrite before inventory, automatic mail sending/read-state mutation, default public exposure, unreviewed provider enrollment, hardcoded resident/machine paths, or weakening resident-level authority. This track does not promise hardened inter-process isolation under a shared OS account, solve global identity questions, or supersede the Workbench/Plurality roadmaps.
 
-**Next action:** Complete Slice 1C.3, then run clean-machine Windows and independent novice acceptance before opening Phase 2A. Use the [symptom-led troubleshooting guide](docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md) for safe local checks; component CI does not substitute for field acceptance.
+**Next action:** Build 2A.1 against synthetic/software-only manifests. Keep clean-machine Windows and independent novice acceptance outstanding; complete those before applying installer execution to valuable installations. Use the [symptom-led troubleshooting guide](docs/OPERATION_WELCOME_HOME_1C.3_TROUBLESHOOTING.md) for safe local checks; component CI does not substitute for field acceptance.
