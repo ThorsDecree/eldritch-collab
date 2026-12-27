@@ -12,7 +12,7 @@ from typing import Any
 from .acquisition import AcquisitionError, _load_plan_and_suite, acquire_plan
 from .installation import _is_reparse_info, _json_file, apply_acquisition, preview_install
 from .layout import MANIFEST_RELATIVE_PATH, ManagedLayout
-from .manifest import ManifestValidationError, validate_manifest_file
+from .manifest import validate_manifest_file
 from .planning import build_install_plan
 from .recovery import inspect_recovery, perform_recovery
 
@@ -109,7 +109,7 @@ def _completion_summary(root: Path, receipt_path: Path, report: dict[str, Any]) 
     try:
         validation = validate_manifest_file(manifest_path, root)
         manifest = _json_file(manifest_path, "installation manifest")
-    except (OSError, ValueError, ManifestValidationError, TypeError, RecursionError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return None
     components = manifest.get("components")
     environments = manifest.get("environments")
