@@ -9,7 +9,7 @@ import sys
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from vestigia_manager import acquisition, installation, planning
 from vestigia_manager.catalog import platform_id, validate_catalog

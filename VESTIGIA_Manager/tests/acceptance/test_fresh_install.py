@@ -5,12 +5,14 @@ import json
 import threading
 import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
 
 from vestigia_manager import cli
 from vestigia_manager.ui import create_ui_server
 
 from .harness import (
+    FreshInstallCase,
     acceptance_report,
     build_fresh_install_case,
     install_offline_doubles,
@@ -25,7 +27,7 @@ def _transaction_receipt(root: Path) -> Path:
     return receipts[0]
 
 
-def _run_cli(case, capsys) -> tuple[dict, str, str]:
+def _run_cli(case: FreshInstallCase, capsys: Any) -> tuple[dict[str, Any], str, str]:
     plan_args = [
         "install", "plan", "--root", str(case.root), "--suite", case.suite_id,
         "--catalog", str(case.catalog_path), "--minimum-free-bytes", "1", "--format", "json",
@@ -55,7 +57,9 @@ def _run_cli(case, capsys) -> tuple[dict, str, str]:
     return plan, recovery["transaction_id"], recovery["status"]
 
 
-def _request(server, method: str, path: str, payload: dict | None = None):
+def _request(
+    server: Any, method: str, path: str, payload: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, Any]]:
     headers = {"X-VESTIGIA-Session": server.session_token}
     body = None
     if payload is not None:
@@ -70,7 +74,7 @@ def _request(server, method: str, path: str, payload: dict | None = None):
         connection.close()
 
 
-def _wait_for_operation(server, operation_id: str, expected: set[str]) -> dict:
+def _wait_for_operation(server: Any, operation_id: str, expected: set[str]) -> dict[str, Any]:
     deadline = time.monotonic() + 30
     latest = {}
     while time.monotonic() < deadline:
@@ -84,7 +88,7 @@ def _wait_for_operation(server, operation_id: str, expected: set[str]) -> dict:
     raise AssertionError(f"guided acceptance timed out at {latest.get('phase', 'unknown')}")
 
 
-def _run_guided_ui(case) -> tuple[dict, str, str]:
+def _run_guided_ui(case: FreshInstallCase) -> tuple[dict[str, Any], str, str]:
     server = create_ui_server()
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
@@ -96,14 +100,14 @@ def _run_guided_ui(case) -> tuple[dict, str, str]:
         assert plan["readiness"] == "ready_for_2a3_execution"
         assert not case.root.exists()
 
-        status, snapshot = _request(server, "POST", "/api/operations/acquire", {
+        status, _snapshot = _request(server, "POST", "/api/operations/acquire", {
             "operation_id": operation_id, "plan": plan, "confirm": True,
         })
         assert status == 202
         acquired = _wait_for_operation(server, operation_id, {"awaiting_install"})
         assert acquired["acquisition"]["status"] == "verified"
 
-        status, snapshot = _request(server, "POST", "/api/operations/install", {
+        status, _snapshot = _request(server, "POST", "/api/operations/install", {
             "operation_id": operation_id,
             "preview_digest": acquired["preview_digest"],
             "confirm": True,
@@ -148,5 +152,15 @@ def test_cli_and_guided_ui_share_offline_fresh_install_acceptance(monkeypatch, t
         reports.append(report)
 
     assert report_comparable_evidence(reports[0]) == report_comparable_evidence(reports[1])
-    assert len(command_labels_by_entrypoint["cli"]) == 8
-    assert len(command_labels_by_entrypoint["guided-ui-api"]) == 8
+    expected_commands = [
+        "Runtime and standalone MCP environment preparation",
+        "runtime dependency check",
+        "runtime import-origin and venv identity check",
+        "runtime MCP CLI check",
+        "Runtime CLI check",
+        "house-mcp dependency check",
+        "house-mcp import-origin and venv identity check",
+        "house-mcp MCP CLI check",
+    ]
+    assert command_labels_by_entrypoint["cli"] == expected_commands
+    assert command_labels_by_entrypoint["guided-ui-api"] == expected_commands

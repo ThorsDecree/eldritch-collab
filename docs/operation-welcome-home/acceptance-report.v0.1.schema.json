@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://thorsdecree.github.io/vestigia/schemas/acceptance-report.v0.1.schema.json",
+  "$id": "https://github.com/ThorsDecree/eldritch-collab/blob/main/docs/operation-welcome-home/acceptance-report.v0.1.schema.json",
   "title": "VESTIGIA Manager Acceptance Report v0.1",
   "type": "object",
   "additionalProperties": false,
