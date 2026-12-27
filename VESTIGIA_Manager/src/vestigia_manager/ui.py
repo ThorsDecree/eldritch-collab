@@ -132,8 +132,8 @@ class _ManagerUiHandler(BaseHTTPRequestHandler):
                 "manager_version": __version__,
                 "read_only": True,
                 "bind": "127.0.0.1",
-                "available_views": ["catalog", "layout"],
-                "available_actions": ["acquire_pinned_sources", "install_verified_sources"],
+                "available_views": ["catalog", "layout", "recovery"],
+                "available_actions": ["inspect_transactions", "acquire_pinned_sources", "install_verified_sources", "confirmed_recovery"],
             })
             return
 
@@ -220,6 +220,20 @@ class _ManagerUiHandler(BaseHTTPRequestHandler):
             self._send_json(200, snapshot)
             return
 
+        if parsed.path == "/api/recovery":
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            roots = query.get("root", [])
+            if set(query) != {"root"} or len(roots) != 1:
+                self._send_json(400, {"error": "invalid_recovery_request", "message": "Provide one destination to inspect."})
+                return
+            try:
+                report = self.server.operations.discover_root(roots[0])
+            except OperationError as exc:
+                self._send_json(exc.status, {"error": exc.code, "message": str(exc)})
+                return
+            self._send_json(200, report)
+            return
+
         if parsed.path == "/api/layout":
             values = parse_qs(parsed.query, keep_blank_values=True).get("root", [])
             if len(values) != 1 or not values[0] or len(values[0]) > 4096:
@@ -263,7 +277,12 @@ class _ManagerUiHandler(BaseHTTPRequestHandler):
         if not self._valid_host() or not self._valid_origin() or not self._valid_session():
             return
         parsed = urlsplit(self.path)
-        if parsed.query or parsed.path not in {"/api/operations/acquire", "/api/operations/install"}:
+        if parsed.query or parsed.path not in {
+            "/api/operations/acquire",
+            "/api/operations/install",
+            "/api/recovery/preview",
+            "/api/recovery/confirm",
+        }:
             self._send_json(404, {"error": "not_found"})
             return
         if self.headers.get_content_type() != "application/json":
@@ -292,12 +311,27 @@ class _ManagerUiHandler(BaseHTTPRequestHandler):
                 if payload["confirm"] is not True:
                     raise OperationError("confirmation_required", "Check the source-acquisition confirmation before continuing.")
                 snapshot = self.server.operations.start_acquisition(payload["operation_id"], payload["plan"])
-            else:
+            elif parsed.path == "/api/operations/install":
                 if set(payload) != {"operation_id", "preview_digest", "confirm"}:
                     raise OperationError("invalid_operation_request", "Review the install preview and confirm installation.")
                 if payload["confirm"] is not True:
                     raise OperationError("confirmation_required", "Check the install confirmation after reviewing its effects.")
                 snapshot = self.server.operations.start_install(payload["operation_id"], payload["preview_digest"])
+            elif parsed.path == "/api/recovery/preview":
+                if set(payload) != {"root", "transaction_id", "action"}:
+                    raise OperationError("invalid_recovery_request", "Choose a transaction and action from the current inspection.")
+                snapshot = self.server.operations.preview_recovery(payload["root"], payload["transaction_id"], payload["action"])
+                self._send_json(200, snapshot)
+                return
+            else:
+                expected = {"operation_id", "root", "transaction_id", "action", "preview_digest", "confirm"}
+                if set(payload) != expected:
+                    raise OperationError("invalid_recovery_request", "Review the current recovery preview and confirm the selected action.")
+                if payload["confirm"] is not True:
+                    raise OperationError("confirmation_required", "Check the recovery confirmation after reviewing the effects.")
+                snapshot = self.server.operations.start_recovery(
+                    payload["operation_id"], payload["root"], payload["transaction_id"], payload["action"], payload["preview_digest"]
+                )
         except OperationError as exc:
             self._send_json(exc.status, {"error": exc.code, "message": str(exc)})
             return

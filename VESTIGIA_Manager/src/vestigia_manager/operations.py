@@ -10,12 +10,18 @@ from pathlib import Path
 from typing import Any
 
 from .acquisition import AcquisitionError, _load_plan_and_suite, acquire_plan
-from .installation import apply_acquisition, preview_install
+from .installation import _check_managed_path, _is_reparse_info, _json_file, apply_acquisition, preview_install
+from .layout import MANIFEST_RELATIVE_PATH, ManagedLayout
+from .manifest import validate_manifest_file
 from .planning import build_install_plan
+from .recovery import inspect_recovery, perform_recovery
 
 
 _OPERATION_ID = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+_TRANSACTION_ID = re.compile(r"^txn-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$")
 _RECEIPT_LIMIT_BYTES = 4 * 1024 * 1024
+_DISCOVERY_LIMIT = 64
+_RECOVERY_ACTIONS = {"apply", "resume", "finalize", "rollback", "unlock"}
 
 
 class OperationError(ValueError):
@@ -56,6 +62,90 @@ def _safe_status(value: Any) -> str:
 
 def _safe_id(value: Any, fallback: str) -> str:
     return value if isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,62}", value) else fallback
+
+
+def _safe_recovery_report(report: dict[str, Any], transaction_id: str) -> dict[str, Any]:
+    states = {"absent", "complete", "partial_owned", "modified_or_unsafe", "unowned", "unsafe", "incomplete", "usable", "verified"}
+    lock = report.get("lock") if isinstance(report.get("lock"), dict) else {}
+    lock_state = lock.get("state") if isinstance(lock.get("state"), str) and lock.get("state") in {"absent", "active", "stale", "indeterminate"} else "indeterminate"
+    status = report.get("status") if isinstance(report.get("status"), str) and report.get("status") in {
+        "blocked", "ready_to_apply", "verified", "finalizable", "resumable", "rolled_back", "rollback_in_progress"
+    } else "blocked"
+
+    def rows(key: str) -> list[dict[str, str]]:
+        values = report.get(key)
+        if not isinstance(values, list):
+            return []
+        projected = []
+        for item in values[:32]:
+            if not isinstance(item, dict):
+                continue
+            item_id = _safe_id(item.get("id"), "item")
+            state = item.get("state") if isinstance(item.get("state"), str) and item.get("state") in states else "unknown"
+            projected.append({"id": item_id, "state": state})
+        return projected
+
+    actions = report.get("actions")
+    safe_actions = [item for item in actions[:5] if isinstance(item, str) and item in _RECOVERY_ACTIONS] if isinstance(actions, list) else []
+    manifest = report.get("manifest") if isinstance(report.get("manifest"), str) and report.get("manifest") in {"absent", "matches_candidate", "matches_verified_receipt", "conflict", "unknown"} else "unknown"
+    return {
+        "transaction_id": transaction_id,
+        "status": status,
+        "lock_state": lock_state,
+        "components": rows("components"),
+        "environments": rows("environments"),
+        "manifest": manifest,
+        "actions": safe_actions,
+        "manual_review": status == "blocked" and not safe_actions,
+        "blocker_count": min(len(report.get("blockers", [])) if isinstance(report.get("blockers"), list) else 0, 32),
+    }
+
+
+def _completion_summary(root: Path, receipt_path: Path, report: dict[str, Any]) -> dict[str, Any] | None:
+    if report.get("status") != "verified":
+        return None
+    layout = ManagedLayout(root)
+    try:
+        manifest_path = _check_managed_path(layout, MANIFEST_RELATIVE_PATH, final_kind="file")
+        validation = validate_manifest_file(manifest_path, root)
+        manifest = _json_file(manifest_path, "installation manifest")
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+    components = manifest.get("components")
+    environments = manifest.get("environments")
+    if not isinstance(components, list) or not isinstance(environments, list):
+        return None
+    safe_components = []
+    for item in components[:32]:
+        if not isinstance(item, dict):
+            continue
+        component_id = _safe_id(item.get("id"), "component")
+        version = item.get("version")
+        install_path = item.get("install_path")
+        kind = item.get("kind")
+        if not all(isinstance(value, str) and value and len(value) <= 256 for value in (version, install_path, kind)):
+            continue
+        safe_components.append({"id": component_id, "kind": kind, "version": version, "path": install_path})
+    safe_environments = []
+    for item in environments[:32]:
+        if not isinstance(item, dict):
+            continue
+        env_id, path = item.get("id"), item.get("path")
+        if isinstance(env_id, str) and isinstance(path, str) and len(path) <= 256:
+            safe_environments.append({"id": _safe_id(env_id, "environment"), "path": path})
+    installation_receipt = receipt_path.parent / "installation-receipt.json"
+    return {
+        "verified": True,
+        "manifest_path": str(manifest_path),
+        "acquisition_receipt": str(receipt_path),
+        "installation_receipt": str(installation_receipt),
+        "release_channel": manifest.get("release_channel") if isinstance(manifest.get("release_channel"), str) and manifest.get("release_channel") in {"stable", "preview", "development"} else "unknown",
+        "components": safe_components,
+        "environments": safe_environments,
+        "configured_sections": validation.get("counts", {}),
+        "software_only": validation.get("state") == "software-only",
+        "next_steps": ["Create or import a resident Home", "Choose provider settings", "Set up credentials", "Review and start resident services"],
+    }
 
 
 def _receipt_progress(receipt: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -237,6 +327,211 @@ class OperationRegistry:
             thread.start()
             return self._snapshot_locked(operation)
 
+    def discover_root(self, root: str | Path) -> dict[str, Any]:
+        """Read only the selected root's bounded transaction workspace."""
+        if not isinstance(root, (str, Path)) or not str(root).strip() or len(str(root)) > 4096:
+            raise OperationError("invalid_root", "Enter one full destination path to check for an existing transaction.")
+        selected = Path(root).expanduser()
+        if not selected.is_absolute():
+            raise OperationError("invalid_root", "Choose an absolute destination path.")
+        selected = selected.absolute()
+        try:
+            info = selected.lstat()
+        except FileNotFoundError:
+            return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "fresh", "transactions": [], "truncated": False}
+        except OSError:
+            return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "manual_review", "transactions": [], "truncated": False}
+        if stat.S_ISLNK(info.st_mode) or _is_reparse_info(info) or not stat.S_ISDIR(info.st_mode):
+            return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "manual_review", "transactions": [], "truncated": False}
+        try:
+            names = []
+            with os.scandir(selected) as entries:
+                for entry in entries:
+                    names.append(entry.name)
+                    if len(names) > 256:
+                        return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "too_many_root_entries", "transactions": [], "truncated": True}
+        except OSError:
+            return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "manual_review", "transactions": [], "truncated": False}
+        if not names:
+            return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "fresh", "transactions": [], "truncated": False}
+
+        recovery_dir = selected / "Recovery"
+        try:
+            recovery_info = recovery_dir.lstat()
+        except FileNotFoundError:
+            return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "destination_conflict", "transactions": [], "truncated": False}
+        except OSError:
+            return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "manual_review", "transactions": [], "truncated": False}
+        if stat.S_ISLNK(recovery_info.st_mode) or _is_reparse_info(recovery_info) or not stat.S_ISDIR(recovery_info.st_mode):
+            return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "manual_review", "transactions": [], "truncated": False}
+        transactions_dir = recovery_dir / "transactions"
+        try:
+            transactions_info = transactions_dir.lstat()
+        except FileNotFoundError:
+            state = "empty_transaction_workspace" if names == ["Recovery"] else "destination_conflict"
+            return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": state, "transactions": [], "truncated": False}
+        except OSError:
+            return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "manual_review", "transactions": [], "truncated": False}
+        if stat.S_ISLNK(transactions_info.st_mode) or _is_reparse_info(transactions_info) or not stat.S_ISDIR(transactions_info.st_mode):
+            return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "manual_review", "transactions": [], "truncated": False}
+        try:
+            names = []
+            with os.scandir(transactions_dir) as entries:
+                for entry in entries:
+                    names.append(entry.name)
+                    if len(names) > _DISCOVERY_LIMIT:
+                        return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "too_many_transactions", "transactions": [], "truncated": True}
+        except OSError:
+            return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "manual_review", "transactions": [], "truncated": False}
+        if not names:
+            return {"schema_version": "vestigia.manager-recovery-discovery.v0.1", "root": str(selected), "state": "empty_transaction_workspace", "transactions": [], "truncated": False}
+
+        transactions = []
+        for name in sorted(names):
+            if not _TRANSACTION_ID.fullmatch(name):
+                transactions.append({"transaction_id": None, "status": "blocked", "actions": [], "manual_review": True, "blocker_count": 1})
+                continue
+            transaction_dir = transactions_dir / name
+            receipt_path = transaction_dir / "acquisition.json"
+            try:
+                transaction_info = transaction_dir.lstat()
+                receipt_info = receipt_path.lstat()
+                if (stat.S_ISLNK(transaction_info.st_mode) or _is_reparse_info(transaction_info) or not stat.S_ISDIR(transaction_info.st_mode)
+                    or stat.S_ISLNK(receipt_info.st_mode) or _is_reparse_info(receipt_info) or not stat.S_ISREG(receipt_info.st_mode)
+                    or receipt_info.st_size > _RECEIPT_LIMIT_BYTES):
+                    raise OSError("unsafe transaction receipt")
+                report = inspect_recovery(receipt_path, selected)
+                summary = _safe_recovery_report(report, name)
+                summary["receipt_path"] = str(receipt_path)
+                completion = _completion_summary(selected, receipt_path, report)
+                if completion is not None:
+                    summary["completion"] = completion
+                transactions.append(summary)
+            except (OSError, ValueError, RuntimeError, TypeError):
+                transactions.append({"transaction_id": name, "receipt_path": str(receipt_path), "status": "blocked", "actions": [], "manual_review": True, "blocker_count": 1})
+        active = [item for item in transactions if item.get("status") not in {"rolled_back"}]
+        if len(transactions) > 1:
+            state = "multiple_transactions"
+        elif transactions:
+            state = "transaction_found"
+        elif names:
+            state = "manual_review"
+        else:
+            state = "fresh"
+        return {
+            "schema_version": "vestigia.manager-recovery-discovery.v0.1",
+            "root": str(selected),
+            "state": state,
+            "transactions": transactions,
+            "truncated": False,
+            "active_transaction_count": len(active),
+        }
+
+    def preview_recovery(self, root: str | Path, transaction_id: str, action: str) -> dict[str, Any]:
+        selected = self._recovery_root(root)
+        if not isinstance(transaction_id, str) or not _TRANSACTION_ID.fullmatch(transaction_id):
+            raise OperationError("invalid_transaction", "Choose one transaction from the Manager's inspection results.")
+        if not isinstance(action, str) or action not in _RECOVERY_ACTIONS:
+            raise OperationError("invalid_recovery_action", "Choose a recovery action shown by the current inspection.")
+        receipt_path = selected / "Recovery" / "transactions" / transaction_id / "acquisition.json"
+        report = inspect_recovery(receipt_path, selected)
+        summary = _safe_recovery_report(report, transaction_id)
+        if action not in summary["actions"]:
+            raise OperationError("recovery_action_unavailable", "That action is not available for the current transaction state. Inspect it again.", status=409)
+        install_preview = None
+        if action == "apply":
+            try:
+                install_preview = preview_install(receipt_path, selected)
+            except Exception:
+                raise OperationError("install_preview_unavailable", "A fresh installation preview is unavailable. The transaction was left unchanged.", status=409) from None
+        effects = {
+            "apply": "Install the verified staged suite using the reviewed effects, then verify and commit the software-only manifest.",
+            "resume": "Resume the interrupted installation from its verified transaction receipts. The Manager will check the state again before writing.",
+            "finalize": "Revalidate the completed component and environment state, then commit the verified manifest.",
+            "rollback": "Remove only incomplete outputs proven to belong to this transaction; preserve unproven or changed files.",
+            "unlock": "Remove this transaction's verified stale lock. No installation will be resumed automatically.",
+        }
+        digest = _canonical_digest({"root": str(selected), "transaction_id": transaction_id, "action": action, "report": report, "install_preview": install_preview})
+        return {
+            "schema_version": "vestigia.manager-recovery-preview.v0.1",
+            "root": str(selected),
+            "transaction_id": transaction_id,
+            "action": action,
+            "status": summary["status"],
+            "lock_state": summary["lock_state"],
+            "components": summary["components"],
+            "environments": summary["environments"],
+            "manifest": summary["manifest"],
+            "effects": effects[action],
+            "install_preview": install_preview,
+            "preview_digest": digest,
+        }
+
+    def start_recovery(self, operation_id: str, root: str | Path, transaction_id: str, action: str, preview_digest: str) -> dict[str, Any]:
+        self._validate_operation_id(operation_id)
+        if not isinstance(preview_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", preview_digest):
+            raise OperationError("invalid_preview", "Review the current recovery preview and confirm it again.")
+        root_path = self._recovery_root(root)
+        fingerprint = _canonical_digest({"root": str(root_path), "transaction_id": transaction_id, "action": action, "preview_digest": preview_digest})
+        with self._lock:
+            existing = self._operations.get(operation_id)
+            if existing is not None:
+                if existing.get("request_digest") != fingerprint:
+                    raise OperationError("operation_conflict", "This operation ID already belongs to a different confirmed action.", status=409)
+                return self._snapshot_locked(existing)
+        preview = self.preview_recovery(root_path, transaction_id, action)
+        if preview["preview_digest"] != preview_digest:
+            raise OperationError("recovery_preview_changed", "The transaction changed after preview. Refresh its status and review it again.", status=409)
+        with self._lock:
+            existing = self._operations.get(operation_id)
+            if existing is not None:
+                if existing.get("request_digest") != fingerprint:
+                    raise OperationError("operation_conflict", "This operation ID already belongs to a different confirmed action.", status=409)
+                return self._snapshot_locked(existing)
+            root_key = _root_key(root_path)
+            owner = self._root_owners.get(root_key)
+            if owner is not None:
+                prior = self._operations.get(owner, {})
+                if prior.get("phase") in {"acquiring", "awaiting_install", "installing", "recovering", "awaiting_recovery_confirmation"}:
+                    raise OperationError("destination_busy", "Another guided action is still active for this destination. Wait for its receipt-backed status before continuing.", status=409)
+            operation = {
+                "kind": "recovery",
+                "operation_id": operation_id,
+                "request_digest": fingerprint,
+                "root": str(root_path),
+                "root_key": root_key,
+                "transaction_id": transaction_id,
+                "receipt_path": root_path / "Recovery" / "transactions" / transaction_id / "acquisition.json",
+                "action": action,
+                "phase": "recovering",
+                "message": "Rechecking the transaction before applying the confirmed action.",
+                "recovery_preview": preview,
+                "recovery_digest": preview_digest,
+                "error_code": None,
+            }
+            self._operations[operation_id] = operation
+            self._root_owners[root_key] = operation_id
+            thread = threading.Thread(target=self._recovery_worker, args=(operation_id,), name="vestigia-manager-recovery", daemon=True)
+            operation["thread"] = thread
+            thread.start()
+            return self._snapshot_locked(operation)
+
+    @staticmethod
+    def _recovery_root(root: str | Path) -> Path:
+        if not isinstance(root, (str, Path)) or not str(root).strip() or len(str(root)) > 4096:
+            raise OperationError("invalid_root", "Enter one full destination path to inspect.")
+        selected = Path(root).expanduser()
+        if not selected.is_absolute():
+            raise OperationError("invalid_root", "Choose an absolute destination path.")
+        selected = selected.absolute()
+        try:
+            info = selected.lstat()
+        except OSError as exc:
+            raise OperationError("invalid_root", "The selected destination is unavailable for recovery inspection.") from exc
+        if stat.S_ISLNK(info.st_mode) or _is_reparse_info(info) or not stat.S_ISDIR(info.st_mode):
+            raise OperationError("invalid_root", "Recovery actions require a real destination directory without links or reparse points.")
+        return selected
+
     def get(self, operation_id: str) -> dict[str, Any]:
         self._validate_operation_id(operation_id)
         with self._lock:
@@ -327,12 +622,59 @@ class OperationRegistry:
                     operation["message"] = "The install preview changed. Review the updated effects and confirm again."
                 return
             apply_acquisition(receipt_path, root)
+            report = inspect_recovery(receipt_path, root)
+            completion = _completion_summary(Path(root), receipt_path, report)
             with self._lock:
                 operation = self._operations[operation_id]
                 operation["phase"] = "complete"
                 operation["message"] = "The software-only installation manifest was verified and committed."
+                operation["completion"] = completion
         except Exception:
             self._set_failure(operation_id, "installation_failed", "Installation stopped. Review the transaction receipt before recovery.")
+
+    def _recovery_worker(self, operation_id: str) -> None:
+        with self._lock:
+            operation = self._operations[operation_id]
+            root = operation["root"]
+            transaction_id = operation["transaction_id"]
+            action = operation["action"]
+            expected_digest = operation["recovery_digest"]
+            receipt_path = operation["receipt_path"]
+        try:
+            current = self.preview_recovery(root, transaction_id, action)
+            if current["preview_digest"] != expected_digest:
+                with self._lock:
+                    operation = self._operations[operation_id]
+                    operation["phase"] = "awaiting_recovery_confirmation"
+                    operation["message"] = "The transaction changed before the action started. Review this fresh preview and confirm again."
+                    operation["recovery_preview"] = current
+                    operation["recovery_digest"] = current["preview_digest"]
+                return
+            if action == "apply":
+                apply_acquisition(receipt_path, root)
+            else:
+                perform_recovery(action, receipt_path, root)
+            report = inspect_recovery(receipt_path, root)
+            summary = _safe_recovery_report(report, transaction_id)
+            completion = _completion_summary(Path(root), receipt_path, report)
+            with self._lock:
+                operation = self._operations[operation_id]
+                operation["phase"] = "recovery_complete"
+                operation["message"] = {
+                    "apply": "The verified suite was installed and its software-only manifest was checked.",
+                    "resume": "The explicit recovery action finished. No further action was started.",
+                    "finalize": "The existing installation was revalidated and its manifest was finalized.",
+                    "rollback": "The explicit rollback finished. No other destination files were removed.",
+                    "unlock": "The verified stale lock was removed. Installation was not resumed.",
+                }[action]
+                operation["recovery_result"] = summary
+                operation["completion"] = completion
+        except Exception:
+            with self._lock:
+                operation = self._operations[operation_id]
+                operation["phase"] = "recovery_failed"
+                operation["error_code"] = "recovery_failed"
+                operation["message"] = "The confirmed action could not finish. Transaction evidence was preserved; inspect its current state before deciding what to do next."
 
     def _set_failure(self, operation_id: str, code: str, message: str) -> None:
         with self._lock:
@@ -358,6 +700,15 @@ class OperationRegistry:
             "installation": installation,
             "error_code": operation["error_code"],
         }
+        if operation.get("kind") == "recovery":
+            snapshot["kind"] = "recovery"
+            snapshot["action"] = operation["action"]
+            snapshot["recovery_preview"] = json.loads(json.dumps(operation["recovery_preview"], ensure_ascii=False))
+            snapshot["recovery_digest"] = operation["recovery_digest"]
+            if operation.get("recovery_result") is not None:
+                snapshot["recovery_result"] = json.loads(json.dumps(operation["recovery_result"], ensure_ascii=False))
+        if operation.get("completion") is not None:
+            snapshot["completion"] = json.loads(json.dumps(operation["completion"], ensure_ascii=False))
         if operation["phase"] in {"awaiting_install", "installing", "complete"} and operation["preview"] is not None:
             snapshot["preview"] = json.loads(json.dumps(operation["preview"], ensure_ascii=False))
             snapshot["preview_digest"] = operation["preview_digest"]

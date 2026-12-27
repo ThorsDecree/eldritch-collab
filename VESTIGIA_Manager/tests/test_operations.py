@@ -225,3 +225,182 @@ def test_one_destination_cannot_start_two_guided_operations(monkeypatch, tmp_pat
     assert error.value.code == "destination_busy"
     assert calls["acquire"] <= 1
 
+
+def test_destination_discovery_is_read_only_and_survives_registry_restart(monkeypatch, tmp_path) -> None:
+    root = tmp_path / "VESTIGIA Home"
+    first = OperationRegistry().discover_root(root)
+    assert first["state"] == "fresh"
+    assert not root.exists()
+
+    transaction_id = "txn-20261227T012345Z-deadbeef"
+    receipt_path = root / "Recovery" / "transactions" / transaction_id / "acquisition.json"
+    receipt_path.parent.mkdir(parents=True)
+    receipt_path.write_text("{}", encoding="utf-8")
+    receipt = receipt_path.read_bytes()
+    report = {
+        "status": "verified",
+        "transaction_id": transaction_id,
+        "lock": {"state": "absent"},
+        "components": [{"id": "runtime", "state": "complete"}],
+        "environments": [{"id": "runtime", "state": "usable"}],
+        "manifest": "matches_verified_receipt",
+        "actions": ["inspect"],
+        "blockers": [],
+    }
+    monkeypatch.setattr(operations, "inspect_recovery", lambda *_args: report)
+    monkeypatch.setattr(operations, "_completion_summary", lambda *_args: {
+        "verified": True, "components": [{"id": "runtime", "version": "1.0", "path": "Runtime"}],
+        "environments": [{"id": "runtime", "path": "Runtime/.venv"}], "software_only": True,
+    })
+
+    after_restart = OperationRegistry().discover_root(root)
+    assert after_restart["state"] == "transaction_found"
+    assert after_restart["transactions"][0]["status"] == "verified"
+    assert after_restart["transactions"][0]["completion"]["verified"] is True
+    assert receipt_path.read_bytes() == receipt
+
+
+def test_destination_discovery_preserves_unmanaged_conflicts(tmp_path) -> None:
+    root = tmp_path / "existing work"
+    root.mkdir()
+    marker = root / "keep.txt"
+    marker.write_text("operator data", encoding="utf-8")
+
+    report = OperationRegistry().discover_root(root)
+
+    assert report["state"] == "destination_conflict"
+    assert report["transactions"] == []
+    assert marker.read_text(encoding="utf-8") == "operator data"
+
+
+def test_completion_summary_projects_only_validated_manifest_facts(monkeypatch, tmp_path) -> None:
+    root = tmp_path / "VESTIGIA Home"
+    root.mkdir()
+    receipt_path = root / "Recovery" / "transactions" / "txn-20261227T012345Z-deadbeef" / "acquisition.json"
+    manifest = {
+        "release_channel": "development",
+        "components": [{"id": "runtime", "kind": "runtime", "version": "1.2.3", "install_path": "Runtime"}],
+        "environments": [{"id": "runtime", "path": "Runtime/.venv"}],
+    }
+    monkeypatch.setattr(operations, "validate_manifest_file", lambda *_args: {"counts": {"homes": 0}, "state": "software-only"})
+    monkeypatch.setattr(operations, "_json_file", lambda *_args: manifest)
+
+    completion = operations._completion_summary(root, receipt_path, {"status": "verified"})
+
+    assert completion is not None
+    assert completion["verified"] is True
+    assert completion["components"] == [{"id": "runtime", "kind": "runtime", "version": "1.2.3", "path": "Runtime"}]
+    assert completion["environments"] == [{"id": "runtime", "path": "Runtime/.venv"}]
+    assert completion["software_only"] is True
+    assert "configured_sections" in completion
+
+
+def test_discovery_marks_malformed_receipts_for_manual_review(tmp_path) -> None:
+    root = tmp_path / "VESTIGIA Home"
+    transaction_id = "txn-20261227T012345Z-deadbeef"
+    (root / "Recovery" / "transactions" / transaction_id).mkdir(parents=True)
+
+    report = OperationRegistry().discover_root(root)
+
+    assert report["state"] == "transaction_found"
+    assert report["transactions"][0]["status"] == "blocked"
+    assert report["transactions"][0]["manual_review"] is True
+    assert report["transactions"][0]["actions"] == []
+
+
+def test_discovery_does_not_follow_transaction_directory_symlinks(tmp_path) -> None:
+    root = tmp_path / "VESTIGIA Home"
+    transactions = root / "Recovery" / "transactions"
+    transactions.mkdir(parents=True)
+    target = tmp_path / "outside transaction"
+    target.mkdir()
+    link = transactions / "txn-20261227T012345Z-deadbeef"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks are unavailable on this host")
+
+    report = OperationRegistry().discover_root(root)
+
+    assert report["transactions"][0]["manual_review"] is True
+    assert report["transactions"][0]["actions"] == []
+
+
+def test_discovery_reports_multiple_transactions_without_selecting_one(tmp_path) -> None:
+    root = tmp_path / "VESTIGIA Home"
+    transactions = root / "Recovery" / "transactions"
+    transactions.mkdir(parents=True)
+    for transaction_id in ("txn-20261227T012345Z-deadbeef", "txn-20261227T012346Z-feedbeef"):
+        (transactions / transaction_id).mkdir()
+
+    report = OperationRegistry().discover_root(root)
+
+    assert report["state"] == "multiple_transactions"
+    assert len(report["transactions"]) == 2
+    assert all(item["manual_review"] for item in report["transactions"])
+
+
+def test_recovery_preview_rejects_unauthorized_actions_and_stale_confirmation(monkeypatch, tmp_path) -> None:
+    root = tmp_path / "VESTIGIA Home"
+    root.mkdir()
+    transaction_id = "txn-20261227T012345Z-deadbeef"
+    report = {
+        "status": "resumable", "transaction_id": transaction_id,
+        "lock": {"state": "absent"}, "components": [], "environments": [],
+        "manifest": "absent", "actions": ["resume", "inspect"], "blockers": [],
+    }
+    monkeypatch.setattr(operations, "inspect_recovery", lambda *_args: report)
+    monkeypatch.setattr(operations, "_completion_summary", lambda *_args: None)
+    performed = []
+    monkeypatch.setattr(operations, "perform_recovery", lambda *_args: performed.append("write"))
+
+    registry = OperationRegistry()
+    preview = registry.preview_recovery(root, transaction_id, "resume")
+    with pytest.raises(OperationError) as unauthorized:
+        registry.preview_recovery(root, transaction_id, "rollback")
+    assert unauthorized.value.code == "recovery_action_unavailable"
+    with pytest.raises(OperationError) as malformed:
+        registry.preview_recovery(root, transaction_id, {"action": "resume"})
+    assert malformed.value.code == "invalid_recovery_action"
+
+    report["components"] = [{"id": "runtime", "state": "partial_owned"}]
+    with pytest.raises(OperationError) as stale:
+        registry.start_recovery("operation_stale_recovery_01", root, transaction_id, "resume", preview["preview_digest"])
+    assert stale.value.code == "recovery_preview_changed"
+    assert performed == []
+
+
+def test_recovery_confirmation_runs_once_and_duplicate_returns_same_operation(monkeypatch, tmp_path) -> None:
+    root = tmp_path / "VESTIGIA Home"
+    root.mkdir()
+    transaction_id = "txn-20261227T012345Z-deadbeef"
+    report = {
+        "status": "resumable", "transaction_id": transaction_id,
+        "lock": {"state": "absent"}, "components": [], "environments": [],
+        "manifest": "absent", "actions": ["resume", "inspect"], "blockers": [],
+    }
+    calls = []
+    monkeypatch.setattr(operations, "inspect_recovery", lambda *_args: report)
+    monkeypatch.setattr(operations, "_completion_summary", lambda *_args: None)
+
+    def perform(action, *_args):
+        calls.append(action)
+        report["status"] = "verified"
+        report["actions"] = ["inspect"]
+
+    monkeypatch.setattr(operations, "perform_recovery", perform)
+    registry = OperationRegistry()
+    preview = registry.preview_recovery(root, transaction_id, "resume")
+    operation_id = "operation_recovery_once_01"
+    started = registry.start_recovery(operation_id, root, transaction_id, "resume", preview["preview_digest"])
+    assert started["phase"] == "recovering"
+
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline and registry.get(operation_id)["phase"] == "recovering":
+        time.sleep(0.01)
+    complete = registry.get(operation_id)
+    duplicate = registry.start_recovery(operation_id, root, transaction_id, "resume", preview["preview_digest"])
+    assert complete["phase"] == "recovery_complete"
+    assert duplicate["phase"] == "recovery_complete"
+    assert calls == ["resume"]
+
