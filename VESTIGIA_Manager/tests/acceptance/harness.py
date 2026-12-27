@@ -35,6 +35,15 @@ class FreshInstallCase:
     credential_sha256: str
 
 
+@dataclass(frozen=True)
+class FaultInjection:
+    """Deterministic failures placed at the Manager's external-effect seams."""
+
+    network_unavailable: bool = False
+    download_interrupt_after_bytes: int | None = None
+    environment_preparation_interruption: str | None = None
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -144,8 +153,11 @@ def build_fresh_install_case(workspace: Path) -> FreshInstallCase:
 def install_offline_doubles(
     monkeypatch: Any,
     case: FreshInstallCase,
+    *,
+    fault: FaultInjection | None = None,
 ) -> list[str]:
     """Replace source export and environment commands with deterministic local fixtures."""
+    fault = fault or FaultInjection()
     origin = str(case.catalog_path.resolve())
     monkeypatch.setattr(planning, "load_catalog", lambda _path=None: (case.catalog, origin))
     monkeypatch.setattr(acquisition, "load_catalog", lambda _path=None: (case.catalog, origin))
@@ -153,6 +165,8 @@ def install_offline_doubles(
     def export_fixture(_repository: str, commit: str, destination: Path, _cache: Path) -> dict[str, Any]:
         if commit != _COMMIT:
             raise AssertionError("acceptance harness received an unexpected source pin")
+        if fault.network_unavailable:
+            raise acquisition.AcquisitionError("simulated source network unavailable")
         shutil.copyfile(case.source_archive, destination)
         return {
             "resolved_commit": commit,
@@ -161,6 +175,36 @@ def install_offline_doubles(
         }
 
     monkeypatch.setattr(acquisition, "_export_git_archive", export_fixture)
+    if fault.download_interrupt_after_bytes is not None:
+        if fault.download_interrupt_after_bytes < 1:
+            raise ValueError("download_interrupt_after_bytes must be positive")
+
+        class InterruptedResponse:
+            def __init__(self) -> None:
+                self._read_once = False
+                self._payload = case.source_archive.read_bytes()
+
+            def __enter__(self) -> InterruptedResponse:
+                return self
+
+            def __exit__(self, *_args: Any) -> None:
+                return None
+
+            def geturl(self) -> str:
+                return "https://example.com/acceptance-fixture.tar"
+
+            def read(self, _size: int = -1) -> bytes:
+                if self._read_once:
+                    raise ConnectionError("simulated interrupted download")
+                self._read_once = True
+                return self._payload[:fault.download_interrupt_after_bytes]
+
+        monkeypatch.setattr(
+            acquisition.urllib.request,
+            "urlopen",
+            lambda *_args, **_kwargs: InterruptedResponse(),
+        )
+
     command_labels: list[str] = []
 
     def run_synthetic_command(
@@ -170,6 +214,10 @@ def install_offline_doubles(
         command_labels.append(label)
         if "--runtime-root" not in command:
             return
+        if fault.environment_preparation_interruption is not None and label == (
+            "Runtime and standalone MCP environment preparation"
+        ):
+            raise installation.InstallationError(fault.environment_preparation_interruption)
         runtime_root = Path(command[command.index("--runtime-root") + 1])
         mcp_root = Path(command[command.index("--mcp-root") + 1])
         scripts_name = "Scripts" if os.name == "nt" else "bin"
