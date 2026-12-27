@@ -359,6 +359,9 @@ def test_recovery_preview_rejects_unauthorized_actions_and_stale_confirmation(mo
     with pytest.raises(OperationError) as unauthorized:
         registry.preview_recovery(root, transaction_id, "rollback")
     assert unauthorized.value.code == "recovery_action_unavailable"
+    with pytest.raises(OperationError) as malformed:
+        registry.preview_recovery(root, transaction_id, {"action": "resume"})
+    assert malformed.value.code == "invalid_recovery_action"
 
     report["components"] = [{"id": "runtime", "state": "partial_owned"}]
     with pytest.raises(OperationError) as stale:
