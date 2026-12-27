@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .acquisition import AcquisitionError, _load_plan_and_suite, acquire_plan
-from .installation import _is_reparse_info, _json_file, apply_acquisition, preview_install
+from .installation import _check_managed_path, _is_reparse_info, _json_file, apply_acquisition, preview_install
 from .layout import MANIFEST_RELATIVE_PATH, ManagedLayout
 from .manifest import validate_manifest_file
 from .planning import build_install_plan
@@ -105,8 +105,8 @@ def _completion_summary(root: Path, receipt_path: Path, report: dict[str, Any]) 
     if report.get("status") != "verified":
         return None
     layout = ManagedLayout(root)
-    manifest_path = layout.resolve_managed(MANIFEST_RELATIVE_PATH)
     try:
+        manifest_path = _check_managed_path(layout, MANIFEST_RELATIVE_PATH, final_kind="file")
         validation = validate_manifest_file(manifest_path, root)
         manifest = _json_file(manifest_path, "installation manifest")
     except (OSError, ValueError, TypeError, RecursionError):
@@ -431,7 +431,7 @@ class OperationRegistry:
         selected = self._recovery_root(root)
         if not isinstance(transaction_id, str) or not _TRANSACTION_ID.fullmatch(transaction_id):
             raise OperationError("invalid_transaction", "Choose one transaction from the Manager's inspection results.")
-        if action not in _RECOVERY_ACTIONS:
+        if not isinstance(action, str) or action not in _RECOVERY_ACTIONS:
             raise OperationError("invalid_recovery_action", "Choose a recovery action shown by the current inspection.")
         receipt_path = selected / "Recovery" / "transactions" / transaction_id / "acquisition.json"
         report = inspect_recovery(receipt_path, selected)
