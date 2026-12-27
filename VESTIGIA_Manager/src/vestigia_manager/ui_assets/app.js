@@ -475,7 +475,9 @@
     const inspectButton = wizardButton("Check this destination", "secondary", false, async () => {
       results.textContent = "Reading the transaction workspace. No files will be changed.";
       try {
-        const report = await api("/api/recovery?root=" + encodeURIComponent(input.value.trim()));
+        const inspectedRoot = input.value.trim();
+        const report = await api("/api/recovery?root=" + encodeURIComponent(inspectedRoot));
+        if (input.value.trim() !== inspectedRoot) return;
         renderRecoveryDiscovery(results, report);
       } catch (error) {
         results.replaceChildren(node("p", "wizard-error", String(error.message || error)));
@@ -526,6 +528,7 @@
       too_many_root_entries: "This destination is too busy for a bounded scan"
     };
     container.append(node("h3", "wizard-section-title", stateLabels[report.state] || "Destination inspection"));
+    container.append(node("p", "wizard-help", "Destination: " + report.root));
     if (report.state === "fresh") {
       container.append(node("p", "wizard-help", "This read-only scan found no existing Manager transaction. You can continue with a fresh plan."));
     } else if (report.state === "destination_conflict" || report.state === "manual_review" || report.state.startsWith("too_many")) {
