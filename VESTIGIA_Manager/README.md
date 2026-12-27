@@ -136,7 +136,10 @@ The CLI never prints environment variables, credentials, provider settings, or m
 - 2A.4b adds guided destination and suite selection, actionable preflight, and ready-plan export. Blocked plans remain non-executable and cannot be exported for acquisition.
 - 2A.4c adds explicit source-acquisition and installation confirmations, receipt-backed progress, operation idempotency, refresh reconnect, and fresh install preview validation.
 - 2A.4d adds read-only restart discovery, receipt-backed completion, fresh recovery previews, explicit confirmations, and safe next-step guidance.
-- 2A.5 performs clean-machine and operator acceptance, including Windows.
+- 2A.5a adds an offline acceptance harness that runs the fresh-install flow through the CLI and guided UI API against disposable synthetic sources, checks equivalent receipt-backed results, and verifies external Home and credential fixtures stay untouched. Run it with `python -m pytest tests/acceptance -q`. Its redacted report contract is [acceptance-report v0.1](../docs/operation-welcome-home/acceptance-report.v0.1.schema.json). This is synthetic CI evidence; it does not replace a clean Windows install or an independent operator walkthrough.
+- 2A.5b exercises interruption, unavailable prerequisites, conflicts, repeat runs, and ambiguous ownership.
+- 2A.5c validates a clean Windows installation from the eventual bootstrap entry point.
+- 2A.5d applies field findings and completes independent operator acceptance.
 
 ## Recovery after closing or restarting the Manager
 
