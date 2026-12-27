@@ -205,6 +205,60 @@ def test_operation_status_can_be_reopened_with_the_same_id(running_server) -> No
     assert calls == ["operation_test_0001", "operation_test_0001"]
 
 
+def test_recovery_discovery_requires_session_and_is_read_only(running_server, tmp_path) -> None:
+    root = tmp_path / "new install"
+    path = "/api/recovery?root=" + quote(str(root))
+    status, _, body = request(running_server, "GET", path)
+    assert status == 401
+    assert not root.exists()
+
+    status, _, body = request(running_server, "GET", path, session_headers(running_server))
+    assert status == 200
+    report = json.loads(body)
+    assert report["state"] == "fresh"
+    assert report["transactions"] == []
+    assert not root.exists()
+
+
+def test_recovery_preview_and_confirmation_require_exact_payload_and_confirmation(running_server) -> None:
+    calls = []
+    running_server.operations.preview_recovery = lambda root, transaction_id, action: (
+        calls.append(("preview", root, transaction_id, action))
+        or {"preview_digest": "a" * 64, "action": action}
+    )
+    running_server.operations.start_recovery = lambda operation_id, root, transaction_id, action, digest: (
+        calls.append(("confirm", operation_id, root, transaction_id, action, digest))
+        or {"operation_id": operation_id, "phase": "recovering"}
+    )
+    headers = {**session_headers(running_server), "Content-Type": "application/json"}
+
+    status, _, body = request(
+        running_server,
+        "POST",
+        "/api/recovery/preview",
+        headers,
+        json.dumps({"root": "C:/VESTIGIA", "transaction_id": "txn-20261227T012345Z-deadbeef", "action": "resume"}),
+    )
+    assert status == 200
+    assert json.loads(body)["preview_digest"] == "a" * 64
+
+    unconfirmed = {
+        "operation_id": "operation_recovery_0001", "root": "C:/VESTIGIA",
+        "transaction_id": "txn-20261227T012345Z-deadbeef", "action": "resume",
+        "preview_digest": "a" * 64, "confirm": False,
+    }
+    status, _, body = request(running_server, "POST", "/api/recovery/confirm", headers, json.dumps(unconfirmed))
+    assert status == 400
+    assert json.loads(body)["error"] == "confirmation_required"
+    assert len(calls) == 1
+
+    unconfirmed["confirm"] = True
+    status, _, body = request(running_server, "POST", "/api/recovery/confirm", headers, json.dumps(unconfirmed))
+    assert status == 202
+    assert json.loads(body)["phase"] == "recovering"
+    assert calls[-1] == ("confirm", "operation_recovery_0001", "C:/VESTIGIA", "txn-20261227T012345Z-deadbeef", "resume", "a" * 64)
+
+
 def test_ui_cli_passes_port_and_browser_preference(monkeypatch) -> None:
     from vestigia_manager import cli
 
