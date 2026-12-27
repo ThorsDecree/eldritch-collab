@@ -273,6 +273,20 @@ def test_discovery_marks_malformed_receipts_for_manual_review(tmp_path) -> None:
     assert report["transactions"][0]["actions"] == []
 
 
+def test_discovery_reports_multiple_transactions_without_selecting_one(tmp_path) -> None:
+    root = tmp_path / "VESTIGIA Home"
+    transactions = root / "Recovery" / "transactions"
+    transactions.mkdir(parents=True)
+    for transaction_id in ("txn-20261227T012345Z-deadbeef", "txn-20261227T012346Z-feedbeef"):
+        (transactions / transaction_id).mkdir()
+
+    report = OperationRegistry().discover_root(root)
+
+    assert report["state"] == "multiple_transactions"
+    assert len(report["transactions"]) == 2
+    assert all(item["manual_review"] for item in report["transactions"])
+
+
 def test_recovery_preview_rejects_unauthorized_actions_and_stale_confirmation(monkeypatch, tmp_path) -> None:
     root = tmp_path / "VESTIGIA Home"
     root.mkdir()
@@ -293,11 +307,10 @@ def test_recovery_preview_rejects_unauthorized_actions_and_stale_confirmation(mo
         registry.preview_recovery(root, transaction_id, "rollback")
     assert unauthorized.value.code == "recovery_action_unavailable"
 
-    report["status"] = "blocked"
-    report["actions"] = ["inspect"]
+    report["components"] = [{"id": "runtime", "state": "partial_owned"}]
     with pytest.raises(OperationError) as stale:
         registry.start_recovery("operation_stale_recovery_01", root, transaction_id, "resume", preview["preview_digest"])
-    assert stale.value.code == "recovery_action_unavailable"
+    assert stale.value.code == "recovery_preview_changed"
     assert performed == []
 
 
