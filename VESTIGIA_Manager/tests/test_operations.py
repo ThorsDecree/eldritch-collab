@@ -260,6 +260,41 @@ def test_destination_discovery_is_read_only_and_survives_registry_restart(monkey
     assert receipt_path.read_bytes() == receipt
 
 
+def test_destination_discovery_preserves_unmanaged_conflicts(tmp_path) -> None:
+    root = tmp_path / "existing work"
+    root.mkdir()
+    marker = root / "keep.txt"
+    marker.write_text("operator data", encoding="utf-8")
+
+    report = OperationRegistry().discover_root(root)
+
+    assert report["state"] == "destination_conflict"
+    assert report["transactions"] == []
+    assert marker.read_text(encoding="utf-8") == "operator data"
+
+
+def test_completion_summary_projects_only_validated_manifest_facts(monkeypatch, tmp_path) -> None:
+    root = tmp_path / "VESTIGIA Home"
+    root.mkdir()
+    receipt_path = root / "Recovery" / "transactions" / "txn-20261227T012345Z-deadbeef" / "acquisition.json"
+    manifest = {
+        "release_channel": "development",
+        "components": [{"id": "runtime", "kind": "runtime", "version": "1.2.3", "install_path": "Runtime"}],
+        "environments": [{"id": "runtime", "path": "Runtime/.venv"}],
+    }
+    monkeypatch.setattr(operations, "validate_manifest_file", lambda *_args: {"counts": {"homes": 0}, "state": "software-only"})
+    monkeypatch.setattr(operations, "_json_file", lambda *_args: manifest)
+
+    completion = operations._completion_summary(root, receipt_path, {"status": "verified"})
+
+    assert completion is not None
+    assert completion["verified"] is True
+    assert completion["components"] == [{"id": "runtime", "kind": "runtime", "version": "1.2.3", "path": "Runtime"}]
+    assert completion["environments"] == [{"id": "runtime", "path": "Runtime/.venv"}]
+    assert completion["software_only"] is True
+    assert "configured_sections" in completion
+
+
 def test_discovery_marks_malformed_receipts_for_manual_review(tmp_path) -> None:
     root = tmp_path / "VESTIGIA Home"
     transaction_id = "txn-20261227T012345Z-deadbeef"
@@ -269,6 +304,24 @@ def test_discovery_marks_malformed_receipts_for_manual_review(tmp_path) -> None:
 
     assert report["state"] == "transaction_found"
     assert report["transactions"][0]["status"] == "blocked"
+    assert report["transactions"][0]["manual_review"] is True
+    assert report["transactions"][0]["actions"] == []
+
+
+def test_discovery_does_not_follow_transaction_directory_symlinks(tmp_path) -> None:
+    root = tmp_path / "VESTIGIA Home"
+    transactions = root / "Recovery" / "transactions"
+    transactions.mkdir(parents=True)
+    target = tmp_path / "outside transaction"
+    target.mkdir()
+    link = transactions / "txn-20261227T012345Z-deadbeef"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks are unavailable on this host")
+
+    report = OperationRegistry().discover_root(root)
+
     assert report["transactions"][0]["manual_review"] is True
     assert report["transactions"][0]["actions"] == []
 
