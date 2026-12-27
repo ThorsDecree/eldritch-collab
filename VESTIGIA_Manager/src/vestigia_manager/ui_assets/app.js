@@ -545,6 +545,9 @@
       if (transaction.manual_review) {
         card.append(node("p", "wizard-help", "The receipt or managed state could not be verified. Preserve the files and use manual review."));
       } else if (Array.isArray(transaction.actions) && transaction.actions.length) {
+        if (transaction.status === "blocked") {
+          card.append(node("p", "wizard-help", "Some transaction state is blocked. The listed action is the only action currently authorized by the recovery inspector."));
+        }
         transaction.actions.forEach((action) => {
           const labels = { apply: "Review install", resume: "Review resume", finalize: "Review finalization", rollback: "Review rollback", unlock: "Review stale lock" };
           const button = wizardButton(labels[action] || ("Review " + action), "secondary", false, async () => {
