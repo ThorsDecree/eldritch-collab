@@ -158,7 +158,13 @@ def test_acquire_plan_stages_one_shared_git_snapshot_and_writes_receipt(monkeypa
     monkeypatch.setattr(acquisition, "load_catalog", lambda _path=None: (catalog, origin))
     monkeypatch.setattr(acquisition, "_export_git_archive", export)
 
-    receipt = acquisition.acquire_plan(plan_path, root)
+    created_receipts = []
+    reviewed_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    receipt = acquisition.acquire_plan(
+        reviewed_plan,
+        root,
+        on_transaction_created=created_receipts.append,
+    )
 
     assert receipt["status"] == "verified"
     assert len(calls) == 1
@@ -167,6 +173,7 @@ def test_acquire_plan_stages_one_shared_git_snapshot_and_writes_receipt(monkeypa
     assert all(Path(item["staged_path"], "pyproject.toml").is_file() for item in receipt["components"])
     assert Path(receipt["transaction_path"], "plan.json").is_file()
     assert Path(receipt["transaction_path"], "acquisition.json").is_file()
+    assert created_receipts == [Path(receipt["transaction_path"], "acquisition.json")]
     assert not (root / "Runtime" / ".venv").exists()
 
 

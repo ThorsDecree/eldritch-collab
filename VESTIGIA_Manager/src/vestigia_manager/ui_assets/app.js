@@ -18,6 +18,9 @@
   const connection = document.getElementById("connection-state");
   const navLinks = Array.from(document.querySelectorAll(".nav-link"));
   const startPlan = document.getElementById("start-guided-plan");
+  const operationKey = "vestigia-manager-guided-operation";
+  let activeOperationId = null;
+  let operationPollTimer = null;
   const WizardState = window.VestigiaWizardState;
   const wizard = WizardState.createWizardState();
   const wizardSteps = ["Welcome", "Destination", "Suite", "Preflight", "Review"];
@@ -26,7 +29,7 @@
     "Choose the place the Manager should plan around. No folders will be created.",
     "Choose one of the exact suites in the bundled catalog.",
     "Check this destination and suite against the current host.",
-    "Review the findings and export a ready plan for the existing acquisition command."
+    "Review the findings, then choose whether to acquire the pinned sources."
   ];
   let preflightSequence = 0;
 
@@ -37,16 +40,207 @@
     return element;
   }
 
-  async function api(path) {
+  async function api(path, options = {}) {
+    const headers = { "X-VESTIGIA-Session": session || "" };
+    if (options.body !== undefined) headers["Content-Type"] = "application/json";
     const response = await fetch(path, {
-      method: "GET",
-      headers: { "X-VESTIGIA-Session": session || "" },
+      method: options.method || "GET",
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
       credentials: "omit",
       cache: "no-store"
     });
     const body = await response.json();
-    if (!response.ok) throw new Error(body.message || body.error || "The local Manager request failed.");
+    if (!response.ok) {
+      const error = new Error(body.message || body.error || "The local Manager request failed.");
+      error.code = body.error || "manager_request_failed";
+      throw error;
+    }
     return body;
+  }
+
+  function stopOperationPolling() {
+    if (operationPollTimer !== null) window.clearTimeout(operationPollTimer);
+    operationPollTimer = null;
+  }
+
+  function operationId() {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
+    return "op_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+  }
+
+  function progressList(title, entries, labels) {
+    const section = node("section", "operation-progress-section");
+    section.append(node("h3", "wizard-section-title", title));
+    const list = node("ol", "output-list");
+    if (!Array.isArray(entries) || !entries.length) {
+      list.append(node("li", "", "Waiting for the transaction receipt…"));
+    } else {
+      entries.forEach((entry) => {
+        const state = String(entry.status || "unknown").replaceAll("-", " ");
+        const label = labels[entry.id] || (entry.kind ? entry.kind + " source" : "Step");
+        list.append(node("li", "", label + " · " + state));
+      });
+    }
+    section.append(list);
+    return section;
+  }
+
+  function renderInstallPreview(operation) {
+    const preview = operation.preview;
+    const content = node("div", "install-preview");
+    content.append(
+      node("h3", "wizard-section-title", "Review exactly what installation will do"),
+      node("p", "review-value", "Destination: " + preview.root),
+      node("p", "review-value", "Suite: " + preview.suite_id + " · catalog " + preview.catalog_id),
+      node("p", "review-value", "Python: " + preview.python_version + " · " + preview.python_executable),
+      node("p", "review-value", "Network access: " + (preview.network_access ? "required to prepare and verify environments" : "not required")),
+      node("p", "review-value", "Software manifest: " + preview.manifest_path)
+    );
+    const components = node("ul", "output-list");
+    (preview.components || []).forEach((component) => {
+      components.append(node("li", "", component.id + " " + component.version + " → " + component.install_path + " · " + component.source + (component.extras && component.extras.length ? " · extras: " + component.extras.join(", ") : "")));
+    });
+    content.append(node("h3", "wizard-section-title", "Components"), components);
+    const environments = node("ul", "output-list");
+    (preview.environments || []).forEach((environment) => {
+      environments.append(node("li", "", environment.id + " → " + environment.path + " · " + (environment.component_ids || []).join(", ")));
+    });
+    content.append(node("h3", "wizard-section-title", "Python environments"), environments);
+    const confirmation = node("label", "operation-confirmation");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.id = "confirm-install";
+    const text = node("span", "", "I reviewed these effects and authorize installation of the verified software into this destination.");
+    confirmation.append(check, text);
+    content.append(confirmation);
+    const button = wizardButton("Install verified suite", "primary", true, async () => {
+      button.disabled = true;
+      try {
+        const snapshot = await api("/api/operations/install", {
+          method: "POST",
+          body: { operation_id: activeOperationId, preview_digest: operation.preview_digest, confirm: true }
+        });
+        renderOperation(snapshot);
+      } catch (error) {
+        renderOperationError(error);
+        check.checked = false;
+        button.disabled = true;
+      }
+    });
+    check.addEventListener("change", () => { button.disabled = !check.checked; });
+    content.append(button);
+    return content;
+  }
+
+  function renderOperationError(error) {
+    const message = node("div", "wizard-error", String(error.message || error));
+    panel.append(message);
+  }
+
+  function renderOperation(operation) {
+    stopOperationPolling();
+    activeOperationId = operation.operation_id;
+    try { window.sessionStorage.setItem(operationKey, activeOperationId); } catch (_) {}
+    setActive("wizard");
+    const titles = {
+      acquiring: "Acquiring pinned sources",
+      awaiting_install: "Sources are ready for your review",
+      installing: "Installing the reviewed suite",
+      complete: "Your software suite is installed",
+      acquisition_failed: "Source acquisition stopped",
+      install_preview_unavailable: "Install preview needs review",
+      installation_failed: "Installation stopped"
+    };
+    setHeading("GUIDED EXECUTION", titles[operation.phase] || "Checking transaction status", operation.message || "The Manager is reading the local transaction receipt.");
+    const content = node("div", "wizard-content");
+    content.append(
+      node("p", "review-value", "Destination: " + operation.root),
+      node("p", "review-value", "Transaction: " + (operation.transaction_id || "being prepared"))
+    );
+    if (operation.acquisition) {
+      const sourceLabels = {};
+      content.append(progressList("Source acquisition · receipt status", operation.acquisition.sources, sourceLabels));
+      if (operation.acquisition.components && operation.acquisition.components.length) {
+        content.append(progressList("Verified staged components", operation.acquisition.components, {}));
+      }
+    } else if (operation.phase === "acquiring") {
+      content.append(node("p", "wizard-muted", "Preparing the recovery transaction. No installation actions have started."));
+    }
+    if (operation.installation) {
+      const labels = {
+        "materialize-layout": "Prepare managed folders",
+        "copy-components": "Place verified components",
+        "prepare-environments": "Prepare Python environments",
+        "verify-environments": "Verify installed packages",
+        "validate-manifest": "Validate software manifest",
+        "commit-manifest": "Commit software manifest"
+      };
+      content.append(progressList("Installation · receipt checkpoints", operation.installation.steps, labels));
+    }
+    if (operation.phase === "awaiting_install" && operation.preview) {
+      content.append(renderInstallPreview(operation));
+    }
+    if (operation.phase === "complete") {
+      content.append(node("div", "readiness ready", "Verified installation complete"));
+      content.append(node("p", "wizard-help", "The Manager verified the installed environments and committed its software-only manifest. Resident homes and credentials were not configured."));
+    }
+    if (operation.phase === "acquisition_failed" || operation.phase === "install_preview_unavailable" || operation.phase === "installation_failed") {
+      content.append(node("div", "wizard-error", operation.message));
+      if (operation.receipt_path) content.append(node("p", "wizard-help", "Transaction receipt: " + operation.receipt_path));
+      content.append(node("p", "wizard-help", "No automatic retry or cleanup was run. Review the transaction before using recovery tools."));
+    }
+    panel.append(content);
+    if (operation.phase === "acquiring" || operation.phase === "installing") {
+      operationPollTimer = window.setTimeout(async () => {
+        try {
+          const snapshot = await api("/api/operations/" + encodeURIComponent(activeOperationId));
+          renderOperation(snapshot);
+        } catch (error) {
+          operationPollTimer = null;
+          renderOperationError(error);
+        }
+      }, 1000);
+    }
+  }
+
+  async function resumeOperation() {
+    let saved = null;
+    try { saved = window.sessionStorage.getItem(operationKey); } catch (_) {}
+    if (!saved) return false;
+    try {
+      const snapshot = await api("/api/operations/" + encodeURIComponent(saved));
+      renderOperation(snapshot);
+      return true;
+    } catch (error) {
+      try { window.sessionStorage.removeItem(operationKey); } catch (_) {}
+      if (error.code === "operation_not_found") return false;
+      showError(error);
+      return true;
+    }
+  }
+
+  async function startAcquisition() {
+    if (!WizardState.canExportPlan(wizard)) return;
+    const id = operationId();
+    activeOperationId = id;
+    try { window.sessionStorage.setItem(operationKey, id); } catch (_) {}
+    setActive("wizard");
+    setHeading("GUIDED EXECUTION", "Starting source acquisition", "The Manager is rechecking your reviewed plan before creating a transaction.");
+    panel.append(node("p", "wizard-muted", "Submitting your confirmed request. The Manager will recheck the plan before acquisition begins."));
+    try {
+      const snapshot = await api("/api/operations/acquire", {
+        method: "POST",
+        body: { operation_id: id, plan: wizard.plan, confirm: true }
+      });
+      renderOperation(snapshot);
+    } catch (error) {
+      stopOperationPolling();
+      try { window.sessionStorage.removeItem(operationKey); } catch (_) {}
+      activeOperationId = null;
+      renderWizard();
+      renderOperationError(error);
+    }
   }
 
   function setHeading(kicker, title, description) {
@@ -74,7 +268,7 @@
 
   async function showOverview() {
     setActive("overview");
-    setHeading("NEXT LITTLE STEP", "Look around first.", "The Manager can show the bundled suite choices and preview its standard folder layout. These views are read-only and use the same functions as the command line.");
+    setHeading("NEXT LITTLE STEP", "Look around first.", "Explore the catalog and plan a fresh installation. Source acquisition and installation each require a separate confirmation.");
     const callout = node("div", "callout");
     callout.append(node("span", "", "🌼"));
     const message = node("p", "");
@@ -86,7 +280,7 @@
     try {
       const status = await api("/api/status");
       version.textContent = "v" + status.manager_version;
-      connection.textContent = status.read_only ? "Connected · read-only views" : "Connected";
+      connection.textContent = status.read_only ? "Connected · local session" : "Connected";
     } catch (error) { showError(error); }
   }
 
@@ -220,7 +414,7 @@
     if (wizard.step === 0) {
       content.append(
         node("p", "wizard-lede", "A plan helps you see the destination, selected versions, and anything that needs attention before software is downloaded."),
-        node("p", "", "This flow only inspects the computer and prepares a plan in memory. It won’t create the destination, acquire packages, run installers, or configure a resident.")
+        node("p", "", "Planning inspects the computer and prepares a plan in memory. After review, source acquisition and installation each ask for separate confirmation.")
       );
       const note = node("div", "callout");
       note.append(node("span", "", "✦"), node("p", "", "Existing Homes, Archives, credentials, and deployments remain outside this planning flow."));
@@ -481,7 +675,7 @@
     const readinessClass = exportable ? "readiness ready" : "readiness blocked";
     content.append(node("div", readinessClass, exportable ? "Ready to acquire sources" : "Cannot proceed safely yet"));
     content.append(node("p", "wizard-lede", exportable
-      ? "This read-only plan matches the current host and catalog. Exporting it downloads JSON in your browser; it does not acquire or install anything."
+      ? "This read-only plan matches the current host and catalog. You can download it, or separately confirm acquisition of its pinned sources."
       : "Review the findings below, change a choice if needed, and run preflight again. A blocked plan cannot be exported as an acquisition plan."));
     content.append(
       node("p", "review-value", "Destination: " + plan.root.resolved_path),
@@ -522,10 +716,22 @@
     const exportButton = wizardButton("Download JSON plan", "primary", !exportable, downloadPlan);
     content.append(exportButton);
     const exportStatus = node("p", "wizard-help", exportable
-      ? "Use this file with vestigia-manager install acquire after you explicitly choose that separate step."
+      ? "Downloading the plan remains read-only. Source acquisition is a separate confirmed action and creates a recovery transaction under the selected destination."
       : "Resolve each blocking check before exporting a plan for source acquisition.");
     exportStatus.id = "plan-export-status";
-    content.append(exportStatus);
+    const confirmation = node("label", "operation-confirmation");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.id = "confirm-acquisition";
+    check.disabled = !exportable;
+    confirmation.append(
+      check,
+      node("span", "", "I reviewed the destination and pinned sources. Acquire them now and create a recovery transaction; do not install them yet.")
+    );
+    const acquireButton = wizardButton("Acquire pinned sources", "primary", !exportable, startAcquisition);
+    acquireButton.disabled = true;
+    check.addEventListener("change", () => { acquireButton.disabled = !check.checked || !exportable; });
+    content.append(exportStatus, confirmation, acquireButton);
   }
 
   function downloadPlan() {
@@ -568,6 +774,6 @@
   if (!session) {
     showError(new Error("This tab has no local Manager session. Start the UI from the Manager command again."));
   } else {
-    showOverview();
+    resumeOperation().then((restored) => { if (!restored) showOverview(); });
   }
 })();

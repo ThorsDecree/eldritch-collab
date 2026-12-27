@@ -18,7 +18,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlsplit
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Callable
 
 from .catalog import CATALOG_RESOURCE, load_catalog, platform_id, resolve_suite
 
@@ -513,11 +513,14 @@ def _suite_report(catalog: dict[str, Any], origin: str, suite: dict[str, Any]) -
     }
 
 
-def _load_plan_and_suite(plan_path: Path, root: Path) -> tuple[dict[str, Any], dict[str, Any], str]:
-    try:
-        plan = json.loads(plan_path.expanduser().read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise AcquisitionError("cannot read the selected install plan as JSON") from exc
+def _load_plan_and_suite(plan_path: Path | dict[str, Any], root: Path) -> tuple[dict[str, Any], dict[str, Any], str]:
+    if isinstance(plan_path, dict):
+        plan = plan_path
+    else:
+        try:
+            plan = json.loads(plan_path.expanduser().read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AcquisitionError("cannot read the selected install plan as JSON") from exc
     if not isinstance(plan, dict) or plan.get("schema_version") != "vestigia.install-plan.v0.1":
         raise AcquisitionError("the selected file is not a supported install plan")
     if plan.get("writes_files") is not False or plan.get("executable") is not False:
@@ -605,16 +608,22 @@ def _validate_install_paths(components: list[dict[str, Any]]) -> None:
         seen.append((path, component["id"]))
 
 
-def acquire_plan(plan_path: str | Path, root: str | Path) -> dict[str, Any]:
+def acquire_plan(
+    plan_path: str | Path | dict[str, Any],
+    root: str | Path,
+    *,
+    on_transaction_created: Callable[[Path], None] | None = None,
+) -> dict[str, Any]:
     """Acquire and verify the sources from one current, ready catalog install plan."""
     root_path = Path(root).expanduser().absolute()
-    plan_file = Path(plan_path).expanduser().absolute()
     if root_path.is_symlink():
         raise AcquisitionError("the selected installation root is a symbolic link; choose its resolved target")
     root_path = root_path.resolve(strict=False)
     if not root_path.resolve(strict=False).is_absolute():
         raise AcquisitionError("the selected installation root must be absolute")
-    plan, suite, catalog_origin = _load_plan_and_suite(plan_file, root_path)
+    if not isinstance(plan_path, dict):
+        plan_path = Path(plan_path).expanduser().absolute()
+    plan, suite, catalog_origin = _load_plan_and_suite(plan_path, root_path)
     components = suite["components"]
     _validate_install_paths(components)
 
@@ -654,6 +663,8 @@ def acquire_plan(plan_path: str | Path, root: str | Path) -> dict[str, Any]:
     }
     _write_json(transaction_root / "plan.json", plan)
     _write_json(receipt_path, receipt)
+    if on_transaction_created is not None:
+        on_transaction_created(receipt_path)
 
     acquired: dict[str, tuple[Path, dict[str, Any]]] = {}
     try:

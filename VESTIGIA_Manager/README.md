@@ -1,6 +1,6 @@
 # VESTIGIA Manager
 
-The Manager is the shared local management core for the eventual guided installer and graphical interface. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a added an offline, versioned suite catalog; Slice 2A.3b added pinned source acquisition and staging; Slice 2A.3c adds verified fresh installation and software-only manifest commit; Slice 2A.3d adds transaction recovery and interruption checks.
+The Manager is the shared local management core for the eventual guided installer and graphical interface. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a added an offline, versioned suite catalog; Slice 2A.3b added pinned source acquisition and staging; Slice 2A.3c adds verified fresh installation and software-only manifest commit; Slice 2A.3d adds transaction recovery and interruption checks. Slice 2A.4c connects the local wizard to those same transaction functions with separate operator confirmations.
 
 ## Current scope
 
@@ -13,7 +13,7 @@ The Manager is the shared local management core for the eventual guided installe
 - **vestigia-manager install acquire --root PATH --plan install-plan.json** revalidates a ready suite plan, fetches pinned sources, and stages verified Python projects inside a new recovery transaction. It displays the network/filesystem effects and asks the operator to type ACQUIRE; **--yes** is available for an explicitly confirmed automation path.
 - **vestigia-manager install apply --root PATH --receipt acquisition.json** revalidates a staged transaction, installs the pinned Runtime + MCP pair, checks both environments, and writes the software-only manifest last. It displays the exact source pins and asks the operator to type INSTALL; **--yes** is available for an explicitly confirmed automation path.
 - **vestigia-manager install recover --root PATH --receipt acquisition.json** inspects a transaction by default, or explicitly resumes, finalizes, rolls back, or unlocks a verified stale same-host lock.
-- **vestigia-manager ui [--port PORT] [--no-browser]** opens the local loopback interface. The guided plan walks through destination, a suite from the bundled catalog, preflight, and review. It can download the canonical JSON plan only when the shared planner marks it ready for source acquisition; the browser download does not write to the chosen installation root. Press Ctrl+C to stop the foreground Manager.
+- **vestigia-manager ui [--port PORT] [--no-browser]** opens the local loopback interface. The guided plan walks through destination, a suite from the bundled catalog, preflight, and review. After a separate source-acquisition confirmation, the UI runs the existing pinned acquisition path and shows status from its transaction receipt. It then shows a fresh exact install-effects preview and requires a second confirmation before using the existing installer. Browser refresh reconnects to the operation ID for the life of this Manager process. The flow does not configure a resident Home, provider, credentials, or service. Press Ctrl+C to stop the foreground Manager.
 - \`python -m vestigia_manager\` works after installing the package. For local development, run \`python -m pip install -e .\` from this directory.
 
 This is not yet a complete guided installer. The bundled catalog contains one development snapshot, not a stable release. Its exact commit and Runtime/MCP versions come from the reviewed source tree; its compatibility evidence covers only Windows with Python 3.11 and 3.14. Other platform/Python combinations remain blocked until the catalog records tested evidence. Free space is measured, but no artifact-size estimate is claimed.
@@ -132,8 +132,8 @@ The CLI never prints environment variables, credentials, provider settings, or m
 
 ## Next slices
 
-- 2A.4a adds the local read-only graphical shell, loopback API, and packaged assets.
+- 2A.4a adds the local graphical shell, loopback API, and packaged assets.
 - 2A.4b adds guided destination and suite selection, actionable preflight, and ready-plan export. Blocked plans remain non-executable and cannot be exported for acquisition.
-- 2A.4c will add explicit, confirmed source acquisition and installation actions.
+- 2A.4c adds explicit source-acquisition and installation confirmations, receipt-backed progress, operation idempotency, refresh reconnect, and fresh install preview validation.
 - 2A.4d will add completion, receipt, and recovery guidance.
 - 2A.5 performs clean-machine and operator acceptance, including Windows.
