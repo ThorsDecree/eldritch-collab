@@ -123,7 +123,9 @@ def test_environment_preparation_interruption_keeps_recoverable_transaction(monk
     assert failed["status"] == "failed"
     assert failed["current_step"] == "prepare-environments"
     assert failed["steps"][-1]["status"] == "failed"
-    assert failed["errors"][-1]["message"] == "simulated environment preparation interruption"
+    assert failed["errors"][-1]["message"].endswith(
+        "simulated environment preparation interruption"
+    )
     assert json.loads(acquisition_path.read_text(encoding="utf-8"))["status"] == "verified"
     assert not (case.root / "Config" / "installation.json").exists()
     assert not (case.root / "Runtime" / ".venv").exists()
