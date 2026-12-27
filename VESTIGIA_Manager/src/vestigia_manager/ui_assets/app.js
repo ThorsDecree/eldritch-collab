@@ -148,6 +148,10 @@
       awaiting_install: "Sources are ready for your review",
       installing: "Installing the reviewed suite",
       complete: "Your software suite is installed",
+      recovering: "Applying the confirmed recovery action",
+      recovery_complete: "The recovery action is complete",
+      recovery_failed: "The recovery action stopped safely",
+      awaiting_recovery_confirmation: "The transaction changed; review again",
       acquisition_failed: "Source acquisition stopped",
       install_preview_unavailable: "Install preview needs review",
       installation_failed: "Installation stopped"
@@ -184,14 +188,32 @@
     if (operation.phase === "complete") {
       content.append(node("div", "readiness ready", "Verified installation complete"));
       content.append(node("p", "wizard-help", "The Manager verified the installed environments and committed its software-only manifest. Resident homes and credentials were not configured."));
+      if (operation.completion) content.append(renderCompletion(operation.completion));
     }
-    if (operation.phase === "acquisition_failed" || operation.phase === "install_preview_unavailable" || operation.phase === "installation_failed") {
+    if (operation.phase === "recovery_complete") {
+      content.append(node("div", "readiness ready", operation.message));
+      if (operation.completion) content.append(renderCompletion(operation.completion));
+      else if (operation.recovery_result) {
+        content.append(node("p", "wizard-help", "Current transaction status: " + operation.recovery_result.status + ". No additional action was started."));
+        content.append(node("p", "wizard-help", "Choose “Check this destination” to inspect the updated receipt and decide whether another explicit step is appropriate."));
+      }
+    }
+    if (operation.phase === "awaiting_recovery_confirmation") {
+      content.append(node("p", "wizard-help", "Nothing was changed by the stale confirmation. Return to destination inspection and request a fresh preview."));
+      const refresh = wizardButton("Refresh transaction status", "secondary", false, () => {
+        wizard.step = 1;
+        wizard.root = operation.root;
+        renderWizard();
+      });
+      content.append(refresh);
+    }
+    if (operation.phase === "recovery_failed" || operation.phase === "acquisition_failed" || operation.phase === "install_preview_unavailable" || operation.phase === "installation_failed") {
       content.append(node("div", "wizard-error", operation.message));
       if (operation.receipt_path) content.append(node("p", "wizard-help", "Transaction receipt: " + operation.receipt_path));
-      content.append(node("p", "wizard-help", "No automatic retry or cleanup was run. Review the transaction before using recovery tools."));
+      content.append(node("p", "wizard-help", "No automatic retry, resume, rollback, or cleanup was run. Review the transaction before choosing another action."));
     }
     panel.append(content);
-    if (operation.phase === "acquiring" || operation.phase === "installing") {
+    if (operation.phase === "acquiring" || operation.phase === "installing" || operation.phase === "recovering") {
       operationPollTimer = window.setTimeout(async () => {
         try {
           const snapshot = await api("/api/operations/" + encodeURIComponent(activeOperationId));
@@ -450,10 +472,149 @@
       setWizardInput("root", input.value);
     });
     content.append(label, input);
+    const inspectButton = wizardButton("Check this destination", "secondary", false, async () => {
+      results.textContent = "Reading the transaction workspace. No files will be changed.";
+      try {
+        const report = await api("/api/recovery?root=" + encodeURIComponent(input.value.trim()));
+        renderRecoveryDiscovery(results, report);
+      } catch (error) {
+        results.replaceChildren(node("p", "wizard-error", String(error.message || error)));
+      }
+    });
+    const results = node("div", "recovery-discovery");
+    content.append(inspectButton, results);
     const note = node("div", "wizard-note");
     note.append(node("strong", "", "No folders are created here."));
-    note.append(node("p", "", "A fresh installation can use a destination that does not exist yet or is empty. Existing or conflicting contents are preserved and will be reported for review."));
+    note.append(node("p", "", "A fresh installation can use a destination that does not exist yet or is empty. Existing transaction receipts can be inspected here after the Manager restarts. Inspection is read-only; every recovery action asks again before writing."));
     content.append(note);
+  }
+
+  function renderCompletion(completion) {
+    const section = node("section", "operation-progress-section");
+    section.append(node("h3", "wizard-section-title", "Verified software-only installation"));
+    const components = node("ul", "output-list");
+    (completion.components || []).forEach((item) => {
+      components.append(node("li", "", item.id + " " + item.version + " → " + item.path));
+    });
+    section.append(node("p", "review-value", "Release channel: " + completion.release_channel));
+    section.append(node("h4", "wizard-section-title", "Components and locations"), components);
+    const environments = node("ul", "output-list");
+    (completion.environments || []).forEach((item) => environments.append(node("li", "", item.id + " → " + item.path)));
+    section.append(node("h4", "wizard-section-title", "Python environments"), environments);
+    section.append(node("p", "wizard-help", "Manifest: " + completion.manifest_path));
+    section.append(node("p", "wizard-help", "Acquisition receipt: " + completion.acquisition_receipt));
+    section.append(node("p", "wizard-help", "Installation receipt: " + completion.installation_receipt));
+    if (completion.software_only) {
+      section.append(node("p", "wizard-help", "No resident Home, provider, credentials, deployment, or service was configured."));
+      const next = node("ul", "output-list");
+      (completion.next_steps || []).forEach((item) => next.append(node("li", "", item)));
+      section.append(node("h4", "wizard-section-title", "Possible next steps"), next);
+    }
+    return section;
+  }
+
+  function renderRecoveryDiscovery(container, report) {
+    container.replaceChildren();
+    const stateLabels = {
+      fresh: "No prior transaction found",
+      transaction_found: "A transaction was found",
+      multiple_transactions: "More than one transaction needs review",
+      destination_conflict: "This destination contains other files",
+      manual_review: "The transaction area needs manual review",
+      empty_transaction_workspace: "No transaction receipt was found",
+      too_many_transactions: "There are too many transactions to inspect here",
+      too_many_root_entries: "This destination is too busy for a bounded scan"
+    };
+    container.append(node("h3", "wizard-section-title", stateLabels[report.state] || "Destination inspection"));
+    if (report.state === "fresh") {
+      container.append(node("p", "wizard-help", "This read-only scan found no existing Manager transaction. You can continue with a fresh plan."));
+    } else if (report.state === "destination_conflict" || report.state === "manual_review" || report.state.startsWith("too_many")) {
+      container.append(node("p", "wizard-help", "The Manager preserved the destination. Review it manually before planning or changing anything."));
+    } else if (report.state === "empty_transaction_workspace") {
+      container.append(node("p", "wizard-help", "The recovery folder exists but contains no transaction receipt. The Manager did not create or repair it."));
+    }
+    (report.transactions || []).forEach((transaction) => {
+      const card = node("section", "wizard-note");
+      card.append(node("strong", "", (transaction.transaction_id || "Unidentified transaction") + " · " + transaction.status));
+      if (transaction.lock_state) card.append(node("p", "", "Lock: " + transaction.lock_state + " · Manifest: " + (transaction.manifest || "unknown")));
+      if (transaction.receipt_path) card.append(node("p", "", "Receipt: " + transaction.receipt_path));
+      if (transaction.completion) card.append(renderCompletion(transaction.completion));
+      if (transaction.manual_review) {
+        card.append(node("p", "wizard-help", "The receipt or managed state could not be verified. Preserve the files and use manual review."));
+      } else if (Array.isArray(transaction.actions) && transaction.actions.length) {
+        transaction.actions.forEach((action) => {
+          const labels = { apply: "Review install", resume: "Review resume", finalize: "Review finalization", rollback: "Review rollback", unlock: "Review stale lock" };
+          const button = wizardButton(labels[action] || ("Review " + action), "secondary", false, async () => {
+            card.append(node("p", "wizard-muted", "Refreshing this transaction before showing effects…"));
+            try {
+              const preview = await api("/api/recovery/preview", { method: "POST", body: { root: report.root, transaction_id: transaction.transaction_id, action } });
+              renderRecoveryPreview(card, preview);
+            } catch (error) {
+              card.append(node("p", "wizard-error", String(error.message || error)));
+            }
+          });
+          card.append(button);
+        });
+      } else {
+        card.append(node("p", "wizard-help", "No recovery action is currently authorized. The transaction remains unchanged."));
+      }
+      container.append(card);
+    });
+  }
+
+  function renderRecoveryPreview(container, preview) {
+    const section = node("section", "wizard-note recovery-preview");
+    const names = { apply: "Install verified sources", resume: "Resume the interrupted installation", finalize: "Finalize the verified installation", rollback: "Roll back incomplete outputs", unlock: "Remove the verified stale lock" };
+    section.append(node("h3", "wizard-section-title", names[preview.action] || "Review recovery action"));
+    section.append(node("p", "review-value", "Destination: " + preview.root));
+    section.append(node("p", "review-value", "Transaction: " + preview.transaction_id + " · current state: " + preview.status + " · lock: " + preview.lock_state));
+    section.append(node("p", "", preview.effects));
+    const checkedState = node("ul", "output-list");
+    (preview.components || []).forEach((item) => checkedState.append(node("li", "", "Component " + item.id + " · " + item.state)));
+    (preview.environments || []).forEach((item) => checkedState.append(node("li", "", "Environment " + item.id + " · " + item.state)));
+    if (checkedState.childElementCount) {
+      section.append(node("h4", "wizard-section-title", "Inspected transaction state"), checkedState);
+    }
+    if (preview.install_preview) {
+      const install = preview.install_preview;
+      section.append(node("p", "review-value", "Suite: " + install.suite_id + " · catalog " + install.catalog_id));
+      const entries = node("ul", "output-list");
+      (install.components || []).forEach((item) => entries.append(node("li", "", item.id + " " + item.version + " → " + item.install_path + " · " + item.source)));
+      (install.environments || []).forEach((item) => entries.append(node("li", "", "Environment " + item.id + " → " + item.path)));
+      section.append(entries, node("p", "wizard-help", "Network access: " + (install.network_access ? "required" : "not required") + " · manifest: " + install.manifest_path));
+    }
+    section.append(node("p", "wizard-help", "Closing this window cancels nothing. The Manager will not retry or continue another step unless you confirm it."));
+    const confirm = node("label", "operation-confirmation");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    const wording = preview.action === "rollback"
+      ? "I reviewed the rollback effects and authorize removal of only outputs proven to belong to this transaction."
+      : "I reviewed these effects and authorize this one recovery action.";
+    confirm.append(check, node("span", "", wording));
+    const button = wizardButton("Confirm and continue", "primary", true, async () => {
+      button.disabled = true;
+      try {
+        const snapshot = await api("/api/recovery/confirm", {
+          method: "POST",
+          body: {
+            operation_id: operationId(),
+            root: preview.root,
+            transaction_id: preview.transaction_id,
+            action: preview.action,
+            preview_digest: preview.preview_digest,
+            confirm: true
+          }
+        });
+        renderOperation(snapshot);
+      } catch (error) {
+        button.disabled = true;
+        check.checked = false;
+        section.append(node("p", "wizard-error", String(error.message || error)), node("p", "wizard-help", "Request a fresh preview before confirming again."));
+      }
+    });
+    check.addEventListener("change", () => { button.disabled = !check.checked; });
+    section.append(confirm, button);
+    container.append(section);
   }
 
   async function loadWizardCatalog() {
