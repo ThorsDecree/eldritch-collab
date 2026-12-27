@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thorsdecree.github.io/vestigia/schemas/acceptance-report.v0.1.schema.json",
+  "title": "VESTIGIA Manager Acceptance Report v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scenario_id",
+    "entrypoint",
+    "outcome",
+    "target",
+    "evidence",
+    "preservation",
+    "checks"
+  ],
+  "properties": {
+    "schema_version": {"const": "vestigia.manager.acceptance-report.v0.1"},
+    "scenario_id": {"const": "fresh-install"},
+    "entrypoint": {"enum": ["cli", "guided-ui-api"]},
+    "outcome": {"enum": ["passed", "failed"]},
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["suite_id", "path_shape"],
+      "properties": {
+        "suite_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "path_shape": {"enum": ["unicode-and-spaces"]}
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "plan_readiness",
+        "acquisition_status",
+        "installation_status",
+        "recovery_status",
+        "manifest_state",
+        "transaction_id"
+      ],
+      "properties": {
+        "plan_readiness": {"type": "string", "maxLength": 128},
+        "acquisition_status": {"type": "string", "maxLength": 64},
+        "installation_status": {"type": "string", "maxLength": 64},
+        "recovery_status": {"type": "string", "maxLength": 64},
+        "manifest_state": {"type": "string", "maxLength": 64},
+        "transaction_id": {"type": "string", "pattern": "^txn-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$"}
+      }
+    },
+    "preservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resident_home_unchanged", "credential_marker_unchanged"],
+      "properties": {
+        "resident_home_unchanged": {"type": "boolean"},
+        "credential_marker_unchanged": {"type": "boolean"}
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "passed"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9-]{1,64}$"},
+          "passed": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}
