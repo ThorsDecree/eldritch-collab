@@ -83,7 +83,19 @@ def _wait_for_operation(server: Any, operation_id: str, expected: set[str]) -> d
         if latest.get("phase") in expected:
             return latest
         if latest.get("phase") in {"acquisition_failed", "install_preview_unavailable", "installation_failed"}:
-            raise AssertionError(f"guided acceptance stopped at {latest['phase']}")
+            detail = ""
+            receipt_path = latest.get("receipt_path")
+            if isinstance(receipt_path, str):
+                try:
+                    receipt = json.loads(Path(receipt_path).read_text(encoding="utf-8"))
+                    errors = receipt.get("errors", [])
+                    if errors:
+                        error = errors[-1]
+                        if isinstance(error, dict):
+                            detail = f": {error.get('type', 'Error')}: {error.get('message', '')}"
+                except (OSError, json.JSONDecodeError):
+                    pass
+            raise AssertionError(f"guided acceptance stopped at {latest['phase']}{detail}")
         time.sleep(0.01)
     raise AssertionError(f"guided acceptance timed out at {latest.get('phase', 'unknown')}")
 
@@ -131,8 +143,8 @@ def _run_guided_ui(case: FreshInstallCase) -> tuple[dict[str, Any], str, str]:
 def test_cli_and_guided_ui_share_offline_fresh_install_acceptance(monkeypatch, tmp_path, capsys) -> None:
     reports = []
     command_labels_by_entrypoint = {}
-    for label, entrypoint in (("cli", "cli"), ("guided-ui", "guided-ui-api")):
-        case = build_fresh_install_case(tmp_path / label, label=label)
+    for label, entrypoint in (("a", "cli"), ("b", "guided-ui-api")):
+        case = build_fresh_install_case(tmp_path / label)
         command_labels_by_entrypoint[entrypoint] = install_offline_doubles(monkeypatch, case)
         if entrypoint == "cli":
             plan, transaction_id, recovery_status = _run_cli(case, capsys)

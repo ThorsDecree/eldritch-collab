@@ -39,10 +39,12 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build_fresh_install_case(workspace: Path, *, label: str) -> FreshInstallCase:
+def build_fresh_install_case(workspace: Path) -> FreshInstallCase:
     """Create one disposable offline fixture with a Unicode and spaced target path."""
     workspace.mkdir(parents=True, exist_ok=True)
-    root = workspace / f"VESTIGIA — café {label}"
+    # Keep the fixture compact enough for Windows' legacy path limit. The
+    # transaction layer appends a 64-character source key beneath this root.
+    root = workspace / "VESTIGIA café"
     home_file = workspace / "Resident Homes" / "Liora Gutterstar" / "home.yaml"
     home_file.parent.mkdir(parents=True)
     home_file.write_text("# synthetic acceptance fixture\nid: liora-gutterstar\n", encoding="utf-8")
