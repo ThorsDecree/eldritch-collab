@@ -268,11 +268,15 @@ jobs:
         run: node --test tests/ui_state.test.cjs
 
       - name: Build package
+        id: build_package
+        if: always() && !cancelled()
         run: |
           python -m pip install build
           python -m build
 
       - name: Check built wheel and bundled catalog
+        id: check_built_package
+        if: always() && !cancelled() && steps.build_package.outcome == 'success'
         run: |
           python -c "import glob, subprocess, sys; wheels=glob.glob('dist/*.whl'); assert len(wheels) == 1, wheels; subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--force-reinstall', '--no-deps', wheels[0]])"
           python -m vestigia_manager --version
@@ -282,7 +286,7 @@ jobs:
 
 
       - name: Package Windows Manager bootstrap and rehearsal kit
-        if: matrix.os == 'windows-latest' && matrix.python_version == '3.11'
+        if: always() && !cancelled() && steps.build_package.outcome == 'success' && steps.check_built_package.outcome == 'success' && matrix.os == 'windows-latest' && matrix.python_version == '3.11'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -342,7 +346,7 @@ jobs:
           }
 
       - name: Exercise Windows bootstrap and rehearsal kit
-        if: matrix.os == 'windows-latest' && matrix.python_version == '3.11'
+        if: always() && !cancelled() && steps.build_package.outcome == 'success' && steps.check_built_package.outcome == 'success' && matrix.os == 'windows-latest' && matrix.python_version == '3.11'
         env:
           VESTIGIA_MANAGER_BOOTSTRAP_BUNDLE: ${{ runner.temp }}/manager-bootstrap/VESTIGIA-Manager-Bootstrap.zip
           VESTIGIA_MANAGER_BOOTSTRAP_RESILIENCE_REPORT: ${{ runner.temp }}/manager-bootstrap-resilience/bootstrap-resilience-report.json
