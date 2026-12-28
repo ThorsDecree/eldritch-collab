@@ -42,6 +42,7 @@ class FaultInjection:
     network_unavailable: bool = False
     download_interrupt_after_bytes: int | None = None
     environment_preparation_interruption: str | None = None
+    installation_interrupt_after_checkpoint: str | None = None
 
 
 def _sha256(path: Path) -> str:
@@ -233,6 +234,28 @@ def install_offline_doubles(
                 (scripts / f"vestigia{suffix}").write_bytes(b"synthetic entry point")
 
     monkeypatch.setattr(installation, "_run_command", run_synthetic_command)
+    if fault.installation_interrupt_after_checkpoint is not None:
+        original_checkpoint = installation._checkpoint
+        interrupted = False
+
+        def interrupt_after_checkpoint(
+            receipt: dict[str, Any],
+            path: Path,
+            step_id: str,
+            status: str,
+            detail: str | None = None,
+        ) -> None:
+            nonlocal interrupted
+            original_checkpoint(receipt, path, step_id, status, detail)
+            if (
+                not interrupted
+                and step_id == fault.installation_interrupt_after_checkpoint
+                and status == "passed"
+            ):
+                interrupted = True
+                raise KeyboardInterrupt()
+
+        monkeypatch.setattr(installation, "_checkpoint", interrupt_after_checkpoint)
     return command_labels
 
 
@@ -298,3 +321,45 @@ def report_comparable_evidence(report: dict[str, Any]) -> dict[str, Any]:
         "preservation": report["preservation"],
         "checks": report["checks"],
     }
+
+
+TRANSACTION_REPORT_SCHEMA = "vestigia.manager.transaction-acceptance-report.v0.1"
+
+
+def transaction_acceptance_report(
+    case: FreshInstallCase,
+    *,
+    scenario_id: str,
+    entrypoint: str,
+    transaction_id: str,
+    evidence: dict[str, str | int | bool],
+    checks: list[dict[str, Any]],
+    unrelated_files_unchanged: bool = True,
+) -> dict[str, Any]:
+    """Build a path-redacted receipt for a transaction-integrity scenario."""
+    home_unchanged = _sha256(case.home_file) == case.home_sha256
+    credential_unchanged = _sha256(case.credential_marker) == case.credential_sha256
+    complete_checks = [
+        *checks,
+        {"id": "resident-home-preserved", "passed": home_unchanged},
+        {"id": "credential-marker-preserved", "passed": credential_unchanged},
+        {"id": "unrelated-files-preserved", "passed": unrelated_files_unchanged},
+    ]
+    return {
+        "schema_version": TRANSACTION_REPORT_SCHEMA,
+        "scenario_id": scenario_id,
+        "entrypoint": entrypoint,
+        "outcome": "passed" if all(item.get("passed") is True for item in complete_checks) else "failed",
+        "target": {"suite_id": case.suite_id, "path_shape": "unicode-and-spaces"},
+        "evidence": {"transaction_id": transaction_id, "observations": evidence},
+        "preservation": {
+            "resident_home_unchanged": home_unchanged,
+            "credential_marker_unchanged": credential_unchanged,
+            "unrelated_files_unchanged": unrelated_files_unchanged,
+        },
+        "checks": complete_checks,
+    }
+
+
+def write_transaction_acceptance_report(path: Path, report: dict[str, Any]) -> None:
+    path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
