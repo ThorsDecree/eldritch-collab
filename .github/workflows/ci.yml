@@ -320,8 +320,6 @@ jobs:
         working-directory: VESTIGIA_Manager
     env:
       VESTIGIA_MANAGER_BROWSER_ACCEPTANCE: "1"
-      VESTIGIA_MANAGER_BOOTSTRAP_BUNDLE: "${{ runner.temp }}/manager-bootstrap-artifact/VESTIGIA-Manager-Bootstrap.zip"
-      VESTIGIA_MANAGER_BOOTSTRAP_BROWSER_REPORT: "${{ runner.temp }}/manager-bootstrap-browser/packaged-browser-acceptance-report.json"
 
     steps:
       - name: Check out repository
@@ -350,6 +348,9 @@ jobs:
           path: ${{ runner.temp }}/manager-bootstrap-artifact
 
       - name: Drive the installed wheel through its packaged UI
+        env:
+          VESTIGIA_MANAGER_BOOTSTRAP_BUNDLE: "${{ runner.temp }}/manager-bootstrap-artifact/VESTIGIA-Manager-Bootstrap.zip"
+          VESTIGIA_MANAGER_BOOTSTRAP_BROWSER_REPORT: "${{ runner.temp }}/manager-bootstrap-browser/packaged-browser-acceptance-report.json"
         run: python -m pytest -q tests/acceptance/browser/test_packaged_bootstrap_browser.py
 
       - name: Preserve packaged browser acceptance receipt
