@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ThorsDecree/eldritch-collab/blob/main/docs/operation-welcome-home/transaction-acceptance-report.v0.1.schema.json",
+  "title": "VESTIGIA Manager Transaction Acceptance Report v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scenario_id",
+    "entrypoint",
+    "outcome",
+    "target",
+    "evidence",
+    "preservation",
+    "checks"
+  ],
+  "properties": {
+    "schema_version": {"const": "vestigia.manager.transaction-acceptance-report.v0.1"},
+    "scenario_id": {
+      "enum": ["restart-resume", "duplicate-confirmation", "stale-preview", "unrelated-files", "ambiguous-ownership"]
+    },
+    "entrypoint": {"enum": ["fresh-manager-process", "guided-operation-api", "recovery-api"]},
+    "outcome": {"enum": ["passed", "failed"]},
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["suite_id", "path_shape"],
+      "properties": {
+        "suite_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "path_shape": {"const": "unicode-and-spaces"}
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transaction_id", "observations"],
+      "properties": {
+        "transaction_id": {"type": "string", "pattern": "^txn-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$"},
+        "observations": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,63}$"},
+          "additionalProperties": {"type": ["string", "integer", "boolean"]}
+        }
+      }
+    },
+    "preservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resident_home_unchanged", "credential_marker_unchanged", "unrelated_files_unchanged"],
+      "properties": {
+        "resident_home_unchanged": {"type": "boolean"},
+        "credential_marker_unchanged": {"type": "boolean"},
+        "unrelated_files_unchanged": {"type": "boolean"}
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "passed"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9-]{1,64}$"},
+          "passed": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}
