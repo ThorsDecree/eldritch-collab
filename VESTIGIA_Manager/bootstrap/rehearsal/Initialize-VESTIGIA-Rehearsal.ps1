@@ -85,6 +85,10 @@ try {
         $provenance.workflow_run_number -le 0) {
         throw "The artifact provenance does not match the expected source commit and bootstrap ZIP."
     }
+    if ($EnvironmentKind -ne "ci_runner" -and
+        ($provenance.workflow_event -cne "push" -or $provenance.workflow_ref -cne "refs/heads/main")) {
+        throw "Field rehearsal requires a successful Runtime CI push artifact from the main branch."
+    }
 
     $archive = [System.IO.Compression.ZipFile]::OpenRead($bundle)
     try {
