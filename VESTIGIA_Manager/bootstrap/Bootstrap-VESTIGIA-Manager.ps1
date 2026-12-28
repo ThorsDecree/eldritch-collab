@@ -254,7 +254,9 @@ try {
         exit $uiCode
     }
 
-    $confirmation = Read-Host "Type SET UP MANAGER to continue"
+    Write-Host ""
+    Write-Host "Type SET UP MANAGER to continue:"
+    $confirmation = [Console]::ReadLine()
     if ($confirmation -cne "SET UP MANAGER") {
         $script:Receipt.status = "cancelled"
         $script:Receipt.phase = "cancelled-before-writes"
