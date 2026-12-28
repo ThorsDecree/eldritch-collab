@@ -84,20 +84,22 @@ function Stop-Bootstrap {
 function Get-VerifiedPython {
     param([string[]]$TestedVersions)
 
-    $probe = 'import sys,venv,ensurepip; print("{}|{}.{}".format(sys.executable,sys.version_info.major,sys.version_info.minor))'
+    $probe = 'import sys,venv,ensurepip; print(sys.executable); print(sys.version_info.major,sys.version_info.minor,sep=chr(46))'
     $launcher = Get-Command -Name "py.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($launcher) {
         foreach ($version in $TestedVersions) {
-            $output = & $launcher.Source "-$version" "-c" $probe 2>$null
+            $output = & $launcher.Source "-$version" "-c" $probe 2>&1
             $exitCode = $LASTEXITCODE
-            if ($exitCode -eq 0 -and $output) {
-                $parts = ("$output" | Select-Object -Last 1) -split "\|", 2
-                if ($parts.Count -eq 2 -and $parts[1] -eq $version -and (Test-Path -LiteralPath $parts[0] -PathType Leaf)) {
+            $probeLines = @($output | ForEach-Object { "$($_)".Trim() } | Where-Object { $_ })
+            if ($exitCode -eq 0 -and $probeLines.Count -ge 2) {
+                $executable = $probeLines[0]
+                $detectedVersion = $probeLines[$probeLines.Count - 1]
+                if ($detectedVersion -eq $version -and (Test-Path -LiteralPath $executable -PathType Leaf)) {
                     return [pscustomobject]@{
                         Command = $launcher.Source
                         PrefixArgs = @("-$version")
-                        Executable = $parts[0]
-                        Version = $parts[1]
+                        Executable = $executable
+                        Version = $detectedVersion
                     }
                 }
             }
@@ -106,16 +108,18 @@ function Get-VerifiedPython {
 
     $candidates = @(Get-Command -Name "python.exe" -All -ErrorAction SilentlyContinue)
     foreach ($candidate in $candidates) {
-        $output = & $candidate.Source "-c" $probe 2>$null
+        $output = & $candidate.Source "-c" $probe 2>&1
         $exitCode = $LASTEXITCODE
-        if ($exitCode -ne 0 -or !$output) { continue }
-        $parts = ("$output" | Select-Object -Last 1) -split "\|", 2
-        if ($parts.Count -eq 2 -and $parts[1] -in $TestedVersions -and (Test-Path -LiteralPath $parts[0] -PathType Leaf)) {
+        $probeLines = @($output | ForEach-Object { "$($_)".Trim() } | Where-Object { $_ })
+        if ($exitCode -ne 0 -or $probeLines.Count -lt 2) { continue }
+        $executable = $probeLines[0]
+        $detectedVersion = $probeLines[$probeLines.Count - 1]
+        if ($detectedVersion -in $TestedVersions -and (Test-Path -LiteralPath $executable -PathType Leaf)) {
             return [pscustomobject]@{
                 Command = $candidate.Source
                 PrefixArgs = @()
-                Executable = $parts[0]
-                Version = $parts[1]
+                Executable = $executable
+                Version = $detectedVersion
             }
         }
     }
