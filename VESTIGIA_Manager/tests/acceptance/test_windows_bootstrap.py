@@ -72,7 +72,8 @@ def test_windows_bootstrap_installs_reuses_and_rejects_changed_wheel(tmp_path: P
     install_root = tmp_path / "Manager destination with spaces – café"
     state_root = tmp_path / "bootstrap state – café"
     first = _run_bootstrap(bundle_dir, install_root, state_root, confirm=True)
-    assert first.returncode == 0, first.stdout + first.stderr
+    first_diagnostics = json.dumps(_receipt(state_root), ensure_ascii=False, indent=2)
+    assert first.returncode == 0, first.stdout + first.stderr + first_diagnostics
     first_receipt = _receipt(state_root)
     assert first_receipt["status"] == "complete"
     assert first_receipt["phase"] == "manager-ready"
