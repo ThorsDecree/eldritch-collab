@@ -299,7 +299,8 @@ jobs:
         if: matrix.os == 'windows-latest' && matrix.python_version == '3.11'
         env:
           VESTIGIA_MANAGER_BOOTSTRAP_BUNDLE: ${{ runner.temp }}/manager-bootstrap/VESTIGIA-Manager-Bootstrap.zip
-        run: python -m pytest -q tests/acceptance/test_windows_bootstrap.py
+          VESTIGIA_MANAGER_BOOTSTRAP_RESILIENCE_REPORT: ${{ runner.temp }}/manager-bootstrap-resilience/bootstrap-resilience-report.json
+        run: python -m pytest -q tests/acceptance/test_windows_bootstrap.py tests/acceptance/test_bootstrap_resilience.py
 
       - name: Preserve Windows Manager bootstrap bundle
         if: always() && matrix.os == 'windows-latest' && matrix.python_version == '3.11'
@@ -308,6 +309,15 @@ jobs:
           name: vestigia-manager-bootstrap-${{ github.sha }}
           path: ${{ runner.temp }}/manager-bootstrap/VESTIGIA-Manager-Bootstrap.zip
           if-no-files-found: warn
+          retention-days: 30
+
+      - name: Preserve Windows bootstrap resilience receipt
+        if: always() && matrix.os == 'windows-latest' && matrix.python_version == '3.11'
+        uses: actions/upload-artifact@v4
+        with:
+          name: manager-bootstrap-resilience-${{ github.sha }}
+          path: ${{ runner.temp }}/manager-bootstrap-resilience/bootstrap-resilience-report.json
+          if-no-files-found: error
           retention-days: 30
 
   manager-bootstrap-browser:
