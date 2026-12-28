@@ -28,6 +28,7 @@ $script:Receipt = [ordered]@{
     }
     install_root = $null
     completed_stages = @()
+    failure_detail = $null
     next_step = "Review this receipt if the bootstrap stops."
     updated_at = $null
 }
@@ -316,16 +317,19 @@ try {
     $uiCode = Start-ManagerUi -PythonPath $managerPython
     exit $uiCode
 } catch {
+    $caughtMessage = $_.Exception.Message
     if ($script:Receipt.status -eq "running") {
         $script:Receipt.status = "failed"
         $script:Receipt.phase = "stopped_safely"
         $script:Receipt.next_step = "Preserve any files already created and review the bootstrap receipt before taking another action."
     }
+    $script:Receipt.failure_detail = if ($script:FailureMessage) { $script:FailureMessage } else { $caughtMessage }
     try { Save-BootstrapReceipt } catch { }
     if ($script:FailureMessage) {
         Write-Host $script:FailureMessage -ForegroundColor Yellow
     } else {
-        Write-Host "The bootstrap stopped safely. Preserve its files and review the saved receipt." -ForegroundColor Yellow
+        Write-Host "The bootstrap stopped safely: $caughtMessage" -ForegroundColor Yellow
+        Write-Host "Preserve its files and review the saved receipt before taking another action." -ForegroundColor Yellow
     }
     Write-Host "Bootstrap receipt: $script:ReceiptPath"
     exit 1
