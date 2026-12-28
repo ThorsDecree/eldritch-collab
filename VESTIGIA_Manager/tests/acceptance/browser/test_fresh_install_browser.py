@@ -93,6 +93,7 @@ def test_rendered_browser_completes_offline_fresh_install(
                 visible_milestones.append("manager-ready")
 
                 page.locator("#start-guided-plan").click()
+                page.get_by_role("button", name="Choose destination").click()
                 page.locator("#wizard-root").fill(str(case.root))
                 page.get_by_role("button", name="Choose destination").click()
                 visible_milestones.append("destination-selected")
