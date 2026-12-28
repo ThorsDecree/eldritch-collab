@@ -55,6 +55,23 @@ def _read_receipt(path: Path | None) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
+def _acquisition_failure_message(receipt_path: Path | None) -> str:
+    """Return bounded operator guidance without exposing raw receipt diagnostics."""
+    receipt = _read_receipt(receipt_path)
+    errors = receipt.get("errors") if isinstance(receipt, dict) else None
+    messages = [
+        item.get("message", "").casefold()
+        for item in errors
+        if isinstance(item, dict) and isinstance(item.get("message"), str)
+    ] if isinstance(errors, list) else []
+    if any(any(term in message for term in ("network", "download", "connection", "timeout")) for message in messages):
+        return (
+            "The pinned source could not be downloaded. Check your network connection and source availability, "
+            "then review the saved transaction before choosing another action."
+        )
+    return "Source acquisition stopped before verification. Review the saved transaction before choosing another action."
+
+
 def _safe_status(value: Any) -> str:
     allowed = {"acquiring", "installing", "verified", "failed", "running", "passed", "unknown"}
     return value if isinstance(value, str) and value in allowed else "unknown"
@@ -573,10 +590,13 @@ class OperationRegistry:
             receipt = acquire_plan(plan, root, on_transaction_created=transaction_created)
         except Exception:
             with self._lock:
+                receipt_path = self._operations[operation_id].get("receipt_path")
+            failure_message = _acquisition_failure_message(receipt_path if isinstance(receipt_path, Path) else None)
+            with self._lock:
                 operation = self._operations[operation_id]
                 operation["phase"] = "acquisition_failed"
                 operation["error_code"] = "acquisition_failed"
-                operation["message"] = "Source acquisition stopped. Review the transaction receipt before taking another action."
+                operation["message"] = failure_message
             return
 
         transaction_path = receipt.get("transaction_path")

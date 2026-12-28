@@ -313,13 +313,16 @@ jobs:
       - name: Run rendered browser acceptance
         env:
           VESTIGIA_MANAGER_BROWSER_REPORT: ${{ runner.temp }}/manager-browser/browser-acceptance-report.json
+          VESTIGIA_MANAGER_BROWSER_FAILURE_REPORT: ${{ runner.temp }}/manager-browser/browser-failure-acceptance-report.json
         run: python -m pytest -q tests/acceptance/browser
 
-      - name: Preserve browser acceptance receipt
+      - name: Preserve browser acceptance receipts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: manager-browser-acceptance-${{ github.sha }}
-          path: ${{ runner.temp }}/manager-browser/browser-acceptance-report.json
+          path: |
+            ${{ runner.temp }}/manager-browser/browser-acceptance-report.json
+            ${{ runner.temp }}/manager-browser/browser-failure-acceptance-report.json
           if-no-files-found: warn
           retention-days: 30

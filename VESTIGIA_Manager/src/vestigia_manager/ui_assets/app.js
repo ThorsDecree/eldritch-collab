@@ -156,7 +156,11 @@
       install_preview_unavailable: "Install preview needs review",
       installation_failed: "Installation stopped"
     };
-    setHeading("GUIDED EXECUTION", titles[operation.phase] || "Checking transaction status", operation.message || "The Manager is reading the local transaction receipt.");
+    const failedPhases = new Set(["recovery_failed", "acquisition_failed", "install_preview_unavailable", "installation_failed"]);
+    const description = failedPhases.has(operation.phase)
+      ? "The Manager stopped and preserved the transaction evidence. Review the guidance below before taking another action."
+      : operation.message || "The Manager is reading the local transaction receipt.";
+    setHeading("GUIDED EXECUTION", titles[operation.phase] || "Checking transaction status", description);
     const content = node("div", "wizard-content");
     content.append(
       node("p", "review-value", "Destination: " + operation.root),
