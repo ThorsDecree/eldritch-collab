@@ -54,6 +54,20 @@ function Save-BootstrapReceipt {
     Move-Item -LiteralPath $temporary -Destination $script:ReceiptPath -Force
 }
 
+function Get-Sha256Lower {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $algorithm = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $digest = $algorithm.ComputeHash($stream)
+        return [BitConverter]::ToString($digest).Replace("-", "").ToLowerInvariant()
+    } finally {
+        $stream.Dispose()
+        $algorithm.Dispose()
+    }
+}
+
 function Stop-Bootstrap {
     param(
         [Parameter(Mandatory = $true)][string]$Message,
@@ -167,7 +181,7 @@ try {
     if (!(Test-Path -LiteralPath $wheelPath -PathType Leaf)) {
         Stop-Bootstrap "The Manager package wheel is missing from this bootstrap bundle." "Restore the complete bundle. The bootstrap did not install or replace the Manager."
     }
-    $wheelHash = (Get-FileHash -LiteralPath $wheelPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $wheelHash = Get-Sha256Lower -Path $wheelPath
     if ($wheelHash -ne $manifest.wheel_sha256) {
         Stop-Bootstrap "The Manager package checksum does not match the bundle manifest." "Do not use this bundle. Download the complete CI bootstrap artifact again."
     }
