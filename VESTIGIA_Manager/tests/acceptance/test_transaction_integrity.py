@@ -122,20 +122,51 @@ def test_fresh_manager_process_rediscovers_and_resumes_durable_transaction(monke
     assert interrupted["steps"][-1]["status"] == "passed"
 
     source_root = Path(__file__).resolve().parents[2] / "src"
-    script = (
-        "import json, sys; "
-        "from vestigia_manager.operations import OperationRegistry; "
-        "print(json.dumps(OperationRegistry().discover_root(sys.argv[1])))"
-    )
+    script = r'''
+import json, os, sys
+from pathlib import Path
+from vestigia_manager import installation, recovery
+from vestigia_manager.operations import OperationRegistry
+
+root = Path(sys.argv[1])
+acquisition_path = Path(sys.argv[2])
+
+def run_synthetic_command(command, *, cwd, label, timeout):
+    del cwd, label, timeout
+    if "--runtime-root" not in command:
+        return
+    runtime_root = Path(command[command.index("--runtime-root") + 1])
+    mcp_root = Path(command[command.index("--mcp-root") + 1])
+    scripts_name = "Scripts" if os.name == "nt" else "bin"
+    suffix = ".exe" if os.name == "nt" else ""
+    for package_root in (runtime_root, mcp_root):
+        environment = package_root / ".venv"
+        scripts = environment / scripts_name
+        scripts.mkdir(parents=True)
+        (environment / "pyvenv.cfg").write_text("home = synthetic acceptance interpreter\\n", encoding="utf-8")
+        (scripts / ("python.exe" if os.name == "nt" else "python")).write_bytes(b"synthetic interpreter")
+        (scripts / f"vestigia-mcp{suffix}").write_bytes(b"synthetic entry point")
+        if package_root == runtime_root:
+            (scripts / f"vestigia{suffix}").write_bytes(b"synthetic entry point")
+
+installation._run_command = run_synthetic_command
+discovered = OperationRegistry().discover_root(root)
+resumed = recovery.perform_recovery("resume", acquisition_path, root)
+print(json.dumps({
+    "discovered": discovered,
+    "resumed": {"status": resumed["status"], "transaction_id": resumed["transaction_id"]},
+}))
+'''
     child = subprocess.run(
-        [sys.executable, "-c", script, str(case.root)],
+        [sys.executable, "-c", script, str(case.root), str(acquisition_path)],
         cwd=source_root,
         capture_output=True,
         text=True,
         check=True,
         timeout=15,
     )
-    discovered = json.loads(child.stdout)
+    child_result = json.loads(child.stdout)
+    discovered = child_result["discovered"]
     assert discovered["state"] == "transaction_found"
     assert discovered["active_transaction_count"] == 1
     transaction = discovered["transactions"][0]
@@ -143,7 +174,7 @@ def test_fresh_manager_process_rediscovers_and_resumes_durable_transaction(monke
     assert "resume" in transaction["actions"]
     assert "rollback" in transaction["actions"]
 
-    resumed = recovery.perform_recovery("resume", acquisition_path, case.root)
+    resumed = child_result["resumed"]
     assert resumed["status"] == "verified"
     assert recovery.inspect_recovery(acquisition_path, case.root)["status"] == "verified"
     manifest = json.loads((case.root / "Config" / "installation.json").read_text(encoding="utf-8"))
