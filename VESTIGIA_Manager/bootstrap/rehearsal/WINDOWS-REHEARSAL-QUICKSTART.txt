@@ -28,10 +28,14 @@ VESTIGIA Manager — clean Windows rehearsal kit
    and wheel package metadata. It also creates a pending, path-free receipt in
    Evidence.
 
-5. Start Start-VESTIGIA-Manager.cmd from Input. If supported Python (3.11 or
-   3.14) or Git for Windows is missing, the bootstrap must explain that and stop
-   without installing either prerequisite. Obtain prerequisites only from their
-   official download pages after recording the observed guidance:
+5. Input is read-only inside Sandbox. In File Explorer, extract
+   VESTIGIA-Manager-Bootstrap.zip to a guest-local folder under %TEMP%, such as
+   %TEMP%\VESTIGIA-Rehearsal\Bootstrap. Double-click
+   Start-VESTIGIA-Manager.cmd from that extracted guest-local folder. If
+   supported Python (3.11 or 3.14) or Git for Windows is missing, the bootstrap
+   must explain that and stop without installing either prerequisite. Obtain
+   prerequisites only from their official download pages after recording the
+   observed guidance:
    https://www.python.org/downloads/windows/
    https://git-scm.com/download/win
    Python must include its standard venv and ensurepip support. Then retry the
