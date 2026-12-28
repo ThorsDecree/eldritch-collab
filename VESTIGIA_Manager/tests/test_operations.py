@@ -279,8 +279,16 @@ def test_completion_summary_projects_only_validated_manifest_facts(monkeypatch, 
     receipt_path = root / "Recovery" / "transactions" / "txn-20261227T012345Z-deadbeef" / "acquisition.json"
     manifest = {
         "release_channel": "development",
-        "components": [{"id": "runtime", "kind": "runtime", "version": "1.2.3", "install_path": "Runtime"}],
-        "environments": [{"id": "runtime", "path": "Runtime/.venv"}],
+        "components": [{
+            "id": "runtime",
+            "kind": "runtime",
+            "version": "1.2.3",
+            "install_path": {"kind": "managed", "path": "Runtime"},
+        }],
+        "environments": [{
+            "id": "runtime",
+            "path": {"kind": "managed", "path": "Runtime/.venv"},
+        }],
     }
     monkeypatch.setattr(operations, "validate_manifest_file", lambda *_args: {"counts": {"homes": 0}, "state": "software-only"})
     monkeypatch.setattr(operations, "_json_file", lambda *_args: manifest)
