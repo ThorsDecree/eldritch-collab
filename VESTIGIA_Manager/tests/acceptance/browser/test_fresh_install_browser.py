@@ -124,6 +124,8 @@ def test_rendered_browser_completes_offline_fresh_install(
                 expect(page.get_by_text("Verified installation complete", exact=True)).to_be_visible(timeout=30_000)
                 expect(page.get_by_text("No resident Home, provider, credentials, deployment, or service was configured.", exact=True)).to_be_visible()
                 visible_milestones.extend(("installation-confirmation", "installation-complete", "software-only-boundary-visible"))
+                expect(page.get_by_text("runtime 1.2.3 → Runtime", exact=True)).to_be_visible()
+                expect(page.get_by_text("mcp-server 1.2.3 → MCP_Server", exact=True)).to_be_visible()
                 expect(page.get_by_text("runtime → Runtime/.venv", exact=True)).to_be_visible()
                 expect(page.get_by_text("house-mcp → MCP_Server/.venv", exact=True)).to_be_visible()
             finally:
