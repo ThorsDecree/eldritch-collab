@@ -18,6 +18,14 @@ The Manager is the shared local management core for the eventual guided installe
 
 This is not yet a complete guided installer. The bundled catalog contains one development snapshot, not a stable release. Its exact commit and Runtime/MCP versions come from the reviewed source tree; its compatibility evidence covers only Windows with Python 3.11 and 3.14. Other platform/Python combinations remain blocked until the catalog records tested evidence. Free space is measured, but no artifact-size estimate is claimed.
 
+## Windows bootstrap (2A.5c.1)
+
+The Windows bootstrap bundle contains the exact Manager wheel built by CI, its SHA-256 and source commit, plus the double-click entry point. It checks the bundled wheel before use, discovers only Python 3.11 or 3.14 and Git, then asks the operator to type `SET UP MANAGER` before writing the isolated Manager environment. It never installs Python or Git.
+
+The default Manager lives under `%LOCALAPPDATA%\VESTIGIA\Manager`; bootstrap progress is recorded under `%LOCALAPPDATA%\VESTIGIA\ManagerBootstrap`. A matching, receipt-backed Manager is reused. An incomplete or unknown destination remains intact for manual review. The UI runs in the foreground and opens on loopback. This slice does not configure Runtime, MCP, a Home, credentials, or services.
+
+The retained CI ZIP is an acceptance artifact, not a signed public release. Wheel checksum verification detects a changed wheel relative to its adjacent manifest; it does not authenticate the ZIP publisher. CI checks the Windows bootstrap path, while clean-machine Windows acceptance remains 2A.5c.3.
+
 ## Managed layout
 
 The operator chooses the root. The Manager owns these locations beneath it:
@@ -142,8 +150,10 @@ The CLI never prints environment variables, credentials, provider settings, or m
 - 2A.5b.3a adds a real Chromium happy-path harness for the packaged local UI. The test uses the rendered controls and actual loopback server while source acquisition and environment preparation stay deterministic and synthetic. It preserves external Home and credential fixtures and writes a path-redacted browser receipt using [browser-acceptance-report v0.1](../docs/operation-welcome-home/browser-acceptance-report.v0.1.schema.json). Run it with `pip install -e ".[dev,browser]"`, `python -m playwright install --with-deps chromium`, then `VESTIGIA_MANAGER_BROWSER_ACCEPTANCE=1 python -m pytest tests/acceptance/browser -q`. Ordinary test jobs skip this marker-gated browser run.
 - 2A.5b.3b exercises four failure states in Chromium through the packaged UI and loopback server: disk-space blocking, unavailable source network, interrupted pinned download, and interrupted environment preparation. It checks visible next-step guidance, disabled or absent continuation, durable receipts, and preserved Home/credential fixtures. The path-redacted matrix receipt follows [browser-failure-acceptance-report v0.1](../docs/operation-welcome-home/browser-failure-acceptance-report.v0.1.schema.json). Run with the same browser setup and command as 2A.5b.3a; the dedicated Chromium job runs all three browser acceptance modules and retains their receipts.
 - 2A.5b.3c exercises durable recovery through rendered Chromium controls across a fresh Manager session: inspect after restart, review resume effects, reject a stale preview after transaction state changes, require renewed review and confirmation, rediscover verified completion, and keep malformed ownership in manual review. Resident Home, credential, unrelated-file, and ambiguous-receipt fixtures are checked for preservation. The path-redacted receipt follows [browser-recovery-acceptance-report v0.1](../docs/operation-welcome-home/browser-recovery-acceptance-report.v0.1.schema.json). The dedicated Chromium job runs this with the happy-path and failure-presentation browser acceptance and retains all three receipts.
-- 2A.5c validates a clean Windows installation from the eventual bootstrap entry point.
-- 2A.5d applies field findings and completes independent operator acceptance.
+- 2A.5c.1 packages a double-click Windows entry point with the exact Manager wheel, source commit, and SHA-256, then discovers Python and Git, installs only the isolated Manager after a separate confirmation, and opens the foreground local UI. See [Windows bootstrap notes](bootstrap/README.md).
+- 2A.5c.2 exercises bootstrap failures, interruptions, repeat launches, and ambiguous existing ownership while preserving receipts and unknown files.
+- 2A.5c.3 performs the clean Windows dress rehearsal from a disposable VM or Windows Sandbox where available. A passing CI bootstrap test is not clean-machine acceptance.
+- 2A.5d applies the rehearsal findings and completes an independent operator walkthrough.
 
 ## Recovery after closing or restarting the Manager
 
