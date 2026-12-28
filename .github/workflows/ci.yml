@@ -289,7 +289,6 @@ jobs:
         working-directory: VESTIGIA_Manager
     env:
       VESTIGIA_MANAGER_BROWSER_ACCEPTANCE: "1"
-      VESTIGIA_MANAGER_BROWSER_REPORT: ${{ runner.temp }}/manager-browser/browser-acceptance-report.json
 
     steps:
       - name: Check out repository
@@ -312,6 +311,8 @@ jobs:
         run: python -m playwright install --with-deps chromium
 
       - name: Run rendered browser acceptance
+        env:
+          VESTIGIA_MANAGER_BROWSER_REPORT: ${{ runner.temp }}/manager-browser/browser-acceptance-report.json
         run: python -m pytest -q tests/acceptance/browser
 
       - name: Preserve browser acceptance receipt
