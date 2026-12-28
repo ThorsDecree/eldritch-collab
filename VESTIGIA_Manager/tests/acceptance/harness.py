@@ -516,3 +516,46 @@ def browser_failure_matrix_report(scenarios: list[dict[str, Any]]) -> dict[str, 
 def write_browser_failure_report(path: Path, report: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+BROWSER_RECOVERY_REPORT_SCHEMA = "vestigia.manager.browser-recovery-acceptance-report.v0.1"
+
+
+def browser_recovery_acceptance_report(
+    *,
+    suite_id: str,
+    browser_engine: str,
+    evidence: dict[str, Any],
+    preservation: dict[str, bool],
+    checks: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build a path-redacted receipt from explicit rendered recovery observations."""
+    required_preservation = {
+        "resident_home_unchanged": preservation.get("resident_home_unchanged") is True,
+        "credential_marker_unchanged": preservation.get("credential_marker_unchanged") is True,
+        "unrelated_files_unchanged": preservation.get("unrelated_files_unchanged") is True,
+        "ambiguous_receipt_unchanged": preservation.get("ambiguous_receipt_unchanged") is True,
+    }
+    complete_checks = [
+        *checks,
+        {"id": "resident-home-preserved", "passed": required_preservation["resident_home_unchanged"]},
+        {"id": "credential-marker-preserved", "passed": required_preservation["credential_marker_unchanged"]},
+        {"id": "unrelated-files-preserved", "passed": required_preservation["unrelated_files_unchanged"]},
+        {"id": "ambiguous-receipt-preserved", "passed": required_preservation["ambiguous_receipt_unchanged"]},
+    ]
+    return {
+        "schema_version": BROWSER_RECOVERY_REPORT_SCHEMA,
+        "scenario_id": "browser-recovery-and-rediscovery",
+        "entrypoint": "guided-ui-browser",
+        "browser": {"engine": browser_engine},
+        "outcome": "passed" if complete_checks and all(item.get("passed") is True for item in complete_checks) else "failed",
+        "target": {"suite_id": suite_id, "path_shape": "unicode-and-spaces"},
+        "evidence": evidence,
+        "preservation": required_preservation,
+        "checks": complete_checks,
+    }
+
+
+def write_browser_recovery_report(path: Path, report: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
