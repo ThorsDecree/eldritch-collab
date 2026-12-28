@@ -130,8 +130,10 @@ def _completion_summary(root: Path, receipt_path: Path, report: dict[str, Any]) 
     for item in environments[:32]:
         if not isinstance(item, dict):
             continue
-        env_id, path = item.get("id"), item.get("path")
-        if isinstance(env_id, str) and isinstance(path, str) and len(path) <= 256:
+        env_id = item.get("id")
+        path_ref = item.get("path")
+        path = path_ref.get("path") if isinstance(path_ref, dict) and path_ref.get("kind") == "managed" else None
+        if isinstance(env_id, str) and isinstance(path, str) and path and len(path) <= 256:
             safe_environments.append({"id": _safe_id(env_id, "environment"), "path": path})
     installation_receipt = receipt_path.parent / "installation-receipt.json"
     return {
