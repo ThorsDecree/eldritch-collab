@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thorsdecree.github.io/vestigia/schemas/operation-welcome-home/browser-recovery-acceptance-report.v0.1.schema.json",
+  "title": "VESTIGIA Manager browser recovery acceptance report v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scenario_id",
+    "entrypoint",
+    "browser",
+    "outcome",
+    "target",
+    "evidence",
+    "preservation",
+    "checks"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "vestigia.manager.browser-recovery-acceptance-report.v0.1"
+    },
+    "scenario_id": {
+      "const": "browser-recovery-and-rediscovery"
+    },
+    "entrypoint": {
+      "const": "guided-ui-browser"
+    },
+    "browser": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["engine"],
+      "properties": {
+        "engine": {
+          "const": "chromium"
+        }
+      }
+    },
+    "outcome": {
+      "enum": ["passed", "failed"]
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["suite_id", "path_shape"],
+      "properties": {
+        "suite_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+        },
+        "path_shape": {
+          "const": "unicode-and-spaces"
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transaction_id",
+        "restart_discovery",
+        "confirmation",
+        "completed_restart",
+        "ambiguous_state",
+        "api_routes",
+        "stale_confirmation_rejected"
+      ],
+      "properties": {
+        "transaction_id": {
+          "type": "string",
+          "pattern": "^txn-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$"
+        },
+        "restart_discovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fresh_manager_session", "transaction_status", "resume_offered", "rollback_offered"],
+          "properties": {
+            "fresh_manager_session": {"type": "boolean"},
+            "transaction_status": {"enum": ["resumable", "blocked", "unknown"]},
+            "resume_offered": {"type": "boolean"},
+            "rollback_offered": {"type": "boolean"}
+          }
+        },
+        "confirmation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["disabled_until_checked", "stale_confirmation_status", "fresh_preview_required", "recovery_phase", "completion_verified"],
+          "properties": {
+            "disabled_until_checked": {"type": "boolean"},
+            "stale_confirmation_status": {"enum": [409, null]},
+            "fresh_preview_required": {"type": "boolean"},
+            "recovery_phase": {"enum": ["recovery_complete", "recovery_failed", "unknown"]},
+            "completion_verified": {"type": "boolean"}
+          }
+        },
+        "completed_restart": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["transaction_status", "software_only_completion_visible", "environments_visible"],
+          "properties": {
+            "transaction_status": {"enum": ["verified", "unknown"]},
+            "software_only_completion_visible": {"type": "boolean"},
+            "environments_visible": {"type": "boolean"}
+          }
+        },
+        "ambiguous_state": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["manual_review_visible", "recovery_actions_offered", "receipt_unchanged"],
+          "properties": {
+            "manual_review_visible": {"type": "boolean"},
+            "recovery_actions_offered": {"type": "integer", "minimum": 0},
+            "receipt_unchanged": {"type": "boolean"}
+          }
+        },
+        "api_routes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "GET /api/status",
+              "GET /api/catalog",
+              "GET /api/recovery",
+              "POST /api/recovery/preview",
+              "POST /api/recovery/confirm",
+              "GET /api/operations/{id}"
+            ]
+          }
+        },
+        "stale_confirmation_rejected": {"type": "boolean"}
+      }
+    },
+    "preservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resident_home_unchanged",
+        "credential_marker_unchanged",
+        "unrelated_files_unchanged",
+        "ambiguous_receipt_unchanged"
+      ],
+      "properties": {
+        "resident_home_unchanged": {"type": "boolean"},
+        "credential_marker_unchanged": {"type": "boolean"},
+        "unrelated_files_unchanged": {"type": "boolean"},
+        "ambiguous_receipt_unchanged": {"type": "boolean"}
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 13,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "passed"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,95}$"
+          },
+          "passed": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}

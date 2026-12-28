@@ -314,6 +314,7 @@ jobs:
         env:
           VESTIGIA_MANAGER_BROWSER_REPORT: ${{ runner.temp }}/manager-browser/browser-acceptance-report.json
           VESTIGIA_MANAGER_BROWSER_FAILURE_REPORT: ${{ runner.temp }}/manager-browser/browser-failure-acceptance-report.json
+          VESTIGIA_MANAGER_BROWSER_RECOVERY_REPORT: ${{ runner.temp }}/manager-browser/browser-recovery-acceptance-report.json
         run: python -m pytest -q tests/acceptance/browser
 
       - name: Preserve browser acceptance receipts
@@ -324,5 +325,6 @@ jobs:
           path: |
             ${{ runner.temp }}/manager-browser/browser-acceptance-report.json
             ${{ runner.temp }}/manager-browser/browser-failure-acceptance-report.json
+            ${{ runner.temp }}/manager-browser/browser-recovery-acceptance-report.json
           if-no-files-found: warn
           retention-days: 30
