@@ -54,7 +54,7 @@ def _receipt(state_root: Path) -> dict[str, object]:
 
 def test_windows_bootstrap_installs_reuses_and_rejects_changed_wheel(tmp_path: Path) -> None:
     bundle_path = Path(os.environ["VESTIGIA_MANAGER_BOOTSTRAP_BUNDLE"])
-    bundle_dir = tmp_path / "bootstrap bundle"
+    bundle_dir = tmp_path / "bootstrap bundle – café"
     bundle_dir.mkdir()
     with zipfile.ZipFile(bundle_path) as archive:
         archive.extractall(bundle_dir)
@@ -69,8 +69,8 @@ def test_windows_bootstrap_installs_reuses_and_rejects_changed_wheel(tmp_path: P
         credentials_fixture: hashlib.sha256(credentials_fixture.read_bytes()).hexdigest(),
     }
 
-    install_root = tmp_path / "Manager destination with spaces"
-    state_root = tmp_path / "bootstrap state"
+    install_root = tmp_path / "Manager destination with spaces – café"
+    state_root = tmp_path / "bootstrap state – café"
     first = _run_bootstrap(bundle_dir, install_root, state_root, confirm=True)
     assert first.returncode == 0, first.stdout + first.stderr
     first_receipt = _receipt(state_root)
