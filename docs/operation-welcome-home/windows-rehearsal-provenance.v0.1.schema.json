@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vestigia.dev/schemas/windows-rehearsal-provenance.v0.1.schema.json",
+  "title": "VESTIGIA Manager Windows rehearsal artifact provenance v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "source_commit",
+    "workflow_run_id",
+    "workflow_run_number",
+    "workflow_event",
+    "workflow_ref",
+    "package_version",
+    "wheel_sha256",
+    "bootstrap_sha256"
+  ],
+  "properties": {
+    "schema_version": { "const": "vestigia.manager.bootstrap-artifact-provenance.v0.1" },
+    "source_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "workflow_run_id": { "type": "integer", "minimum": 1 },
+    "workflow_run_number": { "type": "integer", "minimum": 1 },
+    "workflow_event": { "type": "string", "minLength": 1 },
+    "workflow_ref": { "type": "string", "minLength": 1 },
+    "package_version": { "type": "string", "minLength": 1 },
+    "wheel_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "bootstrap_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}
