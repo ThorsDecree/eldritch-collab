@@ -387,20 +387,26 @@ def browser_acceptance_report(
     manifest_summary = validate_manifest_file(case.root / "Config" / "installation.json", case.root)
     scripts_name = "Scripts" if os.name == "nt" else "bin"
     python_name = "python.exe" if os.name == "nt" else "python"
+    environment_receipt = installation_receipt.get("environments", [])
+    verified_environment_ids = {
+        item.get("id")
+        for item in environment_receipt
+        if isinstance(item, dict) and item.get("status") == "verified"
+    }
     runtime_environment_present = all(
         path.is_file()
         for path in (
             case.root / "Runtime" / ".venv" / "pyvenv.cfg",
             case.root / "Runtime" / ".venv" / scripts_name / python_name,
         )
-    )
+    ) and "runtime" in verified_environment_ids
     mcp_environment_present = all(
         path.is_file()
         for path in (
             case.root / "MCP_Server" / ".venv" / "pyvenv.cfg",
             case.root / "MCP_Server" / ".venv" / scripts_name / python_name,
         )
-    )
+    ) and "house-mcp" in verified_environment_ids
     home_unchanged = _sha256(case.home_file) == case.home_sha256
     credential_unchanged = _sha256(case.credential_marker) == case.credential_sha256
 
