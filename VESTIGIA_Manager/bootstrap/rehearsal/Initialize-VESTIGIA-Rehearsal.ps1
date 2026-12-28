@@ -39,6 +39,19 @@ function Get-Sha256Hex {
     }
 }
 
+function Get-Sha256FileHex {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $stream = [System.IO.File]::OpenRead($Path)
+    $algorithm = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace("-", "").ToLowerInvariant()
+    } finally {
+        $stream.Dispose()
+        $algorithm.Dispose()
+    }
+}
+
 function Stop-RehearsalKit {
     param([Parameter(Mandatory = $true)][string]$Message)
 
@@ -72,7 +85,7 @@ try {
         throw "The checksum sidecar does not identify this bootstrap ZIP."
     }
     $expectedBundleHash = $sidecarMatch.Groups["digest"].Value
-    $actualBundleHash = (Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actualBundleHash = Get-Sha256FileHex -Path $bundle
     if ($actualBundleHash -cne $expectedBundleHash) {
         throw "The bootstrap ZIP does not match its SHA-256 sidecar."
     }
