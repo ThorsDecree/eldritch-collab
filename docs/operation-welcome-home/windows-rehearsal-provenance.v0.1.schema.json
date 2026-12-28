@@ -20,7 +20,7 @@
     "source_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "workflow_run_id": { "type": "integer", "minimum": 1 },
     "workflow_run_number": { "type": "integer", "minimum": 1 },
-    "workflow_event": { "type": "string", "minLength": 1 },
+    "workflow_event": { "enum": ["push", "pull_request"] },
     "workflow_ref": { "type": "string", "minLength": 1 },
     "package_version": { "type": "string", "minLength": 1 },
     "wheel_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
