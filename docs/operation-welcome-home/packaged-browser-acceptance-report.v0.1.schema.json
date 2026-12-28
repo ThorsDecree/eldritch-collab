@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ThorsDecree/eldritch-collab/blob/main/docs/operation-welcome-home/packaged-browser-acceptance-report.v0.1.schema.json",
+  "title": "VESTIGIA Manager Packaged Browser Acceptance Report v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scenario_id",
+    "entrypoint",
+    "outcome",
+    "browser",
+    "artifact",
+    "target",
+    "evidence",
+    "preservation",
+    "checks"
+  ],
+  "properties": {
+    "schema_version": {"const": "vestigia.manager.packaged-browser-acceptance-report.v0.1"},
+    "scenario_id": {"const": "packaged-bootstrap-browser-restart"},
+    "entrypoint": {"const": "windows-bootstrap-wheel-to-browser"},
+    "outcome": {"enum": ["passed", "failed"]},
+    "browser": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["engine"],
+      "properties": {"engine": {"const": "chromium"}}
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_commit", "package_version", "wheel_sha256"],
+      "properties": {
+        "source_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "package_version": {"type": "string", "minLength": 1, "maxLength": 64},
+        "wheel_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["suite_id", "path_shape"],
+      "properties": {
+        "suite_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "path_shape": {"const": "unicode-and-spaces"}
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transaction_id",
+        "api_routes",
+        "visible_milestones",
+        "manager_process_restarted",
+        "completion_rediscovered"
+      ],
+      "properties": {
+        "transaction_id": {
+          "anyOf": [
+            {"type": "string", "pattern": "^txn-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$"},
+            {"const": ""}
+          ]
+        },
+        "api_routes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^(GET|POST) /api/[a-z0-9_/{}/-]+$"}
+        },
+        "visible_milestones": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z0-9-]{1,64}$"}
+        },
+        "manager_process_restarted": {"type": "boolean"},
+        "completion_rediscovered": {"type": "boolean"}
+      }
+    },
+    "preservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resident_home_unchanged", "credential_marker_unchanged"],
+      "properties": {
+        "resident_home_unchanged": {"type": "boolean"},
+        "credential_marker_unchanged": {"type": "boolean"}
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "passed"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9-]{1,64}$"},
+          "passed": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}
