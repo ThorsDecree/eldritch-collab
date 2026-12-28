@@ -114,7 +114,7 @@ def test_rendered_browser_rediscovers_and_confirms_recovery_after_manager_restar
     unrelated_digest = hashlib.sha256(unrelated.read_bytes()).hexdigest()
     api_routes: set[str] = set()
     response_statuses: dict[str, list[int]] = {}
-    evidence: dict[str, Any] = {}
+    evidence: dict[str, Any] = {"transaction_id": transaction_id}
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
