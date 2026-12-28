@@ -30,7 +30,7 @@ The SHA-256 sidecar detects accidental changes to the bootstrap ZIP. It is not a
 2. Extract the downloaded outer artifact ZIP into Input.
 3. Open **VESTIGIA-Manager-Rehearsal.wsb** from Input. It maps only Input read-only and Evidence writable, disables clipboard/audio/video/printer redirection and vGPU, and enables networking for real pinned-source acquisition.
 4. In the Sandbox, double-click **Initialize-VESTIGIA-Rehearsal.cmd**. Paste the full commit from the selected main-branch push run. Proceed only when it returns JSON with verified set to true.
-5. Double-click **Start-VESTIGIA-Manager.cmd**. If Python 3.11 or 3.14 with venv/ensurepip support, or Git for Windows, is missing, record the bootstrap's exact safe guidance. Install those prerequisites separately from their official download pages only after reviewing the effect; retry the bootstrap.
+5. The mapped Input folder is read-only. In Sandbox File Explorer, extract **VESTIGIA-Manager-Bootstrap.zip** into a guest-local folder under %TEMP%, such as %TEMP%\VESTIGIA-Rehearsal\Bootstrap. Double-click **Start-VESTIGIA-Manager.cmd** from that guest-local extraction. If Python 3.11 or 3.14 with venv/ensurepip support, or Git for Windows, is missing, record the bootstrap's exact safe guidance. Install those prerequisites separately from their official download pages only after reviewing the effect; retry the bootstrap.
 6. Review the Manager package version, source commit, wheel SHA-256, detected Python/Git, destination, and write boundary. Type SET UP MANAGER only when ready. Complete the guided install using real pinned sources and actual environment preparation.
 7. Update the nine checklist statuses and bounded friction counts/tags in the field receipt under Evidence. Do not write prose, paths, usernames, account identifiers, credential values, provider settings, Home names, or message content into that receipt.
 8. Mark a failing or blocked step as such and stop. Keep the raw bootstrap/Manager receipts and logs inside the disposable environment; they can contain local paths.
@@ -42,7 +42,7 @@ Microsoft documents that Windows Sandbox networking can reach host-network resou
 
 ## Disposable VM path
 
-If Windows Sandbox is unavailable, use a fresh disposable Windows VM or a clean snapshot. Give it a temporary local account, no mounted host profile or data folders, and an isolated network policy suitable for the pinned source/package downloads. Copy only the extracted rehearsal artifact into the VM. Use the same verifier and receipt command with EnvironmentKind set to disposable_vm, then restore the VM snapshot after exporting and reviewing the field receipt.
+If Windows Sandbox is unavailable, use a fresh disposable Windows VM or a clean snapshot. Give it a temporary local account, no mounted host profile or data folders, and an isolated network policy suitable for the pinned source/package downloads. Copy only the extracted outer rehearsal artifact into the VM. Run the verifier/receipt initializer, then extract the inner bootstrap ZIP into a guest-local temporary folder before launching it. Use EnvironmentKind set to disposable_vm, then restore the VM snapshot after exporting and reviewing the field receipt.
 
 The kit does not require a specific hypervisor. Record only the broad disposable_vm kind and Windows version; omit machine names, account names, addresses, and absolute paths.
 
