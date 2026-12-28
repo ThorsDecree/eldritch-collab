@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from vestigia_manager import acquisition, discovery, operations, planning, ui
+from vestigia_manager import discovery, operations, planning, ui
 from vestigia_manager.catalog import validate_catalog
 from vestigia_manager.ui import create_ui_server
 
@@ -147,7 +147,11 @@ def _run_scenario(
         status = int(getattr(response, "status"))
         if route.startswith(("GET /api/", "POST /api/")):
             api_statuses.append((route, status))
-        if route == "GET /api/operations/{id}" and status == 200:
+        if route in {
+            "GET /api/operations/{id}",
+            "POST /api/operations/acquire",
+            "POST /api/operations/install",
+        } and status in {200, 202}:
             snapshots.append(getattr(response, "json")())
 
     page.on("response", record_response)
@@ -187,6 +191,7 @@ def _run_scenario(
                 {"id": "acquisition-control-disabled", "passed": page.locator("#confirm-acquisition").is_disabled()},
                 {"id": "no-acquisition-request", "passed": "POST /api/operations/acquire" not in api_routes},
                 {"id": "no-destination-transaction-created", "passed": not case.root.exists() and not acquisition_files},
+                {"id": "manager-api-responses-successful", "passed": all(status == 200 for _route, status in api_statuses)},
             ]
         else:
             expect(page.get_by_text("Ready to acquire sources", exact=True)).to_be_visible()
@@ -204,7 +209,14 @@ def _run_scenario(
                 visible.append("installation-failure-visible")
             else:
                 expect(page.get_by_role("heading", name="Source acquisition stopped")).to_be_visible(timeout=30_000)
+                expect(
+                    page.get_by_text(
+                        "The pinned source could not be downloaded. Check your network connection and source availability, then review the saved transaction before choosing another action.",
+                        exact=True,
+                    )
+                ).to_be_visible()
                 visible.append("acquisition-failure-visible")
+                visible.append("source-retrieval-guidance-visible")
 
             expect(
                 page.get_by_text(
@@ -236,6 +248,7 @@ def _run_scenario(
                     {"id": "failure-phase-visible", "passed": operation_phase == "acquisition_failed"},
                     {"id": "failed-acquisition-receipt-preserved", "passed": acquisition_status == "failed"},
                     {"id": "source-archive-not-created", "passed": source_archive_removed is True},
+                    {"id": "network-next-step-visible", "passed": "source-retrieval-guidance-visible" in visible},
                     {"id": "no-automatic-recovery-offered", "passed": "no-automatic-recovery-explained" in visible},
                 ]
             elif scenario_id == "source-download-interrupted":
@@ -243,6 +256,7 @@ def _run_scenario(
                     {"id": "failure-phase-visible", "passed": operation_phase == "acquisition_failed"},
                     {"id": "failed-acquisition-receipt-preserved", "passed": acquisition_status == "failed"},
                     {"id": "partial-source-archive-removed", "passed": source_archive_removed is True},
+                    {"id": "download-next-step-visible", "passed": "source-retrieval-guidance-visible" in visible},
                     {"id": "installation-not-started", "passed": not (case.root / "Config" / "installation.json").exists()},
                     {"id": "no-automatic-recovery-offered", "passed": "no-automatic-recovery-explained" in visible},
                 ]
