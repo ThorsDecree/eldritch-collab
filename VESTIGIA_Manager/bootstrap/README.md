@@ -22,6 +22,6 @@ The Manager bootstrap does not create or import a resident Home, configure a pro
 
 ## Integrity and acceptance status
 
-The wheel checksum detects a changed wheel relative to the manifest packaged beside it. It is an integrity check, not a digital signature for the ZIP or publisher identity. Use the CI artifact associated with the intended commit; do not treat this acceptance bundle as a stable release channel.
+The embedded wheel checksum detects a changed wheel relative to the manifest packaged beside it. The rehearsal kit also ships a SHA-256 sidecar for the complete bootstrap ZIP and same-run provenance metadata. These are integrity checks, not a digital signature for the artifact or publisher identity. Use the CI artifact from the intended successful main-branch push; do not treat this acceptance bundle as a stable release channel.
 
-The Windows CI job checks first install, receipt-backed reuse, a changed-wheel rejection, and preservation of synthetic external fixtures. That does not establish clean-machine acceptance, novice usability, or a signed release. Those remain for 2A.5c.2–2A.5d.
+Windows CI checks first install, receipt-backed reuse, changed-wheel rejection, prerequisite and interruption guidance, artifact-sidecar verification, receipt generation, and preservation of synthetic external fixtures. That does not establish clean-machine acceptance or novice usability. The reusable operator kit is documented in [the clean Windows rehearsal guide](../../docs/operation-welcome-home/windows-clean-install-rehearsal-kit.md); the actual field run remains for 2A.5c.3b/3c and 2A.5d.
