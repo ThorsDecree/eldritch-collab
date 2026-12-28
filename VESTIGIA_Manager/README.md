@@ -137,7 +137,9 @@ The CLI never prints environment variables, credentials, provider settings, or m
 - 2A.4c adds explicit source-acquisition and installation confirmations, receipt-backed progress, operation idempotency, refresh reconnect, and fresh install preview validation.
 - 2A.4d adds read-only restart discovery, receipt-backed completion, fresh recovery previews, explicit confirmations, and safe next-step guidance.
 - 2A.5a adds an offline acceptance harness that runs the fresh-install flow through the CLI and guided UI API against disposable synthetic sources, checks equivalent receipt-backed results, and verifies external Home and credential fixtures stay untouched. Run it with `python -m pytest tests/acceptance -q`. Its redacted report contract is [acceptance-report v0.1](../docs/operation-welcome-home/acceptance-report.v0.1.schema.json). This is synthetic CI evidence; it does not replace a clean Windows install or an independent operator walkthrough.
-- 2A.5b exercises interruption, unavailable prerequisites, conflicts, repeat runs, and ambiguous ownership.
+- 2A.5b.1 extends the offline acceptance harness with deterministic source/network failure, partial-download interruption, insufficient-space preflight, and environment-preparation interruption cases. It verifies durable transaction evidence, removal of a partial archive, preflight blocking before writes, and preservation of external Home/credential fixtures. Run with `python -m pytest tests/acceptance -q`; all external effects are synthetic.
+- 2A.5b.2 exercises transaction integrity, restart recovery, repeat confirmations, changed previews, unrelated files, and ambiguous ownership.
+- 2A.5b.3 exercises the rendered browser controls and failure/recovery presentation.
 - 2A.5c validates a clean Windows installation from the eventual bootstrap entry point.
 - 2A.5d applies field findings and completes independent operator acceptance.
 
