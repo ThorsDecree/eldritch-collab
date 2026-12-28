@@ -95,14 +95,14 @@ def test_rendered_browser_completes_offline_fresh_install(
                 page.locator("#start-guided-plan").click()
                 page.get_by_role("button", name="Choose destination").click()
                 page.locator("#wizard-root").fill(str(case.root))
-                page.get_by_role("button", name="Choose destination").click()
+                page.get_by_role("button", name="Choose suite").click()
                 visible_milestones.append("destination-selected")
 
                 suite = page.locator('input[name="wizard-suite"]')
                 expect(suite).to_have_count(1, timeout=10_000)
                 expect(suite).to_have_value(case.suite_id)
                 suite.check()
-                page.get_by_role("button", name="Choose suite").click()
+                page.get_by_role("button", name="Continue to preflight").click()
                 visible_milestones.append("suite-selected")
 
                 page.locator("#wizard-threshold").fill("0.1")
