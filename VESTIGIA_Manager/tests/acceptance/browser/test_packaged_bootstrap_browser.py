@@ -199,12 +199,21 @@ def _start_manager(
 
 def _stop_manager(process: subprocess.Popen[str]) -> bool:
     if process.poll() is None:
-        process.terminate()
+        try:
+            process.terminate()
+        except OSError:
+            pass
     try:
         process.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=5)
+        try:
+            process.kill()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            return process.poll() is not None
     return process.poll() is not None
 
 
@@ -297,6 +306,8 @@ def test_windows_bootstrap_wheel_drives_packaged_ui_and_restart_discovery(tmp_pa
             (install_root / "bootstrap-installation.json").read_text(encoding="utf-8")
         )
         assert bootstrap_receipt["status"] == "complete"
+        assert bootstrap_receipt["artifact"]["wheel_sha256"] == artifact["wheel_sha256"]
+        assert bootstrap_receipt["artifact"]["source_commit"] == artifact["source_commit"]
         assert installation_receipt["status"] == "complete"
         assert installation_receipt["wheel_sha256"] == artifact["wheel_sha256"]
         assert installation_receipt["source_commit"] == artifact["source_commit"]
@@ -421,7 +432,8 @@ def test_windows_bootstrap_wheel_drives_packaged_ui_and_restart_discovery(tmp_pa
             finally:
                 browser.close()
     finally:
-        terminated = all(_stop_manager(process) for process in processes)
+        termination_results = [_stop_manager(process) for process in processes]
+        terminated = all(termination_results)
         checks["manager-processes-terminated"] = terminated
         if case is not None:
             preservation["resident_home_unchanged"] = (
