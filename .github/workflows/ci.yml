@@ -280,6 +280,36 @@ jobs:
           python -m vestigia_manager ui --help
           python -c "from importlib.resources import files; assets=files('vestigia_manager').joinpath('ui_assets'); assert all(assets.joinpath(name).is_file() for name in ('index.html', 'app.js', 'styles.css', 'wizard-state.js'))"
 
+
+      - name: Package Windows Manager bootstrap
+        if: matrix.os == 'windows-latest' && matrix.python_version == '3.11'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wheels = @(Get-ChildItem "dist/*.whl" -File)
+          if ($wheels.Count -ne 1) {
+            throw "Expected exactly one Manager wheel; found $($wheels.Count)"
+          }
+          python tools/package_bootstrap_bundle.py --wheel $wheels[0].FullName --source-commit $env:GITHUB_SHA --output-dir "$env:RUNNER_TEMP/manager-bootstrap"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Manager bootstrap bundle packaging failed"
+          }
+
+      - name: Exercise Windows Manager bootstrap
+        if: matrix.os == 'windows-latest' && matrix.python_version == '3.11'
+        env:
+          VESTIGIA_MANAGER_BOOTSTRAP_BUNDLE: ${{ runner.temp }}/manager-bootstrap/VESTIGIA-Manager-Bootstrap.zip
+        run: python -m pytest -q tests/acceptance/test_windows_bootstrap.py
+
+      - name: Preserve Windows Manager bootstrap bundle
+        if: always() && matrix.os == 'windows-latest' && matrix.python_version == '3.11'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vestigia-manager-bootstrap-${{ github.sha }}
+          path: ${{ runner.temp }}/manager-bootstrap/VESTIGIA-Manager-Bootstrap.zip
+          if-no-files-found: warn
+          retention-days: 30
+
   manager-browser:
     name: Manager browser acceptance (Chromium, Ubuntu, Python 3.11)
     runs-on: ubuntu-latest
