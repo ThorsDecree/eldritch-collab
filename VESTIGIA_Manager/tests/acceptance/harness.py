@@ -469,3 +469,50 @@ def browser_acceptance_report(
 def write_browser_acceptance_report(path: Path, report: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+BROWSER_FAILURE_REPORT_SCHEMA = "vestigia.manager.browser-failure-acceptance-report.v0.1"
+
+
+def browser_failure_scenario_report(
+    case: FreshInstallCase,
+    *,
+    scenario_id: str,
+    evidence: dict[str, Any],
+    checks: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build a path-redacted scenario receipt from explicit safe observations."""
+    home_unchanged = _sha256(case.home_file) == case.home_sha256
+    credential_unchanged = _sha256(case.credential_marker) == case.credential_sha256
+    complete_checks = [
+        *checks,
+        {"id": "resident-home-preserved", "passed": home_unchanged},
+        {"id": "credential-marker-preserved", "passed": credential_unchanged},
+    ]
+    return {
+        "scenario_id": scenario_id,
+        "outcome": "passed" if all(item.get("passed") is True for item in complete_checks) else "failed",
+        "target": {"suite_id": case.suite_id, "path_shape": "unicode-and-spaces"},
+        "evidence": evidence,
+        "preservation": {
+            "resident_home_unchanged": home_unchanged,
+            "credential_marker_unchanged": credential_unchanged,
+        },
+        "checks": complete_checks,
+    }
+
+
+def browser_failure_matrix_report(scenarios: list[dict[str, Any]]) -> dict[str, Any]:
+    """Wrap rendered failure scenarios in the versioned browser receipt contract."""
+    return {
+        "schema_version": BROWSER_FAILURE_REPORT_SCHEMA,
+        "entrypoint": "guided-ui-browser",
+        "browser": {"engine": "chromium"},
+        "outcome": "passed" if scenarios and all(item.get("outcome") == "passed" for item in scenarios) else "failed",
+        "scenarios": scenarios,
+    }
+
+
+def write_browser_failure_report(path: Path, report: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
