@@ -268,11 +268,15 @@ jobs:
         run: node --test tests/ui_state.test.cjs
 
       - name: Build package
+        id: build_package
+        if: always() && !cancelled()
         run: |
           python -m pip install build
           python -m build
 
       - name: Check built wheel and bundled catalog
+        id: check_built_package
+        if: always() && !cancelled() && steps.build_package.outcome == 'success'
         run: |
           python -c "import glob, subprocess, sys; wheels=glob.glob('dist/*.whl'); assert len(wheels) == 1, wheels; subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--force-reinstall', '--no-deps', wheels[0]])"
           python -m vestigia_manager --version
@@ -281,8 +285,8 @@ jobs:
           python -c "from importlib.resources import files; assets=files('vestigia_manager').joinpath('ui_assets'); assert all(assets.joinpath(name).is_file() for name in ('index.html', 'app.js', 'styles.css', 'wizard-state.js'))"
 
 
-      - name: Package Windows Manager bootstrap
-        if: matrix.os == 'windows-latest' && matrix.python_version == '3.11'
+      - name: Package Windows Manager bootstrap and rehearsal kit
+        if: always() && !cancelled() && steps.build_package.outcome == 'success' && steps.check_built_package.outcome == 'success' && matrix.os == 'windows-latest' && matrix.python_version == '3.11'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -290,25 +294,81 @@ jobs:
           if ($wheels.Count -ne 1) {
             throw "Expected exactly one Manager wheel; found $($wheels.Count)"
           }
-          python tools/package_bootstrap_bundle.py --wheel $wheels[0].FullName --source-commit $env:GITHUB_SHA --output-dir "$env:RUNNER_TEMP/manager-bootstrap"
+          $artifactRoot = Join-Path $env:RUNNER_TEMP "manager-bootstrap"
+          python tools/package_bootstrap_bundle.py --wheel $wheels[0].FullName --source-commit $env:GITHUB_SHA --output-dir $artifactRoot
           if ($LASTEXITCODE -ne 0) {
             throw "Manager bootstrap bundle packaging failed"
           }
 
-      - name: Exercise Windows Manager bootstrap
-        if: matrix.os == 'windows-latest' && matrix.python_version == '3.11'
+          $bundlePath = Join-Path $artifactRoot "VESTIGIA-Manager-Bootstrap.zip"
+          $bundleHash = (Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$bundleHash  VESTIGIA-Manager-Bootstrap.zip" | Set-Content -LiteralPath "$bundlePath.sha256" -Encoding ascii
+          $wheelHash = (Get-FileHash -LiteralPath $wheels[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $wheelVersionMatch = [regex]::Match($wheels[0].Name, "^vestigia_manager-(?<version>.+)-py3-none-any\.whl$")
+          if (-not $wheelVersionMatch.Success) {
+            throw "Could not read the Manager wheel version for rehearsal provenance"
+          }
+          $provenance = [ordered]@{
+            schema_version = "vestigia.manager.bootstrap-artifact-provenance.v0.1"
+            source_commit = $env:GITHUB_SHA
+            workflow_run_id = [long]$env:GITHUB_RUN_ID
+            workflow_run_number = [int]$env:GITHUB_RUN_NUMBER
+            workflow_event = $env:GITHUB_EVENT_NAME
+            workflow_ref = $env:GITHUB_REF
+            package_version = $wheelVersionMatch.Groups["version"].Value
+            wheel_sha256 = $wheelHash
+            bootstrap_sha256 = $bundleHash
+          }
+          $provenanceJson = $provenance | ConvertTo-Json -Depth 4
+          [IO.File]::WriteAllText(
+            (Join-Path $artifactRoot "windows-rehearsal-provenance.json"),
+            $provenanceJson + [Environment]::NewLine,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+          $managerRoot = (Get-Location).Path
+          $rehearsalRoot = Join-Path $managerRoot "bootstrap\rehearsal"
+          foreach ($name in @(
+            "Initialize-VESTIGIA-Rehearsal.ps1",
+            "Initialize-VESTIGIA-Rehearsal.cmd",
+            "VESTIGIA-Manager-Rehearsal.wsb",
+            "WINDOWS-REHEARSAL-QUICKSTART.txt"
+          )) {
+            Copy-Item -LiteralPath (Join-Path $rehearsalRoot $name) -Destination $artifactRoot
+          }
+          $repoRoot = Split-Path -Parent $managerRoot
+          foreach ($name in @(
+            "windows-rehearsal-receipt.v0.1.schema.json",
+            "windows-rehearsal-provenance.v0.1.schema.json",
+            "windows-clean-install-rehearsal-kit.md"
+          )) {
+            Copy-Item -LiteralPath (Join-Path $repoRoot "docs\operation-welcome-home\$name") -Destination $artifactRoot
+          }
+
+      - name: Exercise Windows bootstrap and rehearsal kit
+        if: always() && !cancelled() && steps.build_package.outcome == 'success' && steps.check_built_package.outcome == 'success' && matrix.os == 'windows-latest' && matrix.python_version == '3.11'
         env:
           VESTIGIA_MANAGER_BOOTSTRAP_BUNDLE: ${{ runner.temp }}/manager-bootstrap/VESTIGIA-Manager-Bootstrap.zip
           VESTIGIA_MANAGER_BOOTSTRAP_RESILIENCE_REPORT: ${{ runner.temp }}/manager-bootstrap-resilience/bootstrap-resilience-report.json
-        run: python -m pytest -q tests/acceptance/test_windows_bootstrap.py tests/acceptance/test_bootstrap_resilience.py
+        run: python -m pytest -q tests/acceptance/test_windows_bootstrap.py tests/acceptance/test_bootstrap_resilience.py tests/acceptance/test_windows_rehearsal_kit.py
 
-      - name: Preserve Windows Manager bootstrap bundle
+      - name: Preserve Windows Manager bootstrap and rehearsal kit
         if: always() && matrix.os == 'windows-latest' && matrix.python_version == '3.11'
         uses: actions/upload-artifact@v4
         with:
           name: vestigia-manager-bootstrap-${{ github.sha }}
-          path: ${{ runner.temp }}/manager-bootstrap/VESTIGIA-Manager-Bootstrap.zip
-          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/manager-bootstrap/VESTIGIA-Manager-Bootstrap.zip
+            ${{ runner.temp }}/manager-bootstrap/VESTIGIA-Manager-Bootstrap.zip.sha256
+            ${{ runner.temp }}/manager-bootstrap/windows-rehearsal-provenance.json
+            ${{ runner.temp }}/manager-bootstrap/Initialize-VESTIGIA-Rehearsal.ps1
+            ${{ runner.temp }}/manager-bootstrap/Initialize-VESTIGIA-Rehearsal.cmd
+            ${{ runner.temp }}/manager-bootstrap/VESTIGIA-Manager-Rehearsal.wsb
+            ${{ runner.temp }}/manager-bootstrap/WINDOWS-REHEARSAL-QUICKSTART.txt
+            ${{ runner.temp }}/manager-bootstrap/windows-rehearsal-receipt.v0.1.schema.json
+            ${{ runner.temp }}/manager-bootstrap/windows-rehearsal-provenance.v0.1.schema.json
+            ${{ runner.temp }}/manager-bootstrap/windows-clean-install-rehearsal-kit.md
+          if-no-files-found: error
           retention-days: 30
 
       - name: Preserve Windows bootstrap resilience receipt

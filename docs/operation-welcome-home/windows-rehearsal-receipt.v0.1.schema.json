@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vestigia.dev/schemas/windows-rehearsal-receipt.v0.1.schema.json",
+  "title": "VESTIGIA Manager clean Windows rehearsal receipt v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "status",
+    "created_at_utc",
+    "completed_at_utc",
+    "elapsed_minutes",
+    "artifact",
+    "environment",
+    "preflight",
+    "steps",
+    "friction",
+    "privacy_boundary",
+    "cleanup_status"
+  ],
+  "properties": {
+    "schema_version": { "const": "vestigia.manager.windows-rehearsal-receipt.v0.1" },
+    "status": { "enum": ["pending", "passed", "failed", "blocked", "interrupted"] },
+    "created_at_utc": { "type": "string", "format": "date-time" },
+    "completed_at_utc": { "type": ["string", "null"], "format": "date-time" },
+    "elapsed_minutes": { "type": ["integer", "null"], "minimum": 0, "maximum": 1440 },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_commit",
+        "package_version",
+        "workflow_run_id",
+        "workflow_run_number",
+        "workflow_event",
+        "workflow_ref",
+        "bootstrap_sha256",
+        "wheel_sha256",
+        "sidecar_verified"
+      ],
+      "properties": {
+        "source_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "package_version": { "type": "string", "minLength": 1 },
+        "workflow_run_id": { "type": "integer", "minimum": 1 },
+        "workflow_run_number": { "type": "integer", "minimum": 1 },
+        "workflow_event": { "type": "string", "minLength": 1 },
+        "workflow_ref": { "type": "string", "minLength": 1 },
+        "bootstrap_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "wheel_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "sidecar_verified": { "const": true }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "windows_version"],
+      "properties": {
+        "kind": { "enum": ["windows_sandbox", "disposable_vm", "ci_runner"] },
+        "windows_version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "preflight": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["python_version", "git_for_windows_version", "source_network"],
+      "properties": {
+        "python_version": { "type": ["string", "null"] },
+        "git_for_windows_version": { "type": ["string", "null"] },
+        "source_network": { "enum": ["pending", "available", "unavailable"] }
+      }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 9,
+      "maxItems": 9,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["step_id", "status"],
+        "properties": {
+          "step_id": {
+            "enum": [
+              "bootstrap-entrypoint",
+              "guided-installer-open",
+              "destination-and-suite",
+              "preflight-review",
+              "pinned-source-acquisition",
+              "installation-confirmation",
+              "runtime-and-mcp-environments",
+              "manager-restart-rediscovery",
+              "no-resident-data-or-credentials"
+            ]
+          },
+          "status": { "enum": ["pending", "passed", "failed", "blocked", "not-run"] }
+        }
+      }
+    },
+    "friction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manual_interventions",
+        "unexpected_prompts",
+        "unclear_or_misleading_messages",
+        "affected_steps",
+        "tags"
+      ],
+      "properties": {
+        "manual_interventions": { "type": "integer", "minimum": 0 },
+        "unexpected_prompts": { "type": "integer", "minimum": 0 },
+        "unclear_or_misleading_messages": { "type": "integer", "minimum": 0 },
+        "affected_steps": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "bootstrap-entrypoint",
+              "guided-installer-open",
+              "destination-and-suite",
+              "preflight-review",
+              "pinned-source-acquisition",
+              "installation-confirmation",
+              "runtime-and-mcp-environments",
+              "manager-restart-rediscovery",
+              "no-resident-data-or-credentials"
+            ]
+          }
+        },
+        "tags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "unclear-wording",
+              "unexpected-prompt",
+              "manual-intervention",
+              "inaccessible-control",
+              "misleading-status",
+              "recovery-friction",
+              "other"
+            ]
+          }
+        }
+      }
+    },
+    "privacy_boundary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resident_home_created",
+        "provider_configured",
+        "credentials_enrolled",
+        "deployment_created",
+        "service_started"
+      ],
+      "properties": {
+        "resident_home_created": { "type": "boolean" },
+        "provider_configured": { "type": "boolean" },
+        "credentials_enrolled": { "type": "boolean" },
+        "deployment_created": { "type": "boolean" },
+        "service_started": { "type": "boolean" }
+      }
+    },
+    "cleanup_status": {
+      "enum": ["pending", "sandbox-disposed", "vm-reset", "review-required"]
+    }
+  }
+}

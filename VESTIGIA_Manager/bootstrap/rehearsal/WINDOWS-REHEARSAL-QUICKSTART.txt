@@ -1,0 +1,85 @@
+VESTIGIA Manager — clean Windows rehearsal kit
+2A.5c.3a · Prepare the kit first; do not treat this as a release installer.
+
+1. On the host, create these two dedicated folders:
+   C:\VESTIGIA-Rehearsal\Input
+   C:\VESTIGIA-Rehearsal\Evidence
+   Keep Evidence empty. Do not put Homes, credentials, backups, or personal files in either folder.
+
+2. From the successful Runtime CI push run on the main branch, download the
+   vestigia-manager-bootstrap artifact. Extract the downloaded outer artifact ZIP
+   into Input. It should contain:
+   - VESTIGIA-Manager-Bootstrap.zip and its .sha256 sidecar
+   - windows-rehearsal-provenance.json
+   - Initialize-VESTIGIA-Rehearsal.ps1 and .cmd
+   - VESTIGIA-Manager-Rehearsal.wsb
+   - this quickstart and the receipt schema
+
+3. Open VESTIGIA-Manager-Rehearsal.wsb from Input. It maps Input read-only and
+   Evidence writable. Networking is on for real pinned-source acquisition. Do
+   not add other host folders. The writable Evidence mapping must remain a
+   dedicated empty folder because sandbox writes there persist on the host.
+
+4. In the Sandbox, double-click Initialize-VESTIGIA-Rehearsal.cmd. Copy the
+   full source commit from the selected successful main-branch Runtime CI push
+   run and paste it at the prompt. Continue only if the command prints a JSON
+   result with "verified":true. It checks the outer bootstrap ZIP SHA-256,
+   sidecar/provenance agreement, expected source commit, embedded wheel digest,
+   and wheel package metadata. It also creates a pending, path-free receipt in
+   Evidence.
+
+5. Input is read-only inside Sandbox. In File Explorer, extract
+   VESTIGIA-Manager-Bootstrap.zip to a guest-local folder under %TEMP%, such as
+   %TEMP%\VESTIGIA-Rehearsal\Bootstrap. Double-click
+   Start-VESTIGIA-Manager.cmd from that extracted guest-local folder. If
+   supported Python (3.11 or 3.14) or Git for Windows is missing, the bootstrap
+   must explain that and stop without installing either prerequisite. Obtain
+   prerequisites only from their official download pages after recording the
+   observed guidance:
+   https://www.python.org/downloads/windows/
+   https://git-scm.com/download/win
+   Python must include its standard venv and ensurepip support. Then retry the
+   bootstrap.
+
+6. Review the printed source commit, package version, wheel digest, Python,
+   Git, destination, and write boundary. Type SET UP MANAGER only when ready.
+   Leave the console open for the foreground Manager and follow the local UI.
+   Use real pinned sources and real environment preparation; do not patch test
+   seams, use local substitutes, or connect a resident/provider.
+
+7. Complete the nine fields in windows-rehearsal-receipt.json:
+   - bootstrap-entrypoint
+   - guided-installer-open
+   - destination-and-suite
+   - preflight-review
+   - pinned-source-acquisition
+   - installation-confirmation
+   - runtime-and-mcp-environments
+   - manager-restart-rediscovery
+   - no-resident-data-or-credentials
+   Record only status values and the bounded friction counts/tags defined by
+   the schema. The receipt must not contain absolute paths, usernames, account
+   identifiers, credentials, provider settings, Home names, or message content.
+
+8. If a step fails, mark the affected step failed or blocked, keep the receipt,
+   and stop. Do not repair the disposable environment by hand and report it as
+   a pass. Keep raw Manager receipts/logs inside the disposable environment;
+   they can contain local paths. Share only the path-free field receipt and
+   separately reviewed, scrubbed observations.
+
+9. Before closing Windows Sandbox, verify the receipt exists in Evidence and
+   that no resident Home, provider, credentials, deployment, or service was
+   configured. Closing Sandbox discards its internal state; the mapped Evidence
+   folder persists on the host. Review the exported receipt, then retain or
+   remove the dedicated rehearsal folders according to the project’s evidence
+   retention decision.
+
+Network note: Windows Sandbox networking can reach host-network resources. Use
+this kit only on a trusted test network, or use a disposable VM with an isolated
+egress policy that permits the pinned source and package hosts. Never attach
+your everyday profile, password store, Runtime Home, Archive, or credential
+files. Restore the VM snapshot after preserving the redacted receipt.
+
+This kit proves artifact integrity and helps collect field evidence. It does
+not claim that clean-machine acceptance has already passed or that the bundle
+is a signed public release.
