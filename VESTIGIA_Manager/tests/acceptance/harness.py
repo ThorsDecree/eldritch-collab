@@ -363,3 +363,103 @@ def transaction_acceptance_report(
 
 def write_transaction_acceptance_report(path: Path, report: dict[str, Any]) -> None:
     path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+BROWSER_REPORT_SCHEMA = "vestigia.manager.browser-acceptance-report.v0.1"
+
+
+def browser_acceptance_report(
+    case: FreshInstallCase,
+    *,
+    plan: dict[str, Any],
+    completed_operation: dict[str, Any],
+    browser_engine: str,
+    api_routes: list[str],
+    visible_milestones: list[str],
+) -> dict[str, Any]:
+    """Build a path-redacted receipt for the rendered Manager browser flow."""
+    transaction_id = str(completed_operation.get("transaction_id", ""))
+    transaction_dir = case.root / "Recovery" / "transactions" / transaction_id
+    acquisition_receipt = json.loads((transaction_dir / "acquisition.json").read_text(encoding="utf-8"))
+    installation_receipt = json.loads(
+        (transaction_dir / "installation-receipt.json").read_text(encoding="utf-8")
+    )
+    manifest_summary = validate_manifest_file(case.root / "Config" / "installation.json", case.root)
+    scripts_name = "Scripts" if os.name == "nt" else "bin"
+    python_name = "python.exe" if os.name == "nt" else "python"
+    runtime_environment_present = all(
+        path.is_file()
+        for path in (
+            case.root / "Runtime" / ".venv" / "pyvenv.cfg",
+            case.root / "Runtime" / ".venv" / scripts_name / python_name,
+        )
+    )
+    mcp_environment_present = all(
+        path.is_file()
+        for path in (
+            case.root / "MCP_Server" / ".venv" / "pyvenv.cfg",
+            case.root / "MCP_Server" / ".venv" / scripts_name / python_name,
+        )
+    )
+    home_unchanged = _sha256(case.home_file) == case.home_sha256
+    credential_unchanged = _sha256(case.credential_marker) == case.credential_sha256
+
+    required_routes = {
+        "GET /api/status",
+        "GET /api/catalog",
+        "GET /api/plan",
+        "POST /api/operations/acquire",
+        "GET /api/operations/{id}",
+        "POST /api/operations/install",
+    }
+    required_milestones = {
+        "manager-ready",
+        "destination-selected",
+        "suite-selected",
+        "preflight-reviewed",
+        "acquisition-confirmation",
+        "acquisition-verified",
+        "installation-confirmation",
+        "installation-complete",
+        "software-only-boundary-visible",
+    }
+    installation_status = completed_operation.get("installation", {}).get("status")
+    checks = [
+        {"id": "browser-flow-visible", "passed": required_milestones.issubset(set(visible_milestones))},
+        {"id": "local-api-routes-exercised", "passed": required_routes.issubset(set(api_routes))},
+        {"id": "plan-ready", "passed": plan.get("readiness") == "ready_for_2a3_execution"},
+        {"id": "acquisition-verified", "passed": acquisition_receipt.get("status") == "verified"},
+        {"id": "installation-verified", "passed": installation_status == "verified" and installation_receipt.get("status") == "verified"},
+        {"id": "runtime-environment-present", "passed": runtime_environment_present},
+        {"id": "house-mcp-environment-present", "passed": mcp_environment_present},
+        {"id": "manifest-software-only", "passed": manifest_summary.get("state") == "software-only"},
+        {"id": "resident-home-preserved", "passed": home_unchanged},
+        {"id": "credential-marker-preserved", "passed": credential_unchanged},
+    ]
+    return {
+        "schema_version": BROWSER_REPORT_SCHEMA,
+        "scenario_id": "fresh-install-browser",
+        "entrypoint": "guided-ui-browser",
+        "outcome": "passed" if all(item["passed"] for item in checks) else "failed",
+        "browser": {"engine": browser_engine},
+        "target": {"suite_id": case.suite_id, "path_shape": "unicode-and-spaces"},
+        "evidence": {
+            "transaction_id": transaction_id,
+            "plan_readiness": plan.get("readiness", "unknown"),
+            "acquisition_status": acquisition_receipt.get("status", "unknown"),
+            "installation_status": installation_status or "unknown",
+            "manifest_state": manifest_summary.get("state", "unknown"),
+            "api_routes": sorted(set(api_routes)),
+            "visible_milestones": sorted(set(visible_milestones)),
+        },
+        "preservation": {
+            "resident_home_unchanged": home_unchanged,
+            "credential_marker_unchanged": credential_unchanged,
+        },
+        "checks": checks,
+    }
+
+
+def write_browser_acceptance_report(path: Path, report: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
