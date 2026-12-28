@@ -23,6 +23,7 @@ def _run_initializer(
     bundle: Path,
     expected_commit: str,
     receipt: Path,
+    environment_kind: str = "ci_runner",
 ) -> subprocess.CompletedProcess[str]:
     powershell = shutil.which("powershell.exe")
     assert powershell, "Windows PowerShell is required for rehearsal-kit acceptance"
@@ -42,7 +43,7 @@ def _run_initializer(
             "-ReceiptPath",
             str(receipt),
             "-EnvironmentKind",
-            "ci_runner",
+            environment_kind,
         ],
         capture_output=True,
         text=True,
@@ -110,6 +111,20 @@ def test_windows_rehearsal_kit_verifies_exact_artifact_and_writes_path_free_rece
     serialized_receipt = receipt.read_text(encoding="utf-8").casefold()
     assert str(tmp_path).casefold() not in serialized_receipt
     assert str(bundle.parent).casefold() not in serialized_receipt
+
+    # The CI job can validate PR artifacts, but a field run must reject them.
+    if os.environ.get("GITHUB_EVENT_NAME") != "push" or os.environ.get("GITHUB_REF") != "refs/heads/main":
+        field_receipt = tmp_path / "Evidence" / "pr-artifact-field-run.json"
+        field_attempt = _run_initializer(
+            initializer,
+            bundle,
+            expected_commit,
+            field_receipt,
+            environment_kind="windows_sandbox",
+        )
+        assert field_attempt.returncode != 0
+        assert "push artifact from the main branch" in (field_attempt.stdout + field_attempt.stderr)
+        assert not field_receipt.exists()
 
     wrong_commit = "0" * 40 if expected_commit != "0" * 40 else "1" * 40
     rejected_receipt = tmp_path / "Evidence" / "wrong-commit.json"
