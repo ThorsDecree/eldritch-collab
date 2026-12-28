@@ -279,3 +279,46 @@ jobs:
           python -m vestigia_manager catalog list --format json
           python -m vestigia_manager ui --help
           python -c "from importlib.resources import files; assets=files('vestigia_manager').joinpath('ui_assets'); assert all(assets.joinpath(name).is_file() for name in ('index.html', 'app.js', 'styles.css', 'wizard-state.js'))"
+
+  manager-browser:
+    name: Manager browser acceptance (Chromium, Ubuntu, Python 3.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: VESTIGIA_Manager
+    env:
+      VESTIGIA_MANAGER_BROWSER_ACCEPTANCE: "1"
+      VESTIGIA_MANAGER_BROWSER_REPORT: ${{ runner.temp }}/manager-browser/browser-acceptance-report.json
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: VESTIGIA_Manager/pyproject.toml
+
+      - name: Install Manager and browser acceptance dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,browser]"
+          python -m pip check
+
+      - name: Install Playwright Chromium and system dependencies
+        run: python -m playwright install --with-deps chromium
+
+      - name: Run rendered browser acceptance
+        run: python -m pytest -q tests/acceptance/browser
+
+      - name: Preserve browser acceptance receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: manager-browser-acceptance-${{ github.sha }}
+          path: ${{ runner.temp }}/manager-browser/browser-acceptance-report.json
+          if-no-files-found: warn
+          retention-days: 30
