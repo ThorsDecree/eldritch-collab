@@ -23,6 +23,8 @@ def test_bootstrap_bundle_identifies_and_hashes_exact_wheel(tmp_path) -> None:
     bootstrap.mkdir()
     (bootstrap / "Start-VESTIGIA-Manager.cmd").write_text("@echo off\n", encoding="utf-8")
     (bootstrap / "Bootstrap-VESTIGIA-Manager.ps1").write_text("# bootstrap\n", encoding="utf-8")
+    (bootstrap / "Prepare-VESTIGIA.cmd").write_text("@echo off\n", encoding="utf-8")
+    (bootstrap / "Prepare-VESTIGIA.ps1").write_text("# prepare\n", encoding="utf-8")
     wheel = tmp_path / "vestigia_manager-0.1.0-py3-none-any.whl"
     _wheel(wheel)
 
@@ -31,6 +33,8 @@ def test_bootstrap_bundle_identifies_and_hashes_exact_wheel(tmp_path) -> None:
     with zipfile.ZipFile(bundle_path) as bundle:
         assert set(bundle.namelist()) == {
             "Bootstrap-VESTIGIA-Manager.ps1",
+            "Prepare-VESTIGIA.cmd",
+            "Prepare-VESTIGIA.ps1",
             "Start-VESTIGIA-Manager.cmd",
             "manager-bootstrap.json",
             wheel.name,
@@ -53,6 +57,8 @@ def test_bootstrap_bundle_rejects_ambiguous_artifact_identity(tmp_path, wheel_na
     bootstrap.mkdir()
     (bootstrap / "Start-VESTIGIA-Manager.cmd").write_text("@echo off\n", encoding="utf-8")
     (bootstrap / "Bootstrap-VESTIGIA-Manager.ps1").write_text("# bootstrap\n", encoding="utf-8")
+    (bootstrap / "Prepare-VESTIGIA.cmd").write_text("@echo off\n", encoding="utf-8")
+    (bootstrap / "Prepare-VESTIGIA.ps1").write_text("# prepare\n", encoding="utf-8")
     wheel = tmp_path / wheel_name
     _wheel(wheel)
 
