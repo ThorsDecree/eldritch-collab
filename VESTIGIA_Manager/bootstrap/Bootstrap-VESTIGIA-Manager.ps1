@@ -204,7 +204,7 @@ try {
     }
     $gitCommand = Get-Command -Name "git.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
     if (!$gitCommand) {
-        Stop-Bootstrap "Git for Windows was not found." "Run Prepare-VESTIGIA.cmd from this folder. It can install Git with WinGet or open Git's official download page when WinGet is unavailable."
+        Stop-Bootstrap "Git for Windows was not found." "Run Prepare-VESTIGIA.cmd from this folder. It can install Git with WinGet after you confirm, or open Git's official download page when WinGet is unavailable."
     }
     $gitVersionOutput = & $gitCommand.Source --version 2>$null
     if ($LASTEXITCODE -ne 0 -or "$gitVersionOutput" -notmatch "^git version [0-9]+\.[0-9]+") {
