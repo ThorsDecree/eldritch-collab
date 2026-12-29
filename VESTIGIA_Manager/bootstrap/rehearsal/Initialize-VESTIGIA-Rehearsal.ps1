@@ -3,7 +3,6 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$BundlePath,
 
-    [Parameter(Mandatory = $true)]
     [ValidatePattern("^[0-9a-f]{40}$")]
     [string]$ExpectedSourceCommit,
 
@@ -59,6 +58,34 @@ function Stop-RehearsalKit {
     exit 1
 }
 
+function Confirm-SuccessfulMainRuntimeRun {
+    param(
+        [Parameter(Mandatory = $true)]$Provenance
+    )
+
+    $runUri = "https://api.github.com/repos/ThorsDecree/eldritch-collab/actions/runs/$($Provenance.workflow_run_id)"
+    try {
+        $run = Invoke-RestMethod -Method Get -Uri $runUri -Headers @{
+            Accept = "application/vnd.github+json"
+            "User-Agent" = "VESTIGIA-Manager-Rehearsal/0.1"
+        } -TimeoutSec 20
+    } catch {
+        throw "Could not verify the Runtime CI run with GitHub. Connect to the internet and retry; the artifact was not changed."
+    }
+
+    $expectedWorkflowPath = ".github/workflows/ci.yml"
+    if ($run.id -ne $Provenance.workflow_run_id -or
+        $run.run_number -ne $Provenance.workflow_run_number -or
+        $run.path -cne $expectedWorkflowPath -or
+        $run.event -cne "push" -or
+        $run.head_branch -cne "main" -or
+        $run.head_sha -cne $Provenance.source_commit -or
+        $run.status -cne "completed" -or
+        $run.conclusion -cne "success") {
+        throw "The recorded run is not a successful Runtime CI push for this commit on main."
+    }
+}
+
 try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -92,15 +119,21 @@ try {
 
     $provenance = Get-Content -LiteralPath $provenancePath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($provenance.schema_version -cne "vestigia.manager.bootstrap-artifact-provenance.v0.1" -or
-        $provenance.source_commit -cne $ExpectedSourceCommit -or
+        $provenance.source_commit -notmatch "^[0-9a-f]{40}$" -or
         $provenance.bootstrap_sha256 -cne $actualBundleHash -or
         $provenance.workflow_run_id -le 0 -or
         $provenance.workflow_run_number -le 0) {
-        throw "The artifact provenance does not match the expected source commit and bootstrap ZIP."
+        throw "The artifact provenance is incomplete or does not match this bootstrap ZIP."
     }
-    if ($EnvironmentKind -ne "ci_runner" -and
-        ($provenance.workflow_event -cne "push" -or $provenance.workflow_ref -cne "refs/heads/main")) {
-        throw "Field rehearsal requires a successful Runtime CI push artifact from the main branch."
+    if ($ExpectedSourceCommit -and $provenance.source_commit -cne $ExpectedSourceCommit) {
+        throw "The artifact provenance does not match the explicitly supplied source commit."
+    }
+    $verifiedSourceCommit = [string]$provenance.source_commit
+    if ($EnvironmentKind -ne "ci_runner") {
+        if ($provenance.workflow_event -cne "push" -or $provenance.workflow_ref -cne "refs/heads/main") {
+            throw "Field rehearsal requires a successful Runtime CI push artifact from the main branch."
+        }
+        Confirm-SuccessfulMainRuntimeRun -Provenance $provenance
     }
 
     $archive = [System.IO.Compression.ZipFile]::OpenRead($bundle)
@@ -112,7 +145,7 @@ try {
         $manifest = Read-ZipEntryText -Entry $manifestEntry | ConvertFrom-Json
         if ($manifest.schema_version -cne "vestigia.manager-bootstrap-bundle.v0.1" -or
             $manifest.package_name -cne "vestigia-manager" -or
-            $manifest.source_commit -cne $ExpectedSourceCommit -or
+            $manifest.source_commit -cne $verifiedSourceCommit -or
             $manifest.package_version -cnotmatch "^[0-9A-Za-z.+!-]+$" -or
             $manifest.wheel_filename -cnotmatch "^vestigia_manager-[0-9A-Za-z.+!-]+-py3-none-any\.whl$" -or
             $manifest.wheel_sha256 -cnotmatch "^[0-9a-f]{64}$" -or

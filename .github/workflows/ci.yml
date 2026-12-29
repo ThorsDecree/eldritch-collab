@@ -336,6 +336,10 @@ jobs:
           )) {
             Copy-Item -LiteralPath (Join-Path $rehearsalRoot $name) -Destination $artifactRoot
           }
+          $bootstrapRoot = Join-Path $managerRoot "bootstrap"
+          foreach ($name in @("Prepare-VESTIGIA.ps1", "Prepare-VESTIGIA.cmd")) {
+            Copy-Item -LiteralPath (Join-Path $bootstrapRoot $name) -Destination $artifactRoot
+          }
           $repoRoot = Split-Path -Parent $managerRoot
           foreach ($name in @(
             "windows-rehearsal-receipt.v0.1.schema.json",
@@ -350,7 +354,7 @@ jobs:
         env:
           VESTIGIA_MANAGER_BOOTSTRAP_BUNDLE: ${{ runner.temp }}/manager-bootstrap/VESTIGIA-Manager-Bootstrap.zip
           VESTIGIA_MANAGER_BOOTSTRAP_RESILIENCE_REPORT: ${{ runner.temp }}/manager-bootstrap-resilience/bootstrap-resilience-report.json
-        run: python -m pytest -q tests/acceptance/test_windows_bootstrap.py tests/acceptance/test_bootstrap_resilience.py tests/acceptance/test_windows_rehearsal_kit.py
+        run: python -m pytest -q tests/acceptance/test_windows_bootstrap.py tests/acceptance/test_bootstrap_resilience.py tests/acceptance/test_windows_rehearsal_kit.py tests/acceptance/test_prepare_prerequisites.py
 
       - name: Preserve Windows Manager bootstrap and rehearsal kit
         if: always() && matrix.os == 'windows-latest' && matrix.python_version == '3.11'
@@ -363,6 +367,8 @@ jobs:
             ${{ runner.temp }}/manager-bootstrap/windows-rehearsal-provenance.json
             ${{ runner.temp }}/manager-bootstrap/Initialize-VESTIGIA-Rehearsal.ps1
             ${{ runner.temp }}/manager-bootstrap/Initialize-VESTIGIA-Rehearsal.cmd
+            ${{ runner.temp }}/manager-bootstrap/Prepare-VESTIGIA.ps1
+            ${{ runner.temp }}/manager-bootstrap/Prepare-VESTIGIA.cmd
             ${{ runner.temp }}/manager-bootstrap/VESTIGIA-Manager-Rehearsal.wsb
             ${{ runner.temp }}/manager-bootstrap/WINDOWS-REHEARSAL-QUICKSTART.txt
             ${{ runner.temp }}/manager-bootstrap/windows-rehearsal-receipt.v0.1.schema.json

@@ -200,11 +200,11 @@ try {
 
     $python = Get-VerifiedPython -TestedVersions $testedVersions
     if (!$python) {
-        Stop-Bootstrap "No supported Python interpreter with venv and ensurepip was found. This Manager bundle is tested with Python $($testedVersions -join ' and ')." "Install one of the listed Python versions with its standard venv support, then run the bootstrap again. The bootstrap did not install Python."
+        Stop-Bootstrap "No supported Python interpreter with venv and ensurepip was found. This Manager bundle is tested with Python $($testedVersions -join ' and ')." "Run Prepare-VESTIGIA.cmd from this folder. It can install the Python Install Manager and missing tested versions after you confirm."
     }
     $gitCommand = Get-Command -Name "git.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
     if (!$gitCommand) {
-        Stop-Bootstrap "Git for Windows was not found." "Install Git for Windows, then run the bootstrap again. The bootstrap did not install Git."
+        Stop-Bootstrap "Git for Windows was not found." "Run Prepare-VESTIGIA.cmd from this folder. It can install Git with WinGet or open Git's official download page when WinGet is unavailable."
     }
     $gitVersionOutput = & $gitCommand.Source --version 2>$null
     if ($LASTEXITCODE -ne 0 -or "$gitVersionOutput" -notmatch "^git version [0-9]+\.[0-9]+") {
