@@ -1,4 +1,4 @@
-# 2A.5c.3a/3c — Reusable clean Windows rehearsal kit and front-door vNext
+# 2A.5c.3a/3d — Reusable clean Windows rehearsal kit and front-door compatibility
 
 This kit prepares the first clean-machine dress rehearsal. It verifies the exact CI-built bootstrap artifact and creates a blank, path-free field receipt. It does not install or configure a resident Home, provider, credential, deployment, or service.
 
@@ -15,13 +15,13 @@ The same-run CI bootstrap artifact includes:
 - **WINDOWS-REHEARSAL-QUICKSTART.txt**.
 - **windows-rehearsal-receipt.v0.1.schema.json**.
 
-The initializer derives the expected source commit from same-run provenance, then checks that value against the embedded manifest. For field runs it also queries the GitHub API to confirm that the recorded Runtime CI workflow completed successfully on main for that exact commit. It checks the bootstrap ZIP against its sidecar, the wheel against the manifest digest, and the wheel's Name and Version metadata. Field verification therefore needs network access to GitHub. It writes a pending receipt only after those checks pass. It refuses to write inside the read-only input folder or overwrite an existing receipt.
+The initializer derives the expected source commit from same-run provenance, then checks that value against the embedded manifest. For field runs it also queries the GitHub API to confirm that the recorded Runtime CI workflow completed successfully on main for that exact commit. It checks the bootstrap ZIP against its sidecar, the wheel against the manifest digest, and the wheel's Name and Version metadata. Field verification therefore needs network access to GitHub. It writes a pending receipt only after those checks pass. It refuses to write inside the read-only input folder. If the requested evidence filename already exists, it preserves that receipt and chooses the next available numbered filename; the printed JSON includes the actual `receipt_path`.
 
 ## Select the artifact
 
 After this change is merged, open the successful **Runtime CI** workflow run triggered by a push to **main**. Confirm the **Manager tests (windows-latest, Python 3.11)** job passed. Download its **vestigia-manager-bootstrap-<commit>** artifact and extract the outer GitHub artifact ZIP.
 
-Do not use a PR merge-ref run for the field rehearsal. The artifact itself records its run ID, run number, event, ref, source commit, package version, wheel hash, and bootstrap ZIP hash. The initializer checks that the recorded run completed successfully and displays the verified source commit; no manual copying is needed. Stop if the event/ref is not the intended push to main, if the run is still pending or failed, if provenance and manifest disagree, or if any checksum validation fails.
+Do not use a PR merge-ref run for the field rehearsal. The artifact itself records its run ID, run number, event, ref, source commit, package version, wheel hash, and bootstrap ZIP hash. The initializer checks that the recorded run completed successfully and displays the verified source commit; no manual copying is needed. A source checkout alone does not include the generated CI bootstrap ZIP, its sidecar, or provenance. Keep the downloaded generated files beside the initializer scripts. If the bundle is missing, the script reports the required artifact and extraction steps without modifying evidence. Stop if the event/ref is not the intended push to main, if the run is still pending or failed, if provenance and manifest disagree, or if any checksum validation fails.
 
 The SHA-256 sidecar detects accidental changes to the bootstrap ZIP. It is not a digital signature and does not independently establish publisher identity. GitHub's workflow/artifact provenance and the operator's selected run remain part of the trust decision.
 
