@@ -6,5 +6,6 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-echo Artifact integrity and same-run provenance verified; a blank receipt was created.
+echo Artifact integrity and same-run provenance verified; the new receipt path is shown above.
+echo Any existing evidence receipt is preserved; a numbered filename is used when needed.
 exit /b 0
