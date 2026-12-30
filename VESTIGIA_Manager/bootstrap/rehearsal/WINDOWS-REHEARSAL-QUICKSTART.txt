@@ -1,10 +1,10 @@
 VESTIGIA Manager — clean Windows rehearsal kit
-2A.5c.3c · Use the checked kit; do not treat this as a release installer.
+2A.5c.3d · Use the checked kit; do not treat this as a release installer.
 
 1. On the host, create these two dedicated folders:
    C:\VESTIGIA-Rehearsal\Input
    C:\VESTIGIA-Rehearsal\Evidence
-   Keep Evidence empty. Do not put Homes, credentials, backups, or personal files in either folder.
+   Keep Evidence dedicated to rehearsal receipts. Leave any prior receipts in place; the initializer preserves them and chooses a numbered filename for a new receipt. Do not put Homes, credentials, backups, or personal files in either folder.
 
 2. From the successful Runtime CI push run on the main branch, download the
    vestigia-manager-bootstrap artifact. Extract the downloaded outer artifact ZIP
@@ -15,6 +15,12 @@ VESTIGIA Manager — clean Windows rehearsal kit
    - Prepare-VESTIGIA.ps1 and .cmd
    - VESTIGIA-Manager-Rehearsal.wsb
    - this quickstart and the receipt schema
+
+   A repository checkout alone does not contain the generated CI bootstrap ZIP,
+   checksum sidecar, or same-run provenance. Download the outer artifact from
+   the successful main CI run; keep those generated files beside the
+   initializer scripts. If one is missing, stop and follow the initializer's
+   printed download/extraction instructions rather than deleting evidence.
 
 3. Open VESTIGIA-Manager-Rehearsal.wsb from Input. It maps Input read-only and
    Evidence writable. Networking is on for real pinned-source acquisition. Do
@@ -28,19 +34,26 @@ VESTIGIA Manager — clean Windows rehearsal kit
    manifest agreement, embedded wheel digest, and wheel package metadata. For
    a field run it also checks that the recorded Runtime CI run succeeded on
    main for that commit. This check needs internet access to GitHub. It creates
-   a pending, path-free receipt in Evidence. You no longer need to copy a
-   commit from the CI page.
+   a pending, path-free receipt in Evidence. If that filename already exists,
+   it preserves the old receipt and writes a numbered filename; use the
+   `receipt_path` in the printed JSON. You no longer need to copy a commit from
+   the CI page.
 
 5. Input is read-only inside Sandbox. In File Explorer, extract
    VESTIGIA-Manager-Bootstrap.zip to a guest-local folder under %TEMP%, such as
    %TEMP%\VESTIGIA-Rehearsal\Bootstrap. Double-click
    Prepare-VESTIGIA.cmd from that guest-local folder. Review the planned
-   prerequisite changes and confirm only if you want them. The helper can
-   install the Python Install Manager from python.org and only missing Python
-   3.11/3.14 runtimes. It uses WinGet for a per-user Git for Windows install
-   when WinGet is available; if not, it opens Git's official download page and
-   asks you to finish that install. Rerun Prepare-VESTIGIA.cmd to verify the
-   prerequisites, then double-click Start-VESTIGIA-Manager.cmd.
+   prerequisite changes and confirm only if you want them. The helper checks
+   the Windows build before proposing Python installation. The Python Install
+   Manager requires Windows build 19044 or later; on an older build it skips
+   Python installation, explains the supported next step, and does not try an
+   outdated standalone Python installer. Git preparation remains independent.
+   On a supported build, it can install the Python Install Manager and only
+   missing Python 3.11/3.14 runtimes. It uses WinGet for a per-user Git for
+   Windows install when WinGet is available; if not, it opens Git's official
+   download page and asks you to finish that install. Rerun
+   Prepare-VESTIGIA.cmd to verify the prerequisites, then double-click
+   Start-VESTIGIA-Manager.cmd.
 
 6. Review the printed source commit, package version, wheel digest, Python,
    Git, destination, and write boundary. Type SET UP MANAGER only when ready.
