@@ -24,8 +24,9 @@ VESTIGIA Manager — clean Windows rehearsal kit
 
 3. Open VESTIGIA-Manager-Rehearsal.wsb from Input. It maps Input read-only and
    Evidence writable. Networking is on for real pinned-source acquisition. Do
-   not add other host folders. The writable Evidence mapping must remain a
-   dedicated empty folder because sandbox writes there persist on the host.
+   not add other host folders. Keep Evidence dedicated to this rehearsal because
+   sandbox writes there persist on the host; existing rehearsal receipts may
+   remain and are preserved.
 
 4. In the Sandbox, double-click Initialize-VESTIGIA-Rehearsal.cmd. It derives
    the source commit from the artifact's same-run provenance and embedded
