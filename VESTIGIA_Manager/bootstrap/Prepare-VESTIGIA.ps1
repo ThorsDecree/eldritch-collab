@@ -1,11 +1,30 @@
 [CmdletBinding()]
-param([switch]$PlanOnly)
+param(
+    [switch]$PlanOnly,
+    [ValidateRange(0, 65535)]
+    [int]$WindowsBuildOverride = 0
+)
 
 $ErrorActionPreference = "Stop"
 $TestedPythonVersions = @("3.11", "3.14")
 $PythonManagerAppInstaller = "https://www.python.org/ftp/python/pymanager/pymanager.appinstaller"
 $PythonManagerWingetId = "9NQ7512CXL7T"
+$PythonManagerMinimumBuild = 19044
 $GitForWindowsUrl = "https://git-scm.com/download/win"
+
+function Get-WindowsBuild {
+    param([int]$Override = 0)
+
+    if ($Override -gt 0) { return $Override }
+    try {
+        $currentVersion = Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -ErrorAction Stop
+        foreach ($name in @("CurrentBuildNumber", "CurrentBuild")) {
+            $value = $currentVersion.$name
+            if ("$value" -match "^\d+$") { return [int]$value }
+        }
+    } catch { }
+    try { return [Environment]::OSVersion.Version.Build } catch { return 0 }
+}
 
 function Test-SupportedPython {
     param([Parameter(Mandatory = $true)][string]$Version)
@@ -60,6 +79,8 @@ function Get-GitStatus {
 }
 
 function Get-PreparationPlan {
+    param([Parameter(Mandatory = $true)][int]$WindowsBuild)
+
     $installedVersions = @()
     $missingVersions = @()
     foreach ($version in $TestedPythonVersions) {
@@ -70,12 +91,23 @@ function Get-PreparationPlan {
     $winget = Get-Command -Name "winget.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
     $git = Get-GitStatus
     $actions = @()
-    if ($missingVersions.Count -gt 0 -and !$pythonManager) {
-        $managerRoute = if ($winget) { "winget" } else { "python_org_appinstaller" }
-        $actions += [ordered]@{ id = "python-install-manager"; automatic = $true; route = $managerRoute }
-    }
-    foreach ($version in $missingVersions) {
-        $actions += [ordered]@{ id = "python-$version"; automatic = $true; route = "python-install-manager" }
+    $pythonRouteBlocked = $missingVersions.Count -gt 0 -and $WindowsBuild -lt $PythonManagerMinimumBuild
+    if ($pythonRouteBlocked) {
+        $actions += [ordered]@{
+            id = "python-windows-build"
+            automatic = $false
+            route = "windows-update"
+            observed_build = $WindowsBuild
+            minimum_build = $PythonManagerMinimumBuild
+        }
+    } else {
+        if ($missingVersions.Count -gt 0 -and !$pythonManager) {
+            $managerRoute = if ($winget) { "winget" } else { "python_org_appinstaller" }
+            $actions += [ordered]@{ id = "python-install-manager"; automatic = $true; route = $managerRoute }
+        }
+        foreach ($version in $missingVersions) {
+            $actions += [ordered]@{ id = "python-$version"; automatic = $true; route = "python-install-manager" }
+        }
     }
     if (!$git.Available) {
         $actions += [ordered]@{
@@ -90,6 +122,8 @@ function Get-PreparationPlan {
     return [ordered]@{
         schema_version = "vestigia.manager.prerequisite-plan.v0.1"
         status = $status
+        windows_build = $WindowsBuild
+        python_install_manager_minimum_build = $PythonManagerMinimumBuild
         target_python_versions = $TestedPythonVersions
         available_python_versions = $installedVersions
         missing_python_versions = $missingVersions
@@ -146,18 +180,24 @@ function Install-PythonManager {
 
 function Invoke-PrerequisitePreparation {
     param([Parameter(Mandatory = $true)]$Plan)
+    $pythonBuildAction = @($Plan.actions | Where-Object { $_.id -eq "python-windows-build" })
+    $pythonRouteBlocked = $pythonBuildAction.Count -gt 0
     $manager = Get-Command -Name "pymanager.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($Plan.missing_python_versions.Count -gt 0 -and !$manager) { $manager = Install-PythonManager }
-    foreach ($version in $Plan.missing_python_versions) {
-        if (Test-SupportedPython -Version $version) {
-            continue
+    if (!$pythonRouteBlocked -and $Plan.missing_python_versions.Count -gt 0 -and !$manager) { $manager = Install-PythonManager }
+    if (!$pythonRouteBlocked) {
+        foreach ($version in $Plan.missing_python_versions) {
+            if (Test-SupportedPython -Version $version) {
+                continue
+            }
+            Write-Host "Installing Python $version for this Windows user..."
+            & $manager.Source "install" $version | Out-Host
+            $exitCode = $LASTEXITCODE
+            if ($exitCode -ne 0) {
+                throw "The Python Install Manager could not install Python $version (exit code $exitCode)."
+            }
         }
-        Write-Host "Installing Python $version for this Windows user..."
-        & $manager.Source "install" $version | Out-Host
-        $exitCode = $LASTEXITCODE
-        if ($exitCode -ne 0) {
-            throw "The Python Install Manager could not install Python $version (exit code $exitCode)."
-        }
+    } else {
+        Write-Host "Skipping Python installation because this Windows build is below the Python Install Manager minimum."
     }
     if (!$Plan.git_available -and $Plan.winget_available) {
         Write-Host "Installing Git for Windows for this user with WinGet..."
@@ -171,6 +211,10 @@ function Invoke-PrerequisitePreparation {
     Add-CurrentUserAndMachinePath
     $remainingPython = @($TestedPythonVersions | Where-Object { !(Test-SupportedPython -Version $_) })
     $gitAfter = Get-GitStatus
+    if ($remainingPython.Count -gt 0 -and $pythonRouteBlocked) {
+        $buildDescription = if ($Plan.windows_build -gt 0) { "build $($Plan.windows_build)" } else { "an unknown Windows build" }
+        throw "Python $($remainingPython -join ' and ') still needs installation, but $buildDescription is below the Python Install Manager minimum build $($Plan.python_install_manager_minimum_build). Update to a currently supported Windows release and rerun Prepare-VESTIGIA.cmd. This helper will not install an outdated standalone Python 3.11 build."
+    }
     if ($remainingPython.Count -gt 0) {
         throw "Python $($remainingPython -join ' and ') still needs attention. Check the Python Install Manager output, then rerun Prepare-VESTIGIA.cmd."
     }
@@ -185,13 +229,18 @@ function Invoke-PrerequisitePreparation {
 }
 
 try {
-    $plan = Get-PreparationPlan
+    if ($WindowsBuildOverride -gt 0 -and !$PlanOnly) {
+        throw "WindowsBuildOverride is available only with PlanOnly."
+    }
+    $windowsBuild = Get-WindowsBuild -Override $WindowsBuildOverride
+    $plan = Get-PreparationPlan -WindowsBuild $windowsBuild
     if ($PlanOnly) {
         $plan | ConvertTo-Json -Depth 6 -Compress
         exit 0
     }
     Write-Host ""
     Write-Host "VESTIGIA prerequisite preparation"
+    Write-Host "Windows build: $($plan.windows_build)"
     Write-Host "Python 3.11: $(if ($plan.available_python_versions -contains '3.11') { 'ready' } else { 'needs installation' })"
     Write-Host "Python 3.14: $(if ($plan.available_python_versions -contains '3.14') { 'ready' } else { 'needs installation' })"
     Write-Host "Git:         $(if ($plan.git_available) { $plan.git_version } else { 'not found' })"
@@ -209,6 +258,14 @@ try {
             }
             "python-3.11" { Write-Host "  - Install Python 3.11 for this Windows user." }
             "python-3.14" { Write-Host "  - Install Python 3.14 for this Windows user." }
+            "python-windows-build" {
+                if ($action.observed_build -gt 0) {
+                    Write-Host "  - Python installation is blocked: this computer reports Windows build $($action.observed_build), but the Python Install Manager needs build $($action.minimum_build) or later."
+                } else {
+                    Write-Host "  - Python installation is blocked: the Windows build could not be detected, so the Python Manager route cannot be verified."
+                }
+                Write-Host "  - Update to a currently supported Windows release, then rerun. No Python installer will be attempted."
+            }
             "git-for-windows" {
                 if ($action.automatic) { Write-Host "  - Install Git for Windows for this user with WinGet." }
                 else { Write-Host "  - Open Git's official download page for a manual install; no installer will be run automatically." }
