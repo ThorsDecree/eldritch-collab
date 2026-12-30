@@ -27,7 +27,7 @@ The SHA-256 sidecar detects accidental changes to the bootstrap ZIP. It is not a
 
 ## Windows Sandbox path
 
-1. On the host, create a dedicated C:\VESTIGIA-Rehearsal\Input folder and a separate, empty C:\VESTIGIA-Rehearsal\Evidence folder.
+1. On the host, create a dedicated C:\VESTIGIA-Rehearsal\Input folder and a separate C:\VESTIGIA-Rehearsal\Evidence folder. Start Evidence empty for the first run; on reruns, keep prior receipts in place because the initializer preserves them and chooses a numbered filename.
 2. Extract the downloaded outer artifact ZIP into Input.
 3. Open **VESTIGIA-Manager-Rehearsal.wsb** from Input. It maps only Input read-only and Evidence writable, disables clipboard/audio/video/printer redirection and vGPU, and enables networking for real pinned-source acquisition.
 4. In the Sandbox, double-click **Initialize-VESTIGIA-Rehearsal.cmd**. It verifies the same-run provenance and artifact metadata without asking you to paste a commit. Proceed only when it returns JSON with verified set to true.
