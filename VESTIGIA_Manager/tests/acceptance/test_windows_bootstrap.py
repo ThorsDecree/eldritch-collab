@@ -57,6 +57,8 @@ def test_windows_bootstrap_installs_reuses_and_rejects_changed_wheel(tmp_path: P
     bundle_dir = tmp_path / "bootstrap bundle – café"
     bundle_dir.mkdir()
     with zipfile.ZipFile(bundle_path) as archive:
+        names = set(archive.namelist())
+        assert {"Prepare-VESTIGIA.cmd", "Prepare-VESTIGIA.ps1"} <= names
         archive.extractall(bundle_dir)
 
     home_fixture = tmp_path / "resident Home"

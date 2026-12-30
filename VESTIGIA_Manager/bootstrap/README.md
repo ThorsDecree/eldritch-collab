@@ -6,11 +6,12 @@ This entry point installs the VESTIGIA Manager package and opens its local guide
 
 1. Download the `vestigia-manager-bootstrap-<commit>` artifact from the CI run for the commit you intend to try.
 2. Extract the ZIP somewhere you can write to.
-3. Double-click `Start-VESTIGIA-Manager.cmd`.
-4. Check the displayed package version, source commit, wheel checksum, Python, Git, and destination. Type `SET UP MANAGER` only when you want to install the Manager.
+3. Double-click `Prepare-VESTIGIA.cmd`. It checks Python 3.11, Python 3.14, and Git. It asks before installing missing prerequisites.
+4. Double-click `Start-VESTIGIA-Manager.cmd`.
+5. Check the displayed package version, source commit, wheel checksum, Python, Git, and destination. Type `SET UP MANAGER` only when you want to install the Manager.
 5. Leave the console window open while the guided installer runs. The Manager opens a loopback page in your browser; the console owns the foreground Manager process.
 
-The bootstrap recognizes Python 3.11 and 3.14, the versions currently covered by Manager CI, and requires Git for Windows. It reports missing prerequisites with a next step. It does not install Python or Git.
+The preparation helper recognizes Python 3.11 and 3.14, the versions currently covered by Manager CI, and Git for Windows. After one confirmation, it can install the Python Install Manager and only the missing tested runtimes. It uses WinGet for a per-user Git for Windows install when WinGet is available. Windows Sandbox does not include WinGet, so in that case the helper opens Git's official download page and asks you to finish that install yourself. The Manager bootstrap remains a separate, explicit confirmation.
 
 ## Files and recovery
 
@@ -22,6 +23,6 @@ The Manager bootstrap does not create or import a resident Home, configure a pro
 
 ## Integrity and acceptance status
 
-The embedded wheel checksum detects a changed wheel relative to the manifest packaged beside it. The rehearsal kit also ships a SHA-256 sidecar for the complete bootstrap ZIP and same-run provenance metadata. These are integrity checks, not a digital signature for the artifact or publisher identity. Use the CI artifact from the intended successful main-branch push; do not treat this acceptance bundle as a stable release channel.
+The embedded wheel checksum detects a changed wheel relative to the manifest packaged beside it. The rehearsal initializer derives the source commit from same-run provenance and the embedded manifest; operators no longer copy a SHA from the CI page. For a field run it also confirms through GitHub's API that the recorded Runtime CI run completed successfully on main for that exact commit. It checks the SHA-256 sidecar for the complete bootstrap ZIP and the wheel digest. These are integrity and workflow checks, not a digital signature for the artifact or publisher identity. A field verification needs network access to GitHub; do not treat this acceptance bundle as a stable release channel.
 
-Windows CI checks first install, receipt-backed reuse, changed-wheel rejection, prerequisite and interruption guidance, artifact-sidecar verification, receipt generation, and preservation of synthetic external fixtures. That does not establish clean-machine acceptance or novice usability. The reusable operator kit is documented in [the clean Windows rehearsal guide](../../docs/operation-welcome-home/windows-clean-install-rehearsal-kit.md); the actual field run remains for 2A.5c.3b/3c and 2A.5d.
+Windows CI checks first install, receipt-backed reuse, changed-wheel rejection, prerequisite and interruption guidance, artifact-sidecar verification, receipt generation, and preservation of synthetic external fixtures. That does not establish clean-machine acceptance or novice usability. The reusable operator kit and first field report are documented in [the clean Windows rehearsal guide](../../docs/operation-welcome-home/windows-clean-install-rehearsal-kit.md). Formal receipt reconciliation and independent novice acceptance remain open.

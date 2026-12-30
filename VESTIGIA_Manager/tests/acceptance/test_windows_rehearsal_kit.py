@@ -21,36 +21,33 @@ pytestmark = pytest.mark.skipif(
 def _run_initializer(
     script: Path,
     bundle: Path,
-    expected_commit: str,
+    expected_commit: str | None,
     receipt: Path,
     environment_kind: str = "ci_runner",
 ) -> subprocess.CompletedProcess[str]:
     powershell = shutil.which("powershell.exe")
     assert powershell, "Windows PowerShell is required for rehearsal-kit acceptance"
+    command = [
+        powershell,
+        "-NoLogo",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(script),
+        "-BundlePath",
+        str(bundle),
+    ]
+    if expected_commit is not None:
+        command.extend(["-ExpectedSourceCommit", expected_commit])
+    command.extend(["-ReceiptPath", str(receipt), "-EnvironmentKind", environment_kind])
     return subprocess.run(
-        [
-            powershell,
-            "-NoLogo",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(script),
-            "-BundlePath",
-            str(bundle),
-            "-ExpectedSourceCommit",
-            expected_commit,
-            "-ReceiptPath",
-            str(receipt),
-            "-EnvironmentKind",
-            environment_kind,
-        ],
+        command,
         capture_output=True,
         text=True,
         timeout=30,
         check=False,
     )
-
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -62,22 +59,27 @@ def test_windows_rehearsal_kit_verifies_exact_artifact_and_writes_path_free_rece
     manager_root = Path(__file__).resolve().parents[2]
     kit_root = manager_root / "bootstrap" / "rehearsal"
     initializer = kit_root / "Initialize-VESTIGIA-Rehearsal.ps1"
+    initializer_cmd = kit_root / "Initialize-VESTIGIA-Rehearsal.cmd"
     sandbox_file = kit_root / "VESTIGIA-Manager-Rehearsal.wsb"
     bundle = Path(os.environ["VESTIGIA_MANAGER_BOOTSTRAP_BUNDLE"])
     sidecar = Path(f"{bundle}.sha256")
     provenance_path = bundle.parent / "windows-rehearsal-provenance.json"
 
     assert initializer.is_file()
+    assert initializer_cmd.is_file()
+    initializer_cmd_text = initializer_cmd.read_text(encoding="utf-8")
+    assert "Paste the full source commit" not in initializer_cmd_text
+    assert "-ExpectedSourceCommit" not in initializer_cmd_text
     assert sidecar.is_file()
     assert provenance_path.is_file()
 
     with zipfile.ZipFile(bundle) as archive:
         manifest = json.loads(archive.read("manager-bootstrap.json"))
-    expected_commit = os.environ.get("GITHUB_SHA") or manifest["source_commit"]
+    expected_commit = manifest["source_commit"]
     assert manifest["source_commit"] == expected_commit
 
     receipt = tmp_path / "Evidence" / "windows-rehearsal-receipt.json"
-    accepted = _run_initializer(initializer, bundle, expected_commit, receipt)
+    accepted = _run_initializer(initializer, bundle, None, receipt)
     assert accepted.returncode == 0, accepted.stdout + accepted.stderr
     result = json.loads(accepted.stdout)
     assert result["verified"] is True
@@ -118,7 +120,7 @@ def test_windows_rehearsal_kit_verifies_exact_artifact_and_writes_path_free_rece
         field_attempt = _run_initializer(
             initializer,
             bundle,
-            expected_commit,
+            None,
             field_receipt,
             environment_kind="windows_sandbox",
         )
@@ -131,6 +133,31 @@ def test_windows_rehearsal_kit_verifies_exact_artifact_and_writes_path_free_rece
     rejected = _run_initializer(initializer, bundle, wrong_commit, rejected_receipt)
     assert rejected.returncode != 0
     assert not rejected_receipt.exists()
+
+    mismatched_dir = tmp_path / "mismatched-provenance"
+    mismatched_dir.mkdir()
+    mismatched_bundle = mismatched_dir / bundle.name
+    shutil.copy2(bundle, mismatched_bundle)
+    shutil.copy2(sidecar, Path(f"{mismatched_bundle}.sha256"))
+    mismatched_provenance_path = mismatched_dir / provenance_path.name
+    mismatched_provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+    mismatched_provenance["source_commit"] = wrong_commit
+    mismatched_provenance_path.write_text(
+        json.dumps(mismatched_provenance),
+        encoding="utf-8",
+    )
+    provenance_receipt = tmp_path / "Evidence" / "mismatched-provenance.json"
+    provenance_rejected = _run_initializer(
+        initializer,
+        mismatched_bundle,
+        None,
+        provenance_receipt,
+    )
+    assert provenance_rejected.returncode != 0
+    assert "manifest and same-run provenance do not agree" in (
+        provenance_rejected.stdout + provenance_rejected.stderr
+    )
+    assert not provenance_receipt.exists()
 
     tampered_dir = tmp_path / "tampered-input"
     tampered_dir.mkdir()

@@ -10,7 +10,12 @@ from pathlib import Path
 
 _WHEEL_NAME = re.compile(r"^vestigia_manager-(?P<version>[0-9A-Za-z.+!-]+)-py3-none-any\.whl$")
 _SOURCE_COMMIT = re.compile(r"^[0-9a-f]{40}$")
-_BOOTSTRAP_FILES = ("Start-VESTIGIA-Manager.cmd", "Bootstrap-VESTIGIA-Manager.ps1")
+_BOOTSTRAP_FILES = (
+    "Start-VESTIGIA-Manager.cmd",
+    "Bootstrap-VESTIGIA-Manager.ps1",
+    "Prepare-VESTIGIA.cmd",
+    "Prepare-VESTIGIA.ps1",
+)
 
 
 def _sha256(path: Path) -> str:

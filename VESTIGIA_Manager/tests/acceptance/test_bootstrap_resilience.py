@@ -140,7 +140,7 @@ def test_windows_bootstrap_resilience_matrix(tmp_path: Path) -> None:
         {
             "stopped_before_destination": no_python.returncode != 0 and not no_python_destination.exists(),
             "names_tested_python_versions": "3.11" in no_python_detail and "3.14" in no_python_detail,
-            "says_python_was_not_installed": "did not install python" in no_python_next,
+            "offers_prerequisite_preparation": "prepare-vestigia.cmd" in no_python_next and "after you confirm" in no_python_next,
         },
         fixtures,
     )
@@ -167,7 +167,7 @@ def test_windows_bootstrap_resilience_matrix(tmp_path: Path) -> None:
         {
             "stopped_before_destination": no_git.returncode != 0 and not no_git_destination.exists(),
             "identifies_git_for_windows": "git for windows" in no_git_detail,
-            "says_git_was_not_installed": "did not install git" in no_git_next,
+            "offers_prerequisite_preparation": "prepare-vestigia.cmd" in no_git_next and "after you confirm" in no_git_next,
         },
         fixtures,
     )

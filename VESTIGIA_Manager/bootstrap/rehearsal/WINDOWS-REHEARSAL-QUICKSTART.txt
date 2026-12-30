@@ -1,5 +1,5 @@
 VESTIGIA Manager — clean Windows rehearsal kit
-2A.5c.3a · Prepare the kit first; do not treat this as a release installer.
+2A.5c.3c · Use the checked kit; do not treat this as a release installer.
 
 1. On the host, create these two dedicated folders:
    C:\VESTIGIA-Rehearsal\Input
@@ -12,6 +12,7 @@ VESTIGIA Manager — clean Windows rehearsal kit
    - VESTIGIA-Manager-Bootstrap.zip and its .sha256 sidecar
    - windows-rehearsal-provenance.json
    - Initialize-VESTIGIA-Rehearsal.ps1 and .cmd
+   - Prepare-VESTIGIA.ps1 and .cmd
    - VESTIGIA-Manager-Rehearsal.wsb
    - this quickstart and the receipt schema
 
@@ -20,26 +21,26 @@ VESTIGIA Manager — clean Windows rehearsal kit
    not add other host folders. The writable Evidence mapping must remain a
    dedicated empty folder because sandbox writes there persist on the host.
 
-4. In the Sandbox, double-click Initialize-VESTIGIA-Rehearsal.cmd. Copy the
-   full source commit from the selected successful main-branch Runtime CI push
-   run and paste it at the prompt. Continue only if the command prints a JSON
-   result with "verified":true. It checks the outer bootstrap ZIP SHA-256,
-   sidecar/provenance agreement, expected source commit, embedded wheel digest,
-   and wheel package metadata. It also creates a pending, path-free receipt in
-   Evidence.
+4. In the Sandbox, double-click Initialize-VESTIGIA-Rehearsal.cmd. It derives
+   the source commit from the artifact's same-run provenance and embedded
+   manifest. Continue only if the command prints a JSON result with
+   "verified":true. It checks the outer bootstrap ZIP SHA-256, provenance and
+   manifest agreement, embedded wheel digest, and wheel package metadata. For
+   a field run it also checks that the recorded Runtime CI run succeeded on
+   main for that commit. This check needs internet access to GitHub. It creates
+   a pending, path-free receipt in Evidence. You no longer need to copy a
+   commit from the CI page.
 
 5. Input is read-only inside Sandbox. In File Explorer, extract
    VESTIGIA-Manager-Bootstrap.zip to a guest-local folder under %TEMP%, such as
    %TEMP%\VESTIGIA-Rehearsal\Bootstrap. Double-click
-   Start-VESTIGIA-Manager.cmd from that extracted guest-local folder. If
-   supported Python (3.11 or 3.14) or Git for Windows is missing, the bootstrap
-   must explain that and stop without installing either prerequisite. Obtain
-   prerequisites only from their official download pages after recording the
-   observed guidance:
-   https://www.python.org/downloads/windows/
-   https://git-scm.com/download/win
-   Python must include its standard venv and ensurepip support. Then retry the
-   bootstrap.
+   Prepare-VESTIGIA.cmd from that guest-local folder. Review the planned
+   prerequisite changes and confirm only if you want them. The helper can
+   install the Python Install Manager from python.org and only missing Python
+   3.11/3.14 runtimes. It uses WinGet for a per-user Git for Windows install
+   when WinGet is available; if not, it opens Git's official download page and
+   asks you to finish that install. Rerun Prepare-VESTIGIA.cmd to verify the
+   prerequisites, then double-click Start-VESTIGIA-Manager.cmd.
 
 6. Review the printed source commit, package version, wheel digest, Python,
    Git, destination, and write boundary. Type SET UP MANAGER only when ready.
@@ -80,6 +81,8 @@ egress policy that permits the pinned source and package hosts. Never attach
 your everyday profile, password store, Runtime Home, Archive, or credential
 files. Restore the VM snapshot after preserving the redacted receipt.
 
-This kit proves artifact integrity and helps collect field evidence. It does
-not claim that clean-machine acceptance has already passed or that the bundle
-is a signed public release.
+The operator reports a successful software-only Windows Sandbox installation.
+The first run exposed unnecessary commit copying and manual Python setup; this
+vNext removes the commit prompt and adds prerequisite preparation. The
+path-free field receipt still needs formal reconciliation, and the bundle is
+not a signed public release.
