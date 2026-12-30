@@ -114,6 +114,27 @@ def test_windows_rehearsal_kit_verifies_exact_artifact_and_writes_path_free_rece
     assert str(tmp_path).casefold() not in serialized_receipt
     assert str(bundle.parent).casefold() not in serialized_receipt
 
+    missing_bundle_path = tmp_path / "source-checkout" / bundle.name
+    missing_bundle_receipt = tmp_path / "Evidence" / "missing-bundle.json"
+    missing_bundle = _run_initializer(initializer, missing_bundle_path, None, missing_bundle_receipt)
+    missing_bundle_output = (missing_bundle.stdout + missing_bundle.stderr).lower()
+    assert missing_bundle.returncode != 0
+    assert "source checkout" in missing_bundle_output
+    assert "vestigia-manager-bootstrap" in missing_bundle_output
+    assert "same folder" in missing_bundle_output or "beside initialize-vestigia-rehearsal.cmd" in missing_bundle_output
+    assert not missing_bundle_receipt.exists()
+
+    existing_receipt = tmp_path / "Evidence" / "preserve-this.json"
+    existing_bytes = b"existing field evidence\n"
+    existing_receipt.write_bytes(existing_bytes)
+    rerun = _run_initializer(initializer, bundle, None, existing_receipt)
+    assert rerun.returncode == 0, rerun.stdout + rerun.stderr
+    rerun_result = json.loads(rerun.stdout)
+    new_receipt = Path(rerun_result["receipt_path"])
+    assert new_receipt == existing_receipt.with_name("preserve-this-2.json")
+    assert existing_receipt.read_bytes() == existing_bytes
+    assert new_receipt.is_file()
+
     # The CI job can validate PR artifacts, but a field run must reject them.
     if os.environ.get("GITHUB_EVENT_NAME") != "push" or os.environ.get("GITHUB_REF") != "refs/heads/main":
         field_receipt = tmp_path / "Evidence" / "pr-artifact-field-run.json"
