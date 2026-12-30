@@ -1,4 +1,4 @@
-# 2A.5c.3a/3c — Reusable clean Windows rehearsal kit and front-door vNext
+# 2A.5c.3a/3d — Reusable clean Windows rehearsal kit and front-door compatibility
 
 This kit prepares the first clean-machine dress rehearsal. It verifies the exact CI-built bootstrap artifact and creates a blank, path-free field receipt. It does not install or configure a resident Home, provider, credential, deployment, or service.
 
@@ -15,19 +15,19 @@ The same-run CI bootstrap artifact includes:
 - **WINDOWS-REHEARSAL-QUICKSTART.txt**.
 - **windows-rehearsal-receipt.v0.1.schema.json**.
 
-The initializer derives the expected source commit from same-run provenance, then checks that value against the embedded manifest. For field runs it also queries the GitHub API to confirm that the recorded Runtime CI workflow completed successfully on main for that exact commit. It checks the bootstrap ZIP against its sidecar, the wheel against the manifest digest, and the wheel's Name and Version metadata. Field verification therefore needs network access to GitHub. It writes a pending receipt only after those checks pass. It refuses to write inside the read-only input folder or overwrite an existing receipt.
+The initializer derives the expected source commit from same-run provenance, then checks that value against the embedded manifest. For field runs it also queries the GitHub API to confirm that the recorded Runtime CI workflow completed successfully on main for that exact commit. It checks the bootstrap ZIP against its sidecar, the wheel against the manifest digest, and the wheel's Name and Version metadata. Field verification therefore needs network access to GitHub. It writes a pending receipt only after those checks pass. It refuses to write inside the read-only input folder. If the requested evidence filename already exists, it preserves that receipt and chooses the next available numbered filename; the printed JSON includes the actual `receipt_path`.
 
 ## Select the artifact
 
 After this change is merged, open the successful **Runtime CI** workflow run triggered by a push to **main**. Confirm the **Manager tests (windows-latest, Python 3.11)** job passed. Download its **vestigia-manager-bootstrap-<commit>** artifact and extract the outer GitHub artifact ZIP.
 
-Do not use a PR merge-ref run for the field rehearsal. The artifact itself records its run ID, run number, event, ref, source commit, package version, wheel hash, and bootstrap ZIP hash. The initializer checks that the recorded run completed successfully and displays the verified source commit; no manual copying is needed. Stop if the event/ref is not the intended push to main, if the run is still pending or failed, if provenance and manifest disagree, or if any checksum validation fails.
+Do not use a PR merge-ref run for the field rehearsal. The artifact itself records its run ID, run number, event, ref, source commit, package version, wheel hash, and bootstrap ZIP hash. The initializer checks that the recorded run completed successfully and displays the verified source commit; no manual copying is needed. A source checkout alone does not include the generated CI bootstrap ZIP, its sidecar, or provenance. Keep the downloaded generated files beside the initializer scripts. If the bundle is missing, the script reports the required artifact and extraction steps without modifying evidence. Stop if the event/ref is not the intended push to main, if the run is still pending or failed, if provenance and manifest disagree, or if any checksum validation fails.
 
 The SHA-256 sidecar detects accidental changes to the bootstrap ZIP. It is not a digital signature and does not independently establish publisher identity. GitHub's workflow/artifact provenance and the operator's selected run remain part of the trust decision.
 
 ## Windows Sandbox path
 
-1. On the host, create a dedicated C:\VESTIGIA-Rehearsal\Input folder and a separate, empty C:\VESTIGIA-Rehearsal\Evidence folder.
+1. On the host, create a dedicated C:\VESTIGIA-Rehearsal\Input folder and a separate C:\VESTIGIA-Rehearsal\Evidence folder. Start Evidence empty for the first run; on reruns, keep prior receipts in place because the initializer preserves them and chooses a numbered filename.
 2. Extract the downloaded outer artifact ZIP into Input.
 3. Open **VESTIGIA-Manager-Rehearsal.wsb** from Input. It maps only Input read-only and Evidence writable, disables clipboard/audio/video/printer redirection and vGPU, and enables networking for real pinned-source acquisition.
 4. In the Sandbox, double-click **Initialize-VESTIGIA-Rehearsal.cmd**. It verifies the same-run provenance and artifact metadata without asking you to paste a commit. Proceed only when it returns JSON with verified set to true.
@@ -61,4 +61,4 @@ This is a software-only dress rehearsal. It does not invite a resident, import/c
 
 For Sandbox, confirm the Evidence receipt is present on the host, then close the Sandbox and accept deletion of its internal contents. For a VM, export the receipt, review the evidence folder, and restore the clean snapshot. Remove or retain the dedicated host input/evidence folders according to the project's evidence-retention decision.
 
-The operator reports that the software-only Sandbox installation completed. The screenshot and report show the Manager and receipt flow plus the privacy boundary; they do not replace the path-free nine-step receipt. The typed commit and manual Python CLI setup were the first-run friction that 2A.5c.3c addresses. Formal receipt reconciliation and independent novice acceptance remain open for 2A.5d.
+The operator reports that the software-only Sandbox installation completed. The screenshot and report show the Manager and receipt flow plus the privacy boundary; they do not replace the path-free nine-step receipt. The typed commit and manual Python CLI setup were the first-run friction addressed by 2A.5c.3c. Follow-up evidence exposed Windows build 19041 below the Python Install Manager minimum and an artifact/evidence handoff that needed clearer recovery; 2A.5c.3d addresses those cases. Formal receipt reconciliation and independent novice acceptance remain open for 2A.5d.
