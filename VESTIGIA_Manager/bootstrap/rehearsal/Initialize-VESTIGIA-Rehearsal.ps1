@@ -91,7 +91,7 @@ try {
 
     $bundle = [System.IO.Path]::GetFullPath($BundlePath)
     if (!(Test-Path -LiteralPath $bundle -PathType Leaf)) {
-        throw "The bootstrap ZIP was not found."
+        throw "VESTIGIA-Manager-Bootstrap.zip was not found beside the rehearsal files. A source checkout contains the verifier scripts but not the generated CI artifact. Download the vestigia-manager-bootstrap artifact from a successful Runtime CI push run on main, then extract VESTIGIA-Manager-Bootstrap.zip, its .sha256 sidecar, and windows-rehearsal-provenance.json beside Initialize-VESTIGIA-Rehearsal.cmd and retry. No artifact or evidence files were changed."
     }
 
     $bundleDirectory = [System.IO.Path]::GetDirectoryName($bundle)
@@ -271,7 +271,16 @@ try {
         throw "Save the field receipt outside the read-only artifact input folder."
     }
     if (Test-Path -LiteralPath $receiptFullPath) {
-        throw "The requested receipt file already exists; choose a new evidence file name."
+        $receiptDirectoryForSuffix = [System.IO.Path]::GetDirectoryName($receiptFullPath)
+        $receiptStem = [System.IO.Path]::GetFileNameWithoutExtension($receiptFullPath)
+        $receiptExtension = [System.IO.Path]::GetExtension($receiptFullPath)
+        $suffix = 2
+        do {
+            $candidateName = "$receiptStem-$suffix$receiptExtension"
+            $candidatePath = Join-Path $receiptDirectoryForSuffix $candidateName
+            $suffix += 1
+        } while (Test-Path -LiteralPath $candidatePath)
+        $receiptFullPath = $candidatePath
     }
 
     $receiptDirectory = [System.IO.Path]::GetDirectoryName($receiptFullPath)
@@ -292,6 +301,7 @@ try {
         workflow_run_id = [long]$provenance.workflow_run_id
         bootstrap_sha256 = $actualBundleHash
         wheel_sha256 = $actualWheelHash
+        receipt_path = $receiptFullPath
         receipt_schema = "vestigia.manager.windows-rehearsal-receipt.v0.1"
         status = "pending"
     } | ConvertTo-Json -Compress
