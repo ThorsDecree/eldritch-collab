@@ -117,6 +117,7 @@ def test_prepare_plan_respects_python_manager_windows_floor(
         assert "python-install-manager" not in action_ids
         assert "python-3.11" not in action_ids
         assert "python-3.14" not in action_ids
+        assert "git-for-windows" in action_ids
     else:
         assert "python-windows-build" not in action_ids
         assert "python-install-manager" in action_ids
