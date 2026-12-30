@@ -211,20 +211,23 @@ function Invoke-PrerequisitePreparation {
     Add-CurrentUserAndMachinePath
     $remainingPython = @($TestedPythonVersions | Where-Object { !(Test-SupportedPython -Version $_) })
     $gitAfter = Get-GitStatus
-    if ($remainingPython.Count -gt 0 -and $pythonRouteBlocked) {
-        $buildDescription = if ($Plan.windows_build -gt 0) { "build $($Plan.windows_build)" } else { "an unknown Windows build" }
-        throw "Python $($remainingPython -join ' and ') still needs installation, but $buildDescription is below the Python Install Manager minimum build $($Plan.python_install_manager_minimum_build). Update to a currently supported Windows release and rerun Prepare-VESTIGIA.cmd. This helper will not install an outdated standalone Python 3.11 build."
-    }
     if ($remainingPython.Count -gt 0) {
-        throw "Python $($remainingPython -join ' and ') still needs attention. Check the Python Install Manager output, then rerun Prepare-VESTIGIA.cmd."
+        if ($pythonRouteBlocked) {
+            $buildDescription = if ($Plan.windows_build -gt 0) { "build $($Plan.windows_build)" } else { "an unknown Windows build" }
+            Write-Host "Python $($remainingPython -join ' and ') still needs installation, but $buildDescription is below the Python Install Manager minimum build $($Plan.python_install_manager_minimum_build)."
+            Write-Host "Update to a currently supported Windows release and rerun Prepare-VESTIGIA.cmd. This helper will not install an outdated standalone Python 3.11 build."
+        } else {
+            Write-Host "Python $($remainingPython -join ' and ') still needs attention. Check the Python Install Manager output, then rerun Prepare-VESTIGIA.cmd."
+        }
     }
     if (!$gitAfter.Available) {
         if (!$Plan.winget_available) {
             Write-Host "Finish the Git for Windows installer, then rerun Prepare-VESTIGIA.cmd to verify it."
-            return $false
+        } else {
+            Write-Host "Git for Windows is still unavailable after WinGet finished. Reopen a terminal and rerun Prepare-VESTIGIA.cmd."
         }
-        throw "Git for Windows is still unavailable after WinGet finished. Reopen a terminal and rerun Prepare-VESTIGIA.cmd."
     }
+    if ($remainingPython.Count -gt 0 -or !$gitAfter.Available) { return $false }
     return $true
 }
 
