@@ -7,9 +7,9 @@ New to VESTIGIA? Start with the [guest-facing Start Here guide](../docs/START_HE
 The current Windows setup is a time-limited development preview from GitHub Actions. It is not yet a stable, versioned public installer.
 
 1. Follow the [download steps in Start Here](../docs/START_HERE.md#guided-windows-setup-preview) to choose the latest successful Runtime CI run on main and download its vestigia-manager-bootstrap artifact.
-2. Extract the downloaded ZIP in File Explorer.
-3. Double-click Prepare-VESTIGIA.cmd and review/confirm any prerequisite installation.
-4. Double-click Start-VESTIGIA-Manager.cmd and follow the local browser installer.
+2. Extract the downloaded ZIP in File Explorer. Then extract the VESTIGIA-Manager-Bootstrap.zip inside it into its own folder.
+3. Open that inner folder, double-click Prepare-VESTIGIA.cmd, and review/confirm any prerequisite installation.
+4. Double-click Start-VESTIGIA-Manager.cmd in the same folder and follow the local browser installer.
 
 You do not need to open PowerShell. The launcher uses it for you. The Manager installs software only; it does not create a resident Home or configure a provider, credentials, or services. See Start Here for the current onboarding boundary.
 
