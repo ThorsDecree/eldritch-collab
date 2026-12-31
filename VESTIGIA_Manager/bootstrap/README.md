@@ -8,9 +8,9 @@ This entry point installs the VESTIGIA Manager package and opens its local guide
 2. In Artifacts, download `vestigia-manager-bootstrap-<commit>`, then extract the downloaded ZIP in File Explorer.
 3. In the extracted folder, find `VESTIGIA-Manager-Bootstrap.zip`, right-click it, and choose Extract All.
 4. Open the new inner folder. Double-click `Prepare-VESTIGIA.cmd`. It checks Python 3.11, Python 3.14, and Git and asks before installing missing prerequisites.
-5. Double-click `Start-VESTIGIA-Manager.cmd` in that same inner folder.
-6. Check the displayed package version, source commit, wheel checksum, Python, Git, and destination. Type `SET UP MANAGER` only when you want to install the Manager.
-7. Leave the console window open while the guided installer runs. The Manager opens a loopback page in your browser; the console owns the foreground Manager process.
+5. Double-click `Start-VESTIGIA-Manager.cmd` in that same inner folder. Review the package version, source commit, wheel checksum, Python, Git, and destination.
+6. Type `SET UP MANAGER` only if you approve creating the isolated Manager environment. This is an approval phrase, not a shell command.
+7. Leave the console window open while the guided installer runs. Review and confirm source acquisition and software installation separately in the browser. The Manager opens a loopback page in your browser; the console owns the foreground Manager process.
 
 The preparation helper recognizes Python 3.11 and 3.14, the versions currently covered by Manager CI, and Git for Windows. It checks the Windows build before offering Python installation: the Python Install Manager requires build 19044 or later. On an older build it skips Python installation and gives an update instruction; it does not install an outdated standalone Python 3.11 binary. Git preparation remains independent. On a supported build, one confirmation can install the Python Install Manager and only the missing tested runtimes. It uses WinGet for a per-user Git for Windows install when WinGet is available. Windows Sandbox does not include WinGet, so in that case the helper opens Git's official download page and asks you to finish that install yourself. The Manager bootstrap remains a separate, explicit confirmation. The artifact is retained for 30 days and may change with each main-branch CI run; a stable versioned Windows download has not shipped yet.
 
