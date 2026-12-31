@@ -1,17 +1,18 @@
 # Windows Manager bootstrap
 
-This entry point installs the VESTIGIA Manager package and opens its local guided installer. It is a CI-built bootstrap bundle for 2A.5c acceptance work, not a signed public release or a general Runtime installer.
+This entry point installs the VESTIGIA Manager package and opens its local guided installer. The current bundle is a time-limited CI development preview, not a signed public release or a general Runtime installer. New visitors should follow the [Start Here guide](../../docs/START_HERE.md#guided-windows-setup-preview).
 
 ## Use the bundle
 
-1. Download the `vestigia-manager-bootstrap-<commit>` artifact from the CI run for the commit you intend to try.
-2. Extract the ZIP somewhere you can write to.
-3. Double-click `Prepare-VESTIGIA.cmd`. It checks Python 3.11, Python 3.14, and Git. It asks before installing missing prerequisites.
-4. Double-click `Start-VESTIGIA-Manager.cmd`.
-5. Check the displayed package version, source commit, wheel checksum, Python, Git, and destination. Type `SET UP MANAGER` only when you want to install the Manager.
-6. Leave the console window open while the guided installer runs. The Manager opens a loopback page in your browser; the console owns the foreground Manager process.
+1. Open the [Runtime CI workflow runs on main](https://github.com/ThorsDecree/eldritch-collab/actions/workflows/ci.yml?query=branch%3Amain) and choose the newest successful run triggered by a push to main.
+2. In Artifacts, download `vestigia-manager-bootstrap-<commit>`, then extract the downloaded ZIP in File Explorer.
+3. In the extracted folder, find `VESTIGIA-Manager-Bootstrap.zip`, right-click it, and choose Extract All.
+4. Open the new inner folder. Double-click `Prepare-VESTIGIA.cmd`. It checks Python 3.11, Python 3.14, and Git and asks before installing missing prerequisites.
+5. Double-click `Start-VESTIGIA-Manager.cmd` in that same inner folder. Review the package version, source commit, wheel checksum, Python, Git, and destination.
+6. Type `SET UP MANAGER` only if you approve creating the isolated Manager environment. This is an approval phrase, not a shell command.
+7. Leave the console window open while the guided installer runs. Review and confirm source acquisition and software installation separately in the browser. The Manager opens a loopback page in your browser; the console owns the foreground Manager process.
 
-The preparation helper recognizes Python 3.11 and 3.14, the versions currently covered by Manager CI, and Git for Windows. It checks the Windows build before offering Python installation: the Python Install Manager requires build 19044 or later. On an older build it skips Python installation and gives an update instruction; it does not install an outdated standalone Python 3.11 binary. Git preparation remains independent. On a supported build, one confirmation can install the Python Install Manager and only the missing tested runtimes. It uses WinGet for a per-user Git for Windows install when WinGet is available. Windows Sandbox does not include WinGet, so in that case the helper opens Git's official download page and asks you to finish that install yourself. The Manager bootstrap remains a separate, explicit confirmation.
+The preparation helper recognizes Python 3.11 and 3.14, the versions currently covered by Manager CI, and Git for Windows. It checks the Windows build before offering Python installation: the Python Install Manager requires build 19044 or later. On an older build it skips Python installation and gives an update instruction; it does not install an outdated standalone Python 3.11 binary. Git preparation remains independent. On a supported build, one confirmation can install the Python Install Manager and only the missing tested runtimes. It uses WinGet for a per-user Git for Windows install when WinGet is available. Windows Sandbox does not include WinGet, so in that case the helper opens Git's official download page and asks you to finish that install yourself. The Manager bootstrap remains a separate, explicit confirmation. The artifact is retained for 30 days and may change with each main-branch CI run; a stable versioned Windows download has not shipped yet.
 
 ## Files and recovery
 
@@ -19,7 +20,7 @@ The default Manager destination is `%LOCALAPPDATA%\VESTIGIA\Manager`. Its packag
 
 The bootstrap installs the wheel bundled with the script using pip without network access or dependency resolution. It records the exact wheel SHA-256, package version, and source commit. A later run reuses the Manager only when its receipt matches the same bundle and its version check succeeds. An interrupted or unexpected destination is kept intact for review; the bootstrap does not delete, repair, or resume it automatically.
 
-The Manager bootstrap does not create or import a resident Home, configure a provider, store credentials, install Runtime or MCP, or create a background service. Those actions belong to later, separately confirmed steps.
+The Manager bootstrap installs only the Manager package and opens its local guided installer. The guided installer can then install pinned Runtime and MCP software with separate confirmation. Neither step creates or imports a resident Home, configures a provider, stores credentials, or creates a background service; resident setup remains later work.
 
 ## Integrity and acceptance status
 

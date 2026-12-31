@@ -1,6 +1,19 @@
 # VESTIGIA Manager
 
-The Manager is the shared local management core for the eventual guided installer and graphical interface. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a added an offline, versioned suite catalog; Slice 2A.3b added pinned source acquisition and staging; Slice 2A.3c adds verified fresh installation and software-only manifest commit; Slice 2A.3d adds transaction recovery and interruption checks. Slices 2A.4c and 2A.4d connect guided execution to those transaction functions, discover receipts after restart, and provide confirmed recovery and completion views.
+New to VESTIGIA? Start with the [guest-facing Start Here guide](../docs/START_HERE.md#guided-windows-setup-preview). This page is the Manager operator and developer reference.
+
+## Quick start: guided Windows preview
+
+The current Windows setup is a time-limited development preview from GitHub Actions. It is not yet a stable, versioned public installer.
+
+1. Follow the [download steps in Start Here](../docs/START_HERE.md#guided-windows-setup-preview) to choose the latest successful Runtime CI run on main and download its vestigia-manager-bootstrap artifact.
+2. Extract the downloaded ZIP in File Explorer. Then extract the VESTIGIA-Manager-Bootstrap.zip inside it into its own folder.
+3. Open that inner folder, double-click Prepare-VESTIGIA.cmd, and review/confirm any prerequisite installation.
+4. Double-click Start-VESTIGIA-Manager.cmd in the same folder. Type SET UP MANAGER at the explicit approval prompt, then review and separately confirm source acquisition and installation in the browser.
+
+You do not need to open PowerShell. The launcher uses it for you. The Manager installs software only; it does not create a resident Home or configure a provider, credentials, or services. See Start Here for the current onboarding boundary.
+
+The Manager is the shared local management core behind its command-line tools and current local browser guided software installer. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a added an offline, versioned suite catalog; Slice 2A.3b added pinned source acquisition and staging; Slice 2A.3c adds verified fresh installation and software-only manifest commit; Slice 2A.3d adds transaction recovery and interruption checks. Slices 2A.4c and 2A.4d connect guided execution to those transaction functions, discover receipts after restart, and provide confirmed recovery and completion views.
 
 ## Current scope
 
@@ -16,15 +29,15 @@ The Manager is the shared local management core for the eventual guided installe
 - **vestigia-manager ui [--port PORT] [--no-browser]** opens the local loopback interface. The guided plan walks through destination, a suite from the bundled catalog, preflight, and review. After a separate source-acquisition confirmation, the UI runs the existing pinned acquisition path and shows status from its transaction receipt. It then shows a fresh exact install-effects preview and requires a second confirmation before using the existing installer. At the destination step, **Check this destination** performs a bounded, read-only scan of the durable transaction workspace, so a restarted Manager can find staged, interrupted, completed, or ambiguous work without browser state. Each authorized recovery action gets a fresh preview, another explicit confirmation, and an immediate recheck before writes. Closing the UI does not roll back or resume anything. The completion view reports versions, managed locations, environments, and receipt paths proven by the manifest; it also explains that resident Homes, providers, credentials, and services remain unconfigured. Press Ctrl+C to stop the foreground Manager.
 - \`python -m vestigia_manager\` works after installing the package. For local development, run \`python -m pip install -e .\` from this directory.
 
-This is not yet a complete guided installer. The bundled catalog contains one development snapshot, not a stable release. Its exact commit and Runtime/MCP versions come from the reviewed source tree; its compatibility evidence covers only Windows with Python 3.11 and 3.14. Other platform/Python combinations remain blocked until the catalog records tested evidence. Free space is measured, but no artifact-size estimate is claimed.
+The Manager provides a guided software installer, but not yet a complete resident-onboarding path. The bundled catalog contains one development snapshot, not a stable release. Its exact commit and Runtime/MCP versions come from the reviewed source tree; its compatibility evidence covers only Windows with Python 3.11 and 3.14. Other platform/Python combinations remain blocked until the catalog records tested evidence. Free space is measured, but no artifact-size estimate is claimed.
 
-## Windows bootstrap (2A.5c.1)
+## Windows bootstrap and current preview
 
-The Windows bootstrap bundle contains the exact Manager wheel built by CI, its SHA-256 and source commit, plus the double-click entry point. It checks the bundled wheel before use, discovers only Python 3.11 or 3.14 and Git, then asks the operator to type `SET UP MANAGER` before writing the isolated Manager environment. It never installs Python or Git.
+The Windows bootstrap bundle contains the exact Manager wheel built by CI, its SHA-256 and source commit, plus double-click entry points. The separate Prepare helper checks Python 3.11/3.14 and Git, asks before installing missing prerequisites, and explains the Windows build requirement. The Manager bootstrap then asks the operator to type `SET UP MANAGER` before writing its isolated environment.
 
-The default Manager lives under `%LOCALAPPDATA%\VESTIGIA\Manager`; bootstrap progress is recorded under `%LOCALAPPDATA%\VESTIGIA\ManagerBootstrap`. A matching, receipt-backed Manager is reused. An incomplete or unknown destination remains intact for manual review. The UI runs in the foreground and opens on loopback. This slice does not configure Runtime, MCP, a Home, credentials, or services.
+The default Manager lives under `%LOCALAPPDATA%\VESTIGIA\Manager`; bootstrap progress is recorded under `%LOCALAPPDATA%\VESTIGIA\ManagerBootstrap`. A matching, receipt-backed Manager is reused. An incomplete or unknown destination remains intact for manual review. The UI runs in the foreground and opens on loopback. The initial bootstrap installs the Manager only. The guided installer can add Runtime and MCP software; neither step creates a Home, configures credentials, or starts a resident service.
 
-The retained CI ZIP is an acceptance artifact, not a signed public release. Wheel checksum verification detects a changed wheel relative to its adjacent manifest; it does not authenticate the ZIP publisher. CI checks the Windows bootstrap path, while clean-machine Windows acceptance remains 2A.5c.3.
+The retained CI ZIP is a 30-day development/acceptance artifact, not a signed public release or the stable one-click download. Follow the [Start Here download steps](../docs/START_HERE.md#guided-windows-setup-preview). Wheel checksum verification detects a changed wheel relative to its adjacent manifest; it does not authenticate the ZIP publisher. CI checks the Windows bootstrap path, while clean-machine Windows acceptance remains 2A.5c.3.
 
 ## Managed layout
 

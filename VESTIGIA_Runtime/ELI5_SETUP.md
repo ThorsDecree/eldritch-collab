@@ -2,6 +2,8 @@
 
 This guide tracks the **current development `main` branch**, whose package currently identifies itself as `0.8.0.dev0`.
 
+> **New to VESTIGIA?** Start with the [guest-facing Start Here guide](../docs/START_HERE.md#guided-windows-setup-preview). The current Windows Manager preview is the recommended software-install route and does not require you to open PowerShell. It installs the software only; Home, provider, and credential setup are still separate. The bootstrap has one typed SET UP MANAGER approval prompt, but you do not need to enter PowerShell commands. This file keeps the manual source-based Runtime instructions for people who choose that route or use another platform.
+
 The last formally validated release milestone is v0.7.0. The source tree has continued moving since then, so beginner instructions should follow the code you actually installed rather than an old versioned ZIP name.
 
 You are not expected to understand the machinery. The shortest useful path is:
@@ -38,7 +40,7 @@ A ChatGPT subscription and OpenAI API usage are separate products. You do **not*
 
 ---
 
-## Part 1: get the current Runtime
+## Manual source setup: get the current Runtime
 
 Download or clone the repository, then open the `VESTIGIA_Runtime` folder inside it.
 
