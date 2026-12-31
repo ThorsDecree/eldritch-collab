@@ -9,7 +9,7 @@ The current Windows setup is a time-limited development preview from GitHub Acti
 1. Follow the [download steps in Start Here](../docs/START_HERE.md#guided-windows-setup-preview) to choose the latest successful Runtime CI run on main and download its vestigia-manager-bootstrap artifact.
 2. Extract the downloaded ZIP in File Explorer. Then extract the VESTIGIA-Manager-Bootstrap.zip inside it into its own folder.
 3. Open that inner folder, double-click Prepare-VESTIGIA.cmd, and review/confirm any prerequisite installation.
-4. Double-click Start-VESTIGIA-Manager.cmd in the same folder and follow the local browser installer.
+4. Double-click Start-VESTIGIA-Manager.cmd in the same folder. Type SET UP MANAGER at the explicit approval prompt, then review and separately confirm source acquisition and installation in the browser.
 
 You do not need to open PowerShell. The launcher uses it for you. The Manager installs software only; it does not create a resident Home or configure a provider, credentials, or services. See Start Here for the current onboarding boundary.
 
@@ -35,7 +35,7 @@ The Manager provides a guided software installer, but not yet a complete residen
 
 The Windows bootstrap bundle contains the exact Manager wheel built by CI, its SHA-256 and source commit, plus double-click entry points. The separate Prepare helper checks Python 3.11/3.14 and Git, asks before installing missing prerequisites, and explains the Windows build requirement. The Manager bootstrap then asks the operator to type `SET UP MANAGER` before writing its isolated environment.
 
-The default Manager lives under `%LOCALAPPDATA%\VESTIGIA\Manager`; bootstrap progress is recorded under `%LOCALAPPDATA%\VESTIGIA\ManagerBootstrap`. A matching, receipt-backed Manager is reused. An incomplete or unknown destination remains intact for manual review. The UI runs in the foreground and opens on loopback. This slice does not configure Runtime, MCP, a Home, credentials, or services.
+The default Manager lives under `%LOCALAPPDATA%\VESTIGIA\Manager`; bootstrap progress is recorded under `%LOCALAPPDATA%\VESTIGIA\ManagerBootstrap`. A matching, receipt-backed Manager is reused. An incomplete or unknown destination remains intact for manual review. The UI runs in the foreground and opens on loopback. The initial bootstrap installs the Manager only. The guided installer can add Runtime and MCP software; neither step creates a Home, configures credentials, or starts a resident service.
 
 The retained CI ZIP is a 30-day development/acceptance artifact, not a signed public release or the stable one-click download. Follow the [Start Here download steps](../docs/START_HERE.md#guided-windows-setup-preview). Wheel checksum verification detects a changed wheel relative to its adjacent manifest; it does not authenticate the ZIP publisher. CI checks the Windows bootstrap path, while clean-machine Windows acceptance remains 2A.5c.3.
 
