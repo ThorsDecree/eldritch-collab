@@ -13,7 +13,7 @@ The current Windows setup is a time-limited development preview from GitHub Acti
 
 You do not need to open PowerShell. The launcher uses it for you. The Manager installs software only; it does not create a resident Home or configure a provider, credentials, or services. See Start Here for the current onboarding boundary.
 
-The Manager is the shared local management core for the eventual guided installer and graphical interface. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a added an offline, versioned suite catalog; Slice 2A.3b added pinned source acquisition and staging; Slice 2A.3c adds verified fresh installation and software-only manifest commit; Slice 2A.3d adds transaction recovery and interruption checks. Slices 2A.4c and 2A.4d connect guided execution to those transaction functions, discover receipts after restart, and provide confirmed recovery and completion views.
+The Manager is the shared local management core behind its command-line tools and current local browser guided software installer. Slice 2A.1 established the package, standard managed layout, and read-only manifest validation. Slice 2A.2 added host discovery and structured plans. Slice 2A.3a added an offline, versioned suite catalog; Slice 2A.3b added pinned source acquisition and staging; Slice 2A.3c adds verified fresh installation and software-only manifest commit; Slice 2A.3d adds transaction recovery and interruption checks. Slices 2A.4c and 2A.4d connect guided execution to those transaction functions, discover receipts after restart, and provide confirmed recovery and completion views.
 
 ## Current scope
 
