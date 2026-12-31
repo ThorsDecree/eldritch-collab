@@ -15,6 +15,7 @@ actions visible and bounded.
 New to VESTIGIA? Begin with the [Start Here guide](docs/START_HERE.md). It puts the guided Windows Manager preview first, explains what it does and does not configure, and routes existing Homes, manual Runtime setup, Runtime + MCP deployments, optional modules, and updates to their owning guides.
 
 - [VESTIGIA Runtime](VESTIGIA_Runtime/README.md) — a portable continuity runtime for one active resident per turn.
+- [VESTIGIA Manager](VESTIGIA_Manager/README.md) — guided software installation for the Windows development preview; resident onboarding remains separate.
 - [VESTIGIA MCP Server](VESTIGIA_MCP_Server/README.md) — a local-first capability broker for the Archive and connected runtimes.
 - [VESTIGIA Updater](VESTIGIA_Updater/README.md) — preview and apply updates to configured existing installations.
 - [VESTIGIA House Mechanic](VESTIGIA_House_Mechanic/README.md) — a separate host-side development plane with named recipes and bounded operations.
