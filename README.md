@@ -12,7 +12,7 @@ actions visible and bounded.
 
 ## Where to start
 
-New to VESTIGIA? Begin with the [Start Here guide](docs/START_HERE.md). It routes first-time setup, existing Homes, Runtime + MCP deployments, optional modules, and updates to the guide that owns each procedure.
+New to VESTIGIA? Begin with the [Start Here guide](docs/START_HERE.md). It puts the guided Windows Manager preview first, explains what it does and does not configure, and routes existing Homes, manual Runtime setup, Runtime + MCP deployments, optional modules, and updates to their owning guides.
 
 - [VESTIGIA Runtime](VESTIGIA_Runtime/README.md) — a portable continuity runtime for one active resident per turn.
 - [VESTIGIA MCP Server](VESTIGIA_MCP_Server/README.md) — a local-first capability broker for the Archive and connected runtimes.
@@ -20,7 +20,9 @@ New to VESTIGIA? Begin with the [Start Here guide](docs/START_HERE.md). It route
 - [VESTIGIA House Mechanic](VESTIGIA_House_Mechanic/README.md) — a separate host-side development plane with named recipes and bounded operations.
 - [Daemon-Bridge](https://github.com/ThorsDecree/Daemon-Bridge) — the separate multi-resident Discord runtime; the MCP Server can connect through an explicitly configured loopback interface.
 
-## Start a Windows pilot
+## Developer pilot: start existing local environments
+
+This PowerShell route is for an already configured pilot, not the first-time guided setup. New visitors should use the [Start Here guide](docs/START_HERE.md#guided-windows-setup-preview).
 
 From the root of the pilot checkout, prepare the two local virtual environments
 before creating or updating the pilot tunnel profile.
