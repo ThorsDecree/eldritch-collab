@@ -20,7 +20,7 @@ New to VESTIGIA? Begin with the [Start Here guide](docs/START_HERE.md). It puts 
 - [VESTIGIA House Mechanic](VESTIGIA_House_Mechanic/README.md) — a separate host-side development plane with named recipes and bounded operations.
 - [Daemon-Bridge](https://github.com/ThorsDecree/Daemon-Bridge) — the separate multi-resident Discord runtime; the MCP Server can connect through an explicitly configured loopback interface.
 
-## Developer pilot: start existing local environments
+## Start a Windows pilot
 
 This PowerShell route is for an already configured pilot, not the first-time guided setup. New visitors should use the [Start Here guide](docs/START_HERE.md#guided-windows-setup-preview).
 
