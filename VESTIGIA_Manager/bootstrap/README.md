@@ -20,7 +20,7 @@ The default Manager destination is `%LOCALAPPDATA%\VESTIGIA\Manager`. Its packag
 
 The bootstrap installs the wheel bundled with the script using pip without network access or dependency resolution. It records the exact wheel SHA-256, package version, and source commit. A later run reuses the Manager only when its receipt matches the same bundle and its version check succeeds. An interrupted or unexpected destination is kept intact for review; the bootstrap does not delete, repair, or resume it automatically.
 
-The Manager bootstrap does not create or import a resident Home, configure a provider, store credentials, install Runtime or MCP, or create a background service. Those actions belong to later, separately confirmed steps.
+The Manager bootstrap installs only the Manager package and opens its local guided installer. The guided installer can then install pinned Runtime and MCP software with separate confirmation. Neither step creates or imports a resident Home, configures a provider, stores credentials, or creates a background service; resident setup remains later work.
 
 ## Integrity and acceptance status
 
