@@ -69,6 +69,7 @@ Use the [symptom-led troubleshooting and recovery guide](OPERATION_WELCOME_HOME_
 
 ## I want the complete documentation map
 
+- [VESTIGIA Manager quick start and reference](../VESTIGIA_Manager/README.md)
 - [Runtime documentation](../VESTIGIA_Runtime/README.md)
 - [MCP Server documentation](../VESTIGIA_MCP_Server/README.md)
 - [Updater documentation](../VESTIGIA_Updater/README.md)
