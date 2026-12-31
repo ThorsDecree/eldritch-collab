@@ -4,14 +4,35 @@ This repository contains several components and optional capabilities. Pick the 
 
 These instructions describe the current repository development tree. A tagged release or an installation from another revision may differ; check that installation's included documentation and release notes.
 
+## Guided Windows setup preview
+
+New to VESTIGIA and want to install it on Windows? Start here. You can follow these steps by clicking and double-clicking; you do not need to open PowerShell.
+
+**What this preview does:** it installs the VESTIGIA Manager, then the Manager can install the pinned Runtime and MCP Server software. It does not create a resident Home, choose a provider, add credentials, or start resident services. Guided resident onboarding is still being built, so this is not yet a one-click path to a first conversation.
+
+**Download and open the setup:**
+
+1. Open the [Runtime CI runs on GitHub](https://github.com/ThorsDecree/eldritch-collab/actions/workflows/ci.yml?query=branch%3Amain).
+2. Choose the newest run marked successful that was pushed to the main branch. A pull request run is not the field setup bundle.
+3. In that run's Artifacts section, download the artifact named vestigia-manager-bootstrap followed by a commit identifier.
+4. Open the downloaded ZIP in File Explorer and choose Extract All. Open the extracted folder.
+5. Double-click Prepare-VESTIGIA.cmd. Review the listed prerequisites and confirm only if you want the helper to install them. It checks for Python 3.11, Python 3.14, and Git. Python installation needs a currently supported Windows version; the helper explains if the Windows build is too old.
+6. Double-click Start-VESTIGIA-Manager.cmd. Review the package, destination, and write plan, then follow the local guided installer in your browser.
+
+The .cmd files use PowerShell behind the scenes; you do not need to open a terminal or type commands yourself.
+
+**Preview limits:** this is a development artifact, not a stable public Windows installer. GitHub keeps it for 30 days, and each successful main-branch CI run may produce a different bundle. If the download has expired, return to the workflow page and choose a newer successful main-branch run. A versioned, direct Windows download will be a separate release milestone.
+
+**After installation:** the Manager reports which Runtime and MCP components were installed. Home creation/import, provider selection, credentials, and the first conversation remain separate setup work. The Manager does not silently configure any of them.
+
 ## I want my first private conversation
 
-On Windows, with Python 3.11 or newer and the Python Launcher installed, the simplest path is the Runtime's **Start VESTIGIA.cmd**. It prepares a local Runtime environment and opens the loopback-only browser doorway. On first run, the welcome page helps create or import a Home and configure a provider.
+First-time Windows visitors should install the software using the guided preview above. The Manager currently stops before Home and provider setup; it does not claim that a first conversation is ready.
 
-- Follow the detailed [Runtime setup guide](../VESTIGIA_Runtime/ELI5_SETUP.md).
+For the existing manual Runtime setup route, use the [Runtime setup guide](../VESTIGIA_Runtime/ELI5_SETUP.md). That guide preserves the source-based instructions and explains Home and provider setup. Its PowerShell steps are for the manual route, not required to open the Manager preview.
+
 - For a manual component overview and other platforms, see the [Runtime README](../VESTIGIA_Runtime/README.md).
-- You do not need Discord, MCP, a tunnel, Mailroom, or another optional module for this local first conversation.
-
+- You do not need Discord, MCP configuration, a tunnel, Mailroom, or another optional module to start with the Runtime.
 ## I already have a Runtime Home
 
 Use the Runtime setup guide's doctor section and the [Runtime diagnostics and recovery guide](../VESTIGIA_Runtime/docs/DIAGNOSTICS_AND_RECOVERY.md). For environment precedence, explicit env-file behavior, and the read-only MCP preflight, see [Runtime configuration](../VESTIGIA_Runtime/docs/CONFIGURATION.md).
