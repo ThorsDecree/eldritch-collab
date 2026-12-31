@@ -16,10 +16,10 @@ New to VESTIGIA and want to install it on Windows? Start here. You can follow th
 2. Choose the newest run marked successful that was pushed to the main branch. A pull request run is not the field setup bundle.
 3. In that run's Artifacts section, download the artifact named vestigia-manager-bootstrap followed by a commit identifier.
 4. Open the downloaded ZIP in File Explorer and choose Extract All. In the new folder, find VESTIGIA-Manager-Bootstrap.zip, right-click it, and choose Extract All again.
-5. Open the newly extracted VESTIGIA-Manager-Bootstrap folder. Double-click Prepare-VESTIGIA.cmd. Review the listed prerequisites and confirm only if you want the helper to install them. It checks for Python 3.11, Python 3.14, and Git. Python installation needs a currently supported Windows version; the helper explains if the Windows build is too old.
-6. Double-click Start-VESTIGIA-Manager.cmd in that same folder. Review the package, destination, and write plan, then follow the local guided installer in your browser.
+5. Open the newly extracted VESTIGIA-Manager-Bootstrap folder. Double-click Prepare-VESTIGIA.cmd. Review the listed prerequisites and confirm only if you want the helper to install them. It checks for Python 3.11, Python 3.14, and Git. Automatic Python installation requires a currently supported Windows version with build 19044 or later; the helper explains if the Windows build is too old.
+6. Double-click Start-VESTIGIA-Manager.cmd in that same folder. Read the package, destination, and write summary. At the confirmation prompt, type SET UP MANAGER only if you want to install the Manager. Leave the console open while the local guided installer opens in your browser. Review and separately confirm source acquisition and installation there.
 
-The .cmd files use PowerShell behind the scenes; you do not need to open a terminal or type commands yourself.
+The .cmd files use PowerShell behind the scenes; you do not need to open PowerShell or type commands. The Manager bootstrap does ask you to type SET UP MANAGER at a confirmation prompt. That phrase approves the isolated Manager install; it is not a PowerShell command.
 
 **Preview limits:** this is a development artifact, not a stable public Windows installer. GitHub keeps it for 30 days, and each successful main-branch CI run may produce a different bundle. If the download has expired, return to the workflow page and choose a newer successful main-branch run. A versioned, direct Windows download will be a separate release milestone.
 
@@ -33,6 +33,7 @@ For the existing manual Runtime setup route, use the [Runtime setup guide](../VE
 
 - For a manual component overview and other platforms, see the [Runtime README](../VESTIGIA_Runtime/README.md).
 - You do not need Discord, MCP configuration, a tunnel, Mailroom, or another optional module to start with the Runtime.
+
 ## I already have a Runtime Home
 
 Use the Runtime setup guide's doctor section and the [Runtime diagnostics and recovery guide](../VESTIGIA_Runtime/docs/DIAGNOSTICS_AND_RECOVERY.md). For environment precedence, explicit env-file behavior, and the read-only MCP preflight, see [Runtime configuration](../VESTIGIA_Runtime/docs/CONFIGURATION.md).
