@@ -340,6 +340,7 @@ jobs:
           foreach ($name in @("Prepare-VESTIGIA.ps1", "Prepare-VESTIGIA.cmd")) {
             Copy-Item -LiteralPath (Join-Path $bootstrapRoot $name) -Destination $artifactRoot
           }
+          Copy-Item -LiteralPath (Join-Path $bootstrapRoot "README_FIRST.txt") -Destination $artifactRoot
           $repoRoot = Split-Path -Parent $managerRoot
           foreach ($name in @(
             "windows-rehearsal-receipt.v0.1.schema.json",
@@ -369,6 +370,7 @@ jobs:
             ${{ runner.temp }}/manager-bootstrap/Initialize-VESTIGIA-Rehearsal.cmd
             ${{ runner.temp }}/manager-bootstrap/Prepare-VESTIGIA.ps1
             ${{ runner.temp }}/manager-bootstrap/Prepare-VESTIGIA.cmd
+            ${{ runner.temp }}/manager-bootstrap/README_FIRST.txt
             ${{ runner.temp }}/manager-bootstrap/VESTIGIA-Manager-Rehearsal.wsb
             ${{ runner.temp }}/manager-bootstrap/WINDOWS-REHEARSAL-QUICKSTART.txt
             ${{ runner.temp }}/manager-bootstrap/windows-rehearsal-receipt.v0.1.schema.json
