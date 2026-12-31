@@ -15,9 +15,9 @@ New to VESTIGIA and want to install it on Windows? Start here. You can follow th
 1. Open the [Runtime CI runs on GitHub](https://github.com/ThorsDecree/eldritch-collab/actions/workflows/ci.yml?query=branch%3Amain).
 2. Choose the newest run marked successful that was pushed to the main branch. A pull request run is not the field setup bundle.
 3. In that run's Artifacts section, download the artifact named vestigia-manager-bootstrap followed by a commit identifier.
-4. Open the downloaded ZIP in File Explorer and choose Extract All. Open the extracted folder.
-5. Double-click Prepare-VESTIGIA.cmd. Review the listed prerequisites and confirm only if you want the helper to install them. It checks for Python 3.11, Python 3.14, and Git. Python installation needs a currently supported Windows version; the helper explains if the Windows build is too old.
-6. Double-click Start-VESTIGIA-Manager.cmd. Review the package, destination, and write plan, then follow the local guided installer in your browser.
+4. Open the downloaded ZIP in File Explorer and choose Extract All. In the new folder, find VESTIGIA-Manager-Bootstrap.zip, right-click it, and choose Extract All again.
+5. Open the newly extracted VESTIGIA-Manager-Bootstrap folder. Double-click Prepare-VESTIGIA.cmd. Review the listed prerequisites and confirm only if you want the helper to install them. It checks for Python 3.11, Python 3.14, and Git. Python installation needs a currently supported Windows version; the helper explains if the Windows build is too old.
+6. Double-click Start-VESTIGIA-Manager.cmd in that same folder. Review the package, destination, and write plan, then follow the local guided installer in your browser.
 
 The .cmd files use PowerShell behind the scenes; you do not need to open a terminal or type commands yourself.
 
